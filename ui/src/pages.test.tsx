@@ -557,6 +557,398 @@ test("a live worker's screen attaches to its session, takes keys, and lets go wh
   expect(document.querySelector('.term')).toBeNull()
 })
 
+// What a key does to xterm.js's field: its key events, an edit (beforeinput with the field as it
+// was, then input with it as it is) and composition events. `isComposing` last, false if left out.
+// `screen`: what the worker's side writes to the box. `open`: its connection opens (open from the
+// start if left out). `later`: a while passes with no key.
+type Step =
+  | ['down' | 'up', key: string, keyCode: number, isComposing?: boolean]
+  | ['edit', inputType: string, data: string, value: string, isComposing?: boolean]
+  | ['compositionstart' | 'compositionupdate' | 'compositionend' | 'screen', data: string]
+  | ['open' | 'later']
+
+// Plays the steps into a live box and gives what it sent its worker. Timers run after each key
+// event (`turnEnds`), as they do between keystrokes; an edit comes in the same task as the key
+// events around it. The clock stands still but for `later`.
+// `browser`: input events composed and a keypress after a space's keydown, as WebKit makes them;
+// otherwise as a script makes them, which is all the record shows.
+async function typeInto(
+  id: number,
+  steps: Step[],
+  browser: boolean,
+  turnEnds = ['down', 'up'],
+): Promise<string[]> {
+  answer = (task) => live(task as number)
+  Socket.made.length = 0
+  await go(`/tasks/${id}`)
+  const socket = Socket.made[0]
+  if (socket === undefined) throw new Error('no socket')
+  if (!steps.some((s) => s[0] === 'open')) socket.readyState = Socket.OPEN
+  const box = field<HTMLTextAreaElement>('.xterm-helper-textarea')
+  setSystemTime(new Date('2026-11-30T12:00:00Z'))
+  for (const step of steps) {
+    if (step[0] === 'later') setSystemTime(new Date(Date.now() + 1000))
+    act(() => {
+      if (step[0] === 'open') socket.readyState = Socket.OPEN
+      else if (step[0] === 'later') return
+      else if (step[0] === 'edit') {
+        const [, inputType, data, value, isComposing = false] = step
+        const init = { data, inputType, isComposing, composed: browser, bubbles: true }
+        // WebKit selects the letter it replaces.
+        if (inputType === 'insertReplacementText') {
+          box.setSelectionRange(box.value.length - 1, box.value.length)
+        }
+        box.dispatchEvent(new InputEvent('beforeinput', { ...init, cancelable: true }))
+        box.value = value
+        box.setSelectionRange(value.length, value.length)
+        box.dispatchEvent(new InputEvent('input', init))
+      } else if (step[0] === 'down' || step[0] === 'up') {
+        const [kind, key, keyCode, isComposing = false] = step
+        const init = { key, keyCode, isComposing, bubbles: true, cancelable: true }
+        box.dispatchEvent(new KeyboardEvent(`key${kind}`, init))
+        if (browser && kind === 'down' && keyCode === 32) {
+          box.dispatchEvent(new KeyboardEvent('keypress', init))
+        }
+      } else if (step[0] === 'screen') {
+        socket.onmessage?.({ data: new TextEncoder().encode(step[1]).buffer })
+      } else {
+        box.dispatchEvent(Object.assign(new Event(step[0], { bubbles: true }), { data: step[1] }))
+      }
+    })
+    // xterm.js reads what is written to it on a timer too.
+    if ([...turnEnds, 'screen', 'later'].includes(step[0])) {
+      await new Promise((done) => setTimeout(done, 0))
+    }
+  }
+  return socket.sent.flatMap((m) => (Array.isArray(m) && m[0] === 'in' ? [m[1] as string] : []))
+}
+// The worker's input line after what it was sent: DEL takes off the character before it.
+function line(sent: string[]): string {
+  const chars: string[] = []
+  for (const c of sent.join('')) {
+    if (c === '\x7f') chars.pop()
+    else chars.push(c)
+  }
+  return chars.join('')
+}
+
+// 「리뷰 한글 」 typed in the app on 2026-11-30 (macOS Korean 2-Set, keys sent as key codes) in a state
+// where WebKit sends no composition events, in the order the page saw: each syllable an insertText
+// of its first letter, edited in place as it grows, each key's keydown (229) after its edit.
+const INPLACE: Step[] = [
+  ['edit', 'insertText', 'ㄹ', 'ㄹ'],
+  ['down', 'ㄹ', 229],
+  ['up', 'ㄹ', 70],
+  ['up', 'ㅣ', 76],
+  ['edit', 'insertReplacementText', '리', '리'],
+  ['down', 'ㅣ', 229],
+  ['edit', 'insertReplacementText', '립', '립'],
+  ['down', 'ㅂ', 229],
+  ['up', 'ㅂ', 81],
+  ['edit', 'insertReplacementText', '리', '리'],
+  ['edit', 'insertText', '뷰', '리뷰'],
+  ['down', 'ㅠ', 229],
+  ['up', 'ㅠ', 66],
+  ['up', ' ', 32],
+  ['edit', 'insertReplacementText', '뷰', '리뷰'],
+  ['down', ' ', 32],
+  ['edit', 'insertText', ' ', '리뷰 '],
+  ['edit', 'insertText', 'ㅎ', '리뷰 ㅎ'],
+  ['down', 'ㅎ', 229],
+  ['up', 'ㅎ', 71],
+  ['edit', 'insertReplacementText', '하', '리뷰 하'],
+  ['down', 'ㅏ', 229],
+  ['up', 'ㅏ', 75],
+  ['edit', 'insertReplacementText', '한', '리뷰 한'],
+  ['down', 'ㄴ', 229],
+  ['up', 'ㄴ', 83],
+  ['edit', 'insertReplacementText', '한', '리뷰 한'],
+  ['edit', 'insertText', 'ㄱ', '리뷰 한ㄱ'],
+  ['down', 'ㄱ', 229],
+  ['up', 'ㄱ', 82],
+  ['up', 'ㅡ', 77],
+  ['edit', 'insertReplacementText', '그', '리뷰 한그'],
+  ['down', 'ㅡ', 229],
+  ['edit', 'insertReplacementText', '글', '리뷰 한글'],
+  ['down', 'ㄹ', 229],
+  ['up', 'ㄹ', 70],
+  ['edit', 'insertReplacementText', '글', '리뷰 한글'],
+  ['down', ' ', 32],
+  ['edit', 'insertText', ' ', '리뷰 한글 '],
+  ['up', ' ', 32],
+]
+
+test('Hangul that WebKit edits in place without composition events goes to the worker as typed, each edit as DELs over the letter it replaced', async () => {
+  // As the page's probe saw the events: xterm.js sends every insertText, as the worker got ㄹ뷰 ㅎㄱ.
+  const sent = await typeInto(29, INPLACE, false)
+  expect(line(sent)).toBe('리뷰 한글 ')
+  // A letter kept as it was sends nothing.
+  expect(sent).toEqual([
+    'ㄹ',
+    '\x7f리',
+    '\x7f립',
+    '\x7f리',
+    '뷰',
+    ' ',
+    'ㅎ',
+    '\x7f하',
+    '\x7f한',
+    'ㄱ',
+    '\x7f그',
+    '\x7f글',
+    ' ',
+  ])
+  // As WebKit makes them, xterm.js sends the space on its keypress, and leaves out the ㅎ right
+  // after it (its keyup has not come): the box sends it.
+  const made = await typeInto(30, INPLACE, true)
+  expect(line(made)).toBe('리뷰 한글 ')
+  expect(made).toEqual([
+    'ㄹ',
+    '\x7f리',
+    '\x7f립',
+    '\x7f리',
+    '뷰',
+    ' ',
+    'ㅎ',
+    '\x7f하',
+    '\x7f한',
+    'ㄱ',
+    '\x7f그',
+    '\x7f글',
+    ' ',
+  ])
+  // Enter, letters, digits and a paste after it go as ever.
+  const box = field<HTMLTextAreaElement>('.xterm-helper-textarea')
+  const at = made.length
+  act(() => {
+    for (const [key, keyCode] of [
+      ['Enter', 13],
+      ['a', 65],
+      ['1', 49],
+    ] as const) {
+      box.dispatchEvent(
+        new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }),
+      )
+    }
+    box.dispatchEvent(
+      new ClipboardEvent('paste', {
+        clipboardData: { getData: () => 'x y' } as unknown as DataTransfer,
+        bubbles: true,
+      }),
+    )
+  })
+  expect(Socket.made[0]?.sent.slice(at)).toEqual([
+    ['in', '\r'],
+    ['in', 'a'],
+    ['in', '1'],
+    ['in', 'x y'],
+  ])
+})
+
+test('a letter that WebKit deletes in place, as Backspace inside a syllable, is taken back from the worker', async () => {
+  // In the order xterm.js's own tests of this state give (not measured in the app).
+  const sent = await typeInto(
+    32,
+    [
+      ['edit', 'insertText', 'ㅇ', 'ㅇ'],
+      ['down', 'ㅇ', 229],
+      ['up', 'ㅇ', 68],
+      ['edit', 'deleteContentBackward', '', ''],
+      ['down', 'Backspace', 229],
+      ['up', 'Backspace', 8],
+    ],
+    true,
+  )
+  expect(sent).toEqual(['ㅇ', '\x7f'])
+  // Were the Backspace's keydown to come as itself (8) after the edit it made, it is not sent again.
+  const once = await typeInto(
+    33,
+    [
+      ['edit', 'insertText', 'ㄱ', 'ㄱ'],
+      ['down', 'ㄱ', 229],
+      ['up', 'ㄱ', 82],
+      ['edit', 'insertReplacementText', '가', '가'],
+      ['down', 'ㅏ', 229],
+      ['up', 'ㅏ', 75],
+      ['edit', 'insertReplacementText', 'ㄱ', 'ㄱ'],
+      ['down', 'Backspace', 8],
+      ['up', 'Backspace', 8],
+    ],
+    true,
+  )
+  expect(once).toEqual(['ㄱ', '\x7f가', '\x7fㄱ'])
+  // A Backspace a while after an edit that came with no key (a pick with the mouse) is the person's.
+  const later = await typeInto(
+    38,
+    [
+      ['edit', 'insertText', 'ㅎ', 'ㅎ'],
+      ['down', 'ㅎ', 229],
+      ['up', 'ㅎ', 71],
+      ['edit', 'insertReplacementText', '하', '하'],
+      ['later'],
+      ['down', 'Backspace', 8],
+      ['up', 'Backspace', 8],
+    ],
+    true,
+  )
+  expect(later).toEqual(['ㅎ', '\x7f하', '\x7f'])
+})
+
+test('a letter typed before the connection opened is not taken back from the worker', async () => {
+  const sent = await typeInto(
+    39,
+    [
+      ['edit', 'insertText', 'ㄹ', 'ㄹ'],
+      ['down', 'ㄹ', 229],
+      ['up', 'ㄹ', 70],
+      ['open'],
+      ['edit', 'insertReplacementText', '리', '리'],
+      ['down', 'ㅣ', 229],
+      ['up', 'ㅣ', 76],
+    ],
+    true,
+  )
+  expect(sent).toEqual(['리'])
+})
+
+test('an edit that comes in the turn of a keydown of 229, as where the keydown comes first, is left to xterm.js as before', async () => {
+  // xterm.js reads the field again on the next turn and sends what changed: no letter goes twice.
+  const sent = await typeInto(
+    40,
+    [
+      ['down', 'ㄹ', 229],
+      ['edit', 'insertText', 'ㄹ', 'ㄹ'],
+      ['up', 'ㄹ', 70],
+      ['down', 'ㅣ', 229],
+      ['edit', 'insertReplacementText', '리', '리'],
+      ['up', 'ㅣ', 76],
+    ],
+    true,
+    ['up'],
+  )
+  expect(sent).toEqual(['ㄹ', '리'])
+})
+
+test("the terminal's own answer between a letter and its edit does not keep the edit from taking the letter back", async () => {
+  // The worker's side asks where the cursor is as ㅎ is typed, and xterm.js answers.
+  const sent = await typeInto(
+    37,
+    [
+      ['edit', 'insertText', 'ㅎ', 'ㅎ'],
+      ['down', 'ㅎ', 229],
+      ['up', 'ㅎ', 71],
+      ['screen', '\x1b[6n'],
+      ['edit', 'insertReplacementText', '하', '하'],
+      ['down', 'ㅏ', 229],
+      ['up', 'ㅏ', 75],
+    ],
+    true,
+  )
+  expect(sent).toEqual(['ㅎ', '\x1b[1;1R', '\x7f하'])
+})
+
+test('a syllable xterm.js leaves out as keys overlap goes to the worker once', async () => {
+  // 「가나 」 with ㄴ still down as ㅏ is typed: xterm.js skips the insertText of 나, which comes after
+  // ㄴ's keydown and before its keyup, and 나 is not edited again.
+  const sent = await typeInto(
+    34,
+    [
+      ['edit', 'insertText', 'ㄱ', 'ㄱ'],
+      ['down', 'ㄱ', 229],
+      ['up', 'ㄱ', 82],
+      ['edit', 'insertReplacementText', '가', '가'],
+      ['down', 'ㅏ', 229],
+      ['up', 'ㅏ', 75],
+      ['edit', 'insertReplacementText', '간', '간'],
+      ['down', 'ㄴ', 229],
+      ['edit', 'insertReplacementText', '가', '가'],
+      ['edit', 'insertText', '나', '가나'],
+      ['down', 'ㅏ', 229],
+      ['up', 'ㄴ', 83],
+      ['up', 'ㅏ', 75],
+      ['edit', 'insertReplacementText', '나', '가나'],
+      ['down', ' ', 32],
+      ['edit', 'insertText', ' ', '가나 '],
+      ['up', ' ', 32],
+    ],
+    true,
+  )
+  expect(sent).toEqual(['ㄱ', '\x7f가', '\x7f간', '\x7f가', '나', ' '])
+  // A letter that is not Hangul, left out so, is not sent by the box: an edit of it goes without a
+  // DEL, and the letter before it stays.
+  const kept = await typeInto(
+    36,
+    [
+      ['edit', 'insertText', 'ㄱ', 'ㄱ'],
+      ['down', 'ㄱ', 229],
+      ['edit', 'insertText', 'x', 'ㄱx'],
+      ['up', 'ㄱ', 82],
+      ['edit', 'insertReplacementText', 'y', 'ㄱy'],
+    ],
+    true,
+  )
+  expect(kept).toEqual(['ㄱ', 'y'])
+})
+
+test('Hangul composed with composition events goes to the worker as xterm.js sends it, each syllable once', async () => {
+  // 「리뷰 」 as WebKit composes it where it sends composition events, one update put as an edit in
+  // place, as an input method may: still xterm.js's to send.
+  const sent = await typeInto(
+    31,
+    [
+      ['down', 'ㄹ', 229],
+      ['compositionstart', ''],
+      ['compositionupdate', 'ㄹ'],
+      ['edit', 'insertCompositionText', 'ㄹ', 'ㄹ', true],
+      ['up', 'ㄹ', 70],
+      ['down', 'ㅣ', 229, true],
+      ['compositionupdate', '리'],
+      ['edit', 'insertCompositionText', '리', '리', true],
+      ['up', 'ㅣ', 76],
+      ['down', 'ㅂ', 229, true],
+      ['compositionupdate', '립'],
+      ['edit', 'insertReplacementText', '립', '립', true],
+      ['up', 'ㅂ', 81],
+      ['down', 'ㅠ', 229, true],
+      ['compositionupdate', '리'],
+      ['edit', 'insertCompositionText', '리', '리', true],
+      ['compositionend', '리'],
+      ['compositionstart', ''],
+      ['compositionupdate', '뷰'],
+      ['edit', 'insertCompositionText', '뷰', '리뷰', true],
+      ['up', 'ㅠ', 66],
+      ['down', ' ', 229, true],
+      ['compositionend', '뷰'],
+      ['edit', 'insertText', ' ', '리뷰 '],
+      ['up', ' ', 32],
+    ],
+    true,
+  )
+  expect(sent).toEqual(['리', '뷰 '])
+  // Were a browser to put the syllable as an insertText as its composition ends, xterm.js sends it a
+  // moment later, and it goes once.
+  const ended = await typeInto(
+    35,
+    [
+      ['down', 'ㅎ', 229],
+      ['compositionstart', ''],
+      ['compositionupdate', 'ㅎ'],
+      ['edit', 'insertCompositionText', 'ㅎ', 'ㅎ', true],
+      ['up', 'ㅎ', 71],
+      ['down', 'ㅏ', 229, true],
+      ['compositionupdate', '하'],
+      ['edit', 'insertCompositionText', '하', '하', true],
+      ['up', 'ㅏ', 75],
+      ['down', 'Enter', 229, true],
+      ['compositionend', '하'],
+      ['edit', 'insertText', '하', '하'],
+      ['up', 'Enter', 13],
+    ],
+    true,
+  )
+  expect(ended).toEqual(['하'])
+})
+
 test("a live worker's screen lets go while the page is out of sight, and attaches again when it shows or a while after its connection closed", async () => {
   answer = (id) => live(id as number)
   Socket.made.length = 0

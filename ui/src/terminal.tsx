@@ -1,4 +1,4 @@
-import type { ITerminalOptions } from '@xterm/xterm'
+import type { ITerminalOptions, Terminal } from '@xterm/xterm'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 // How long a box whose connection closed waits to attach again (the UI server restarted, say): as
@@ -157,6 +157,9 @@ async function attach(
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m))
   }
   term.onData((text) => send(['in', text]))
+  if (term.textarea !== undefined) {
+    sendEditsInPlace(term, term.textarea, () => ws.readyState === WebSocket.OPEN)
+  }
   term.onResize(({ cols, rows }) => send(['size', cols, rows]))
   // The wheel scrolls the page. In tmux's alternate screen xterm.js would send it as ↑ and ↓,
   // which the worker's Claude Code takes as going through its history.
@@ -167,4 +170,113 @@ async function attach(
     resized.disconnect()
     ws.close()
   })
+}
+
+// The edits an input method makes in place in xterm.js's field, outside a composition.
+const EDITS = new Set(['insertReplacementText', 'deleteContentBackward'])
+
+// WebKit's Korean input method, in a state where it sends no composition events (seen in the
+// app's WKWebView), puts each syllable in xterm.js's field as an insertText of its first letter and
+// then replaces it in place as it grows: ㄹ, then 리 and 립 in its place, then 리 again and 뷰
+// after it. xterm.js sends only the insertTexts, so the worker got ㄹ뷰 for 리뷰. Here each such
+// edit goes to the worker as DELs over what it replaced, then the new text. Only when what it
+// replaced is what the worker last got: otherwise the new text goes alone, and no letter typed
+// before it is taken back. While a composition goes on, xterm.js sends it as ever.
+// `open`: whether what is sent now reaches the worker.
+function sendEditsInPlace(term: Terminal, field: HTMLTextAreaElement, open: () => boolean): void {
+  let tail = ''
+  let sent = 0
+  term.onData((text) => {
+    tail = open() ? typed(tail, text) : ''
+    sent++
+  })
+  // A composition lasts until the key after its end: xterm.js sends it a moment after it ends.
+  let composing = false
+  let ended = false
+  field.addEventListener('compositionstart', () => {
+    composing = true
+    ended = false
+  })
+  field.addEventListener('compositionend', () => {
+    ended = true
+  })
+  let before = ''
+  let sentBefore = 0
+  field.addEventListener('beforeinput', () => {
+    before = field.value
+    sentBefore = sent
+  })
+  // xterm.js sends what the field takes after a keydown of 229 outside a composition, reading it
+  // again on the next turn: an edit in that keydown's turn is left to it.
+  let keyed = false
+  // A Backspace whose keydown comes right after the edit it made (the input method took the key) was
+  // sent with that edit: xterm.js would send one more DEL for it. One a while after (the edit came
+  // without a key: a pick with the mouse, dictation) is the person's.
+  let editedAt = Number.NEGATIVE_INFINITY
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== 'keydown') return true
+    if (ended) composing = ended = false
+    if (e.keyCode === 229 && !composing) {
+      keyed = true
+      setTimeout(() => {
+        keyed = false
+      })
+    }
+    const own = e.keyCode === 8 && Date.now() - editedAt < EDIT_KEY_MS
+    editedAt = Number.NEGATIVE_INFINITY
+    if (own) e.preventDefault()
+    return !own
+  })
+  // After xterm.js's own listener: it was added first, and for the capture phase.
+  field.addEventListener('input', (e) => {
+    const { inputType, data } = e as InputEvent
+    if (composing || keyed) return
+    // A new syllable xterm.js left out: it skips an insertText that comes after a keydown whose
+    // keyup has not (keys typed overlapping). Only Hangul: a space it left out may have gone on its
+    // keypress.
+    if (inputType === 'insertText' && sent === sentBefore && HANGUL.test(data ?? '')) {
+      term.input(data ?? '')
+      return
+    }
+    if (!EDITS.has(inputType)) return
+    const [gone, put] = changed(before, field.value)
+    // Nothing taken out: a letter kept as it was, or one xterm.js already sent before it emptied
+    // the field (Enter, ⌃C).
+    if (gone === '') return
+    const text = '\x7f'.repeat(tail.endsWith(gone) ? [...gone].length : 0) + put
+    if (text === '') return
+    term.input(text)
+    editedAt = Date.now()
+  })
+}
+
+const HANGUL = /\p{Script=Hangul}/u
+// How soon after an edit its own key's keydown comes: in the same millisecond in the record, and a
+// person's next key is slower than this.
+const EDIT_KEY_MS = 50
+
+// The end of the worker's input line as typed in this box: text adds to it, DEL takes off its last
+// character, and Enter or a ⌃ key forgets it. An escape sequence leaves it: an arrow key moves
+// only after the input method has kept its letter, and the terminal's own answers (focus, cursor
+// reports) can come between a letter and its edit.
+// ponytail: one DEL a code point, as a precomposed Hangul syllable is; a line editor that deletes a
+// cluster of several (a decomposed syllable, an emoji sequence) would lose more.
+function typed(tail: string, text: string): string {
+  if (text.startsWith('\x1b')) return tail
+  const chars = [...tail]
+  for (const c of text) {
+    if (c < ' ') return ''
+    if (c === '\x7f') chars.pop()
+    else chars.push(c)
+  }
+  return chars.slice(-64).join('')
+}
+
+// What an edit took out of the field and put in, from the first character it changed to the end.
+function changed(before: string, after: string): [string, string] {
+  const was = [...before]
+  const is = [...after]
+  let i = 0
+  while (i < was.length && was[i] === is[i]) i++
+  return [was.slice(i).join(''), is.slice(i).join('')]
 }
