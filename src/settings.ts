@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { savedEnv } from './env'
 import { nodHome } from './ledger'
@@ -102,3 +103,9 @@ export function openMcp(
   const config = JSON.stringify({ mcpServers: { nod: { type: 'stdio', ...nod } } })
   return ['--mcp-config', config, '--allowedTools', DECIDE_TOOL]
 }
+
+// The Claude Code mod that shows the ledger in a pane beside the chat (mods/nod-board), in the
+// folder this nod runs from.
+export const BOARD = join(import.meta.dirname, '..', 'mods', 'nod-board')
+// What `nod open` gives an orchestrator session besides: that mod, when `dir` is there.
+export const openBoard = (dir = BOARD): string[] => (existsSync(dir) ? ['--plugin-dir', dir] : [])

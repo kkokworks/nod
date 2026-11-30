@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { projectFolder } from '../test/projects'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
-import { openMcp, openSettings } from './settings'
+import { BOARD, openBoard, openMcp, openSettings } from './settings'
 import {
   actorFromEnv,
   checkTell,
@@ -698,13 +698,14 @@ for (const role of OPEN_ROLES) {
       openSession(todos, 'north', fresh, cwd, config, r)
     const key = (): string => todos.latestNamed('north')?.sessionKey ?? ''
     // A relay hears of no decision and asks the person nothing, so it gets no MCP server of nod's
-    // and no hook on its question dialogs.
+    // and no hook on its question dialogs. An orchestrator alone gets the ledger's pane.
     const told = (session: string) => [
       '--append-system-prompt',
       expect.stringContaining(`nod open opened this session as the ${role} north: `),
       '--settings',
       openSettings(role === 'relay'),
       ...(role === 'relay' ? [] : openMcp(session)),
+      ...(role === 'orchestrator' ? ['--plugin-dir', BOARD] : []),
     ]
 
     expect(() => open(false, here)).toThrow(
@@ -852,6 +853,27 @@ test("nod open <name> --role helper --project opens a project's helper beside it
   expect(() => open('review', false, here, 'helper', `p${p.id}`)).toThrow(
     `review's session was opened in ${gone}, which is gone; nod open 'review' --role helper --project p${p.id} --new opens a new one here`,
   )
+})
+
+test("nod open gives the ledger's pane, the mod in the folder nod runs from, to an orchestrator session alone, and none while that folder is not there", () => {
+  const { todos, config, here, keep, said } = opener()
+  const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  const boards = (argv: string[]): string[] =>
+    argv.flatMap((arg, i) => (argv[i - 1] === '--plugin-dir' ? [arg] : []))
+  const open = (ref: string, role?: NamedRole, project?: string) =>
+    boards(openSession(todos, ref, false, here, config, role, project).argv)
+
+  expect(BOARD).toBe(resolve(import.meta.dir, '..', 'mods', 'nod-board'))
+  expect(existsSync(join(BOARD, '.claude-plugin', 'plugin.json'))).toBe(true)
+  expect(open('north', 'orchestrator')).toEqual([BOARD])
+  // Resumed, by its name alone too.
+  keep(todos.latestNamed('north')?.sessionKey ?? '', here, said)
+  expect(openSession(todos, 'north', false, here, config).argv[1]).toBe('--resume')
+  expect(open('north')).toEqual([BOARD])
+  expect(open(`p${p.id}`)).toEqual([])
+  expect(open('review', 'helper', `p${p.id}`)).toEqual([])
+  expect(open('east', 'relay')).toEqual([])
+  expect(openBoard(join(here, 'gone'))).toEqual([])
 })
 
 test('orchestrators of two names each go back to their own session, side by side, and a new one of a name leaves the other as it is', () => {

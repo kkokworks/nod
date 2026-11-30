@@ -1,0 +1,4 @@
+[test]
+# mods/ holds Claude Code mods, whose tests `claude plugin test mods/<mod>` runs: bun has no
+# 'claude-code/testing' to give them.
+pathIgnorePatterns = ["mods/**"]
