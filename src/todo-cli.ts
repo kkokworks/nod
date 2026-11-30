@@ -6,6 +6,7 @@ import { type CalendarEvent, calendarBuild, readEvents } from './calendar'
 import { addDays, dayOf, localDay, localTime, parseWhen, REPEATS, type Repeat } from './days'
 import { unheardWork } from './inbox'
 import { message } from './proc'
+import { sessionState } from './screens'
 import { openMcp, openSettings } from './settings'
 import { quote } from './tmux'
 import {
@@ -30,7 +31,6 @@ import {
   type TodoDecision,
   type TodoStatus,
   type Todos,
-  takesMessages,
   UNFINISHED,
   type WatchCheck,
   withLine,
@@ -102,8 +102,10 @@ export const TODO_USAGE = `  nod in <what...> [--notes <text>] [--source <channe
                                    line. A description shows on the line below, its first
                                    ${DESCRIPTION_CUT} characters, to tell which project work is for
   nod project <project>            one project: the orchestrator in charge, its whole description,
-                                   its helpers (on while nod can tell it, its unfinished tasks,
-                                   its description or none), its open todos and who changed what
+                                   its session and helpers (on while a Claude Code runs it, busy or
+                                   idle by its transcript, and the screen plugin nod peek reads it
+                                   by; a helper's unfinished tasks and its description or none),
+                                   its open todos and who changed what
   nod project set <project> [--title <text>] [--outcome <text>] [--description <text>]
          [--orchestrator <name>] [--status <s>]
                                    an empty --outcome, --description or --orchestrator clears it.
@@ -422,6 +424,7 @@ export const helperTells = (name: string, projectId: number): string =>
 export function toldHelper(
   todos: Todos,
   [name = '', ...args]: string[],
+  command = 'nod tell',
 ): { name: string; projectId: number; at: number } | null {
   const latest = todos.latestNamed(name)
   const helps =
@@ -442,7 +445,7 @@ export function toldHelper(
   if (namesTask(name)) return null
   if (helps === null) {
     throw new Error(
-      `no task or helper named ${name}: nod tell takes n<n>, t<n>, r<n>, p<n> or a helper's name`,
+      `no task or helper named ${name}: ${command} takes n<n>, t<n>, r<n>, p<n> or a helper's name`,
     )
   }
   return { name, projectId: helps.id, at: 1 }
@@ -758,18 +761,20 @@ function showProject(todos: Todos, p: Project): void {
     const lines = p.description.split('\n').map(clean).join('\n')
     console.log(`  description\n${indent(lines, 4)}`)
   }
+  const own = todos.latestSession(p.id)
+  if (own !== null) console.log(`  session ${sessionState(own)}`)
   for (const h of todos.helpers(p.id)) console.log(indent(helperText(h)))
   const open = { statuses: OPEN, projectId: p.id, hideSomedayProjects: false, day: null }
   for (const t of todos.list(open)) console.log(`  ${line(todos, t)}`)
   printChanges(todos.projectChanges(p.id))
 }
 
-// A project's helper as nod project shows it: its name, on while nod can tell it (takesMessages)
-// and off otherwise, its unfinished tasks, then what it is for, or that nothing is said.
+// A project's helper as nod project shows it: its name, on while a Claude Code runs it, busy or idle,
+// and off otherwise (sessionState), its unfinished tasks, then what it is for, or that nothing is
+// said.
 export function helperText(h: ProjectHelper): string {
-  const on = takesMessages(h.session) ? 'on' : 'off'
   const tasks = `${h.unfinished} unfinished task${h.unfinished === 1 ? '' : 's'}`
-  const head = `helper ${clean(h.session.name)} ${on} · ${tasks}`
+  const head = `helper ${clean(h.session.name)} ${sessionState(h.session)} · ${tasks}`
   if (h.description === null) return `${head} · no description`
   return `${head}\n${indent(h.description.split('\n').map(clean).join('\n'))}`
 }

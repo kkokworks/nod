@@ -867,6 +867,9 @@ export const MIGRATIONS = [
   );
   create index runs_task on runs(task_id);
   `,
+  // v40: where a session nod open opened shows (screens.ts), as its SessionStart hook last found it;
+  // null for one opened before, or without the hooks.
+  `alter table sessions add column screen text`,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version

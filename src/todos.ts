@@ -178,8 +178,9 @@ export type WatchCheck = { watch: string; at: string; code: number; output: stri
 // stands for it, so sessions of other names run beside it; a helper's name is the same, and the
 // project's title goes before it only in `claude --name` (helperTitle). `socket`: where it takes
 // messages while it runs, as its hooks last said (inbox.ts); null before they said, and once it
-// ended. A `project` or `helper` session has a row in project_sessions, and no other does
-// (addSession, claimSession).
+// ended. `screen`: where its terminal shows it, as JSON (screens.ts), as its SessionStart hook last
+// found it; null before one did. A `project` or `helper` session has a row in project_sessions, and
+// no other does (addSession, claimSession).
 export type Session = {
   id: number
   sessionKey: string
@@ -188,6 +189,7 @@ export type Session = {
   cwd: string
   socket: string | null
   createdAt: string
+  screen: string | null
 }
 // The project a session was opened for, and whether it is still the one `nod open` goes back into:
 // the project's latest session, for a helper the latest of its name.
@@ -887,7 +889,14 @@ export class Todos {
   // alone, so they agree.
   addSession(of: number | NamedSeat, sessionKey: string, cwd: string): Session {
     return this.db.transaction(() => {
-      const row = { sessionKey, ...this.seat(of), cwd, socket: null, createdAt: now() }
+      const row = {
+        sessionKey,
+        ...this.seat(of),
+        cwd,
+        socket: null,
+        createdAt: now(),
+        screen: null,
+      }
       const id = this.insert(q.insertInto('sessions').values(row).returning('id'))
       const projectId = typeof of === 'number' ? of : 'project' in of ? of.project : null
       if (projectId !== null) {
@@ -989,6 +998,11 @@ export class Todos {
           .where('sessionKey', '!=', sessionKey),
       )
     })()
+  }
+
+  // Where a session shows (screens.ts), as JSON; nothing for a session nod open did not open.
+  setScreen(sessionKey: string, screen: string): void {
+    this.run(q.updateTable('sessions').set({ screen }).where('sessionKey', '=', sessionKey))
   }
 
   // The session nod tells at `socket`; null for none.

@@ -3045,7 +3045,7 @@ ponytail 로 남긴 틈은 `src/sending.ts` 에 적었습니다.
 
 - **갈래는 설명으로(사용자 결정).** 보조가 맡는 일의 범위(레포, 이슈 묶음, 화면 영역 등)를 이름에 담으면 갈래가 바뀔 때 이름을 바꿔야 하고, 이름으로 잡는 `task_hands` 와 `nod open <이름>` 이 앞 이름에 남습니다. 그래서 보조마다 설명을 장부에 둡니다. v36 의 `helper_descriptions`(프로젝트, 보조 이름, 설명)이고, 이름으로 잡아 같은 이름으로 새 세션을 열어도 그대로입니다. 키에 프로젝트를 넣어, 혼자 쓰던 이름을 다른 프로젝트로 가져간 보조가 앞 프로젝트의 갈래를 들고 가지 않습니다. 같은 이름으로 그 프로젝트에 돌아오면 앞의 설명을 다시 씁니다(리뷰에서 찾음, 이름에 붙는다는 결정대로 둠). 설명이 없으면 행이 없고, 앞뒤 공백은 떼며 공백뿐인 글은 설명이 없는 것으로 봅니다.
 - **정하는 명령.** `nod open <이름> --role helper --project <프로젝트> --description <글>`, `nod session claim … --description <글>`, 나중에는 `nod session set <이름> --description <글>`(다른 `set` 명령처럼 빈 글은 지움). 빼면 있던 설명을 둡니다. 보조가 아닌 세션에 주면 아무것도 바꾸기 전에 거절합니다. 변경 이력은 남기지 않았습니다.
-- **`nod project <프로젝트>` 의 보조 목록(`Todos.helpers`).** 그 프로젝트의 보조 세션 행이 있는 이름마다, 그 이름의 최신 세션이 아직 이 프로젝트의 보조일 때만 한 줄입니다(`helperOf` 와 같은 판정이라, 다른 프로젝트나 역할로 옮긴 이름은 빠짐). 켜짐(`on`)은 알림 판정과 같은 `takesMessages` 입니다. 안 끝난 작업은 그 보조 몫(`helperOf`)이면서 `UNFINISHED`(대기·실행·결정 대기·오류, 오류는 `nod resume` 으로 이어 감)인 것입니다. 설명이 없으면 `no description` 을 붙여, 프로젝트 세션이 자동으로 넘기지 않을 보조임이 보이게 합니다. 보조가 없으면 아무 줄도 없습니다.
+- **`nod project <프로젝트>` 의 보조 목록(`Todos.helpers`).** 그 프로젝트의 보조 세션 행이 있는 이름마다, 그 이름의 최신 세션이 아직 이 프로젝트의 보조일 때만 한 줄입니다(`helperOf` 와 같은 판정이라, 다른 프로젝트나 역할로 옮긴 이름은 빠짐). 켜짐(`on`)은 알림 판정과 같은 `takesMessages` 였고, 지금은 소켓 이름의 pid 프로세스가 있는지도 보고 바쁨·쉼을 붙입니다(아래 「프로젝트·보조 세션의 상태와 화면」). 안 끝난 작업은 그 보조 몫(`helperOf`)이면서 `UNFINISHED`(대기·실행·결정 대기·오류, 오류는 `nod resume` 으로 이어 감)인 것입니다. 설명이 없으면 `no description` 을 붙여, 프로젝트 세션이 자동으로 넘기지 않을 보조임이 보이게 합니다. 보조가 없으면 아무 줄도 없습니다.
 - **나누기는 스킬 규칙.** 일이 어느 설명에 드는지는 의미 판단이라 nod 가 가르지 않습니다. 프로젝트 세션이 시작할 때와 `nod add` 전마다 목록을 보고, 켜진 보조의 설명에 드는 일은 할 일 번호를 보내 보조가 맡게 하고, 이미 맡긴 자기 몫 작업은 `nod hand` 로 넘깁니다(열린 결정이 있으면 사용자에게 묻기). 애매하거나 보조가 꺼져 있거나 설명이 없으면 넘기지 않고, 보조는 설명 밖의 할 일을 돌려보냅니다(`skills/nod/delegate.md` 「일 나누기」). `nod add` 의 자동 배분은 스킬로 써 보고 놓치는 것이 보이면 그때 코드로 옮깁니다.
 - **시험.** `src/todos.test.ts`: 보조 없음, 이름 순, 보조 몫 안 끝난 작업 수(넣은 것·넘겨받은 것·되돌린 것·끝난 것), 설명 정하기·바꾸기·지우기, 앞뒤 공백과 공백뿐인 설명, 새 세션이 설명을 이어받는지, 다른 프로젝트·역할로 옮긴 이름과 같은 이름으로 돌아오면 앞 설명을 다시 쓰는지. `src/cli.test.ts`: `nod open`·`nod session claim` 의 `--description`, `nod session set`, 이름만으로 다시 연 `nod open` 과 `--new` 뒤에도 그대로인지, 켜짐·꺼짐과 작업 수, 여러 줄 설명과 터미널을 깨는 글자, 보조가 아닌 세션의 거절. `src/ledger.test.ts`: 옛 장부를 올리면 빈 `helper_descriptions` 가 생기는지.
 
@@ -3432,6 +3432,63 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
   - 같은 차례에 초안을 preview 로 승인받은 뒤 preview 없이 묻는 후속 질문도 막힙니다. 이유가 초안을 preview 에 넣으라고 하므로, 모델이 지난 초안을 다시 끌어올 수 있습니다.
   - `turnOrigin` 이 없는 옛 기록에서 `origin` 도 없는 행은 백그라운드 작업의 알림이어도 사람 메시지로 셉니다. 그러면 차례가 짧게 읽혀 그 앞의 초안을 놓칩니다.
 - **시험.** `src/hooks.test.ts`: 초안(인용, 코드 블록, 들여 쓴 인용)이 있고 preview 가 없으면 막는지, 어느 단일 선택 질문의 선택지든 preview 가 있으면 두는지(빈칸 preview 는 없는 것, 다중 선택 질문의 preview 와 선택지 없는 질문은 보이는 것이 없음), 초안이 없으면(글 속 `>`, 인라인 코드) 두는지, `turnOrigin` 이 있는 행(사람, 다른 세션의 메시지, 작업 알림, 예약 실행, `origin` 없는 다른 세션의 메시지, 압축 요약)에서 시작한 차례마다 앞 차례(사람이 시작)의 초안은 세지 않고 그 차례의 초안은 막는지, 사람 아닌 메시지가 앞 차례 끝 0.19초·2초 뒤에 연 차례(여러 번 이어진 것도)는 앞 차례의 초안 때문에 막고 2초 넘어 연 차례·사람이 연 차례·`turn_duration` 없이 끝난 앞 차례·시각 없는 행이면 두는지, 차례 도중 들어온 것(도구 결과, 안내, `turnOrigin` 없는 다른 세션의 meta 행과 작업 알림, 압축 요약, 기록용 행, 로컬 명령과 그 출력, `queued_command` attachment, system 행) 앞의 초안은 막는지, `turnOrigin` 없는 옛 기록에서는 마지막 사람 메시지부터 세고(`origin` 있는 것과 없는 것, 스킬 명령 행) 차례 도중 들어온 것은 끊지 않는지, 서브 에이전트의 글, 읽지 못하는 transcript·차례의 시작이 없는 transcript·JSON 이 아닌 줄, 호출이 적히지 않은 채 다시 읽기(주입한 읽기와 기다림으로 순서를 고정)와 두 번째 읽기에 적힌 호출, 크기가 바뀐 파일만 다시 읽는지(`readGrown`), `nod hook ask` 가 따로 만든 NOD_HOME 으로 막는 것만 내고 나머지는 빈 출력과 0 으로 끝나는지, `openSettings` 의 훅과 릴레이·워커 설정에 없는지. `src/todo-cli.test.ts`: `nod open` 이 넘기는 설정에 릴레이만 이 훅이 없는지.
+
+## 프로젝트·보조 세션의 상태와 화면 (2026-11-30)
+
+워커는 nod 의 tmux 칸에서 돌아, nod 는 칸이 살아 있는지 알고 `nod peek` 으로 화면을 읽습니다. 프로젝트 세션과 보조 세션은 `nod open` 이 사람의 터미널에서 claude 를 그대로 띄우므로(stdio 를 물려줌), nod 가 아는 것은 세션 ID·수신 소켓·대화 기록뿐이었습니다. `nod project` 의 보조 줄에 켜짐·꺼짐이 있었지만 소켓 파일이 있는지만 봤고, 프로젝트 세션 자신은 어디에도 나오지 않았습니다. 사람은 터미널 프로그램을 바꿀 수 있으므로, 화면을 읽는 길은 한 프로그램에 묶지 않고 플러그인으로 둡니다.
+
+- **살아 있음 (`running`, `src/screens.ts`).**
+  그 세션이 알려 준 소켓 파일이 있고(`takesMessages`), 소켓 이름의 pid 프로세스가 끝나지 않았으면 돕니다.
+  Claude Code 가 죽으면 소켓 파일이 남으므로 파일만으로는 모자랍니다.
+  pid 는 `kill(pid, 0)` 으로 봅니다. ESRCH 면 없고, 성공이나 EPERM(남의 프로세스, 샌드박스) 이면 있습니다.
+  소켓 이름에 pid 가 없으면 전처럼 파일만 봅니다.
+  - 잰 것 (Claude Code 2.1.332, macOS). 이 워커의 Bash 에서 `CLAUDE_CODE_MESSAGING_SOCKET` 은 `/tmp/cc-socks/<n>.sock` 이었고, Bash 셸의 부모 pid 가 `<n>` 이었습니다.
+    Claude Code 가 설정 폴더의 `sessions/<pid>.json` 에 남기는 기록(문서에 없음)의 `pid` 와 `messagingSocketPath` 도 그렇게 짝지어 있었고, 이 PC 에 있던 그 기록 23개 모두 소켓 이름의 숫자가 `pid` 였습니다.
+    샌드박스 안에서 `kill -0` 은 도는 Claude Code 에 `operation not permitted`, 없는 pid 에 `no such process` 였고(Bun 의 `process.kill` 도 EPERM·ESRCH), 23개 모두 EPERM 이었습니다.
+    `ps` 는 샌드박스가 실행부터 막았습니다(`operation not permitted: /bin/ps`).
+  - 알림을 보낼 세션을 고르는 `takesMessages` 는 그대로 소켓 파일만 봅니다. 죽은 세션의 소켓으로 보내면 연결이 거절돼 그때 지웁니다(위 「프로젝트 세션에 직접 알리기」).
+  - 쓰지 않은 것. `sessions/<pid>.json` 에는 `status`(busy·idle·shell)와 프로세스 시작 시각도 있어 pid 재사용까지 가를 수 있지만, 문서에 없어 기대지 않았습니다.
+- **바쁨·쉼 (`turnOver`, `lastTurnOver`, `src/transcript.ts`).**
+  `nod open` 이 쓰는 계정(지금 셸의 `CLAUDE_CONFIG_DIR`)에서 그 세션의 대화 기록을 끝에서부터 읽어, 차례에 드는 행(`turnRows`: 본 스레드의 사람·모델·system 행, meta·기록용·로컬 명령 행 빼고) 가운데 마지막 것으로 정합니다.
+  `turn_duration`(Stop 훅 뒤에 적히는 차례의 끝)이나 `compact_boundary`(대화 압축), 사람이 멈춘 표시(`[Request interrupted by user`)면 쉼입니다.
+  압축 요약 행은 건너뜁니다. 쉬는 동안의 압축은 차례의 끝 뒤에 오고, 차례 도중의 압축은 그 뒤에 차례의 행이 이어지기 때문입니다.
+  그 밖의 행(사람의 글, 도구 호출·결과, Stop 훅이 도는 답)이면 바쁨입니다.
+  그런 행이 없거나 그 계정에 기록이 없으면 `on` 만 보입니다.
+  - 끝 256KB 에 차례 행이 없으면 네 배씩 넓혀 다시 읽습니다. `/compact` 뒤에 Claude Code 가 붙인 attachment 행 15개가 402,594 바이트여서, 끝 256KB 만으로는 차례를 찾지 못한 기록이 있었습니다.
+  - 잰 것. 이 PC 에서 돌던 세션 23개를 Claude Code 의 `sessions/<pid>.json` 의 `status` 와 견주니 19개가 같았습니다. 다른 4개 가운데 3개는 `status` 가 `shell` 이었고(차례는 끝남), 1개는 차례가 끝난 뒤 백그라운드 에이전트가 도는 동안 `busy` 였습니다. nod 는 둘 다 쉼으로 봅니다. 차례가 끝났는지만 보기 때문입니다.
+  - 한계. 차례의 끝을 적기 전에 죽은 Claude Code 의 기록을 이어 연 세션은 다음 차례까지 바쁨으로 읽힙니다. 차례 도중 압축한 직후, 다음 행이 적히기 전에는 쉼으로 읽힙니다. 권한 확인이나 선택창을 기다리는 차례는 바쁨입니다.
+- **보이는 곳.**
+  `nod project <프로젝트>` 에 프로젝트의 최신 세션 줄(`session on, idle · screen tmux`)을 더하고, 보조 줄의 켜짐·꺼짐을 같은 글로 바꿨습니다(`helper review on, busy · 2 unfinished tasks`).
+  보조를 이미 켜짐·꺼짐과 함께 보이던 곳이고, 프로젝트 세션은 CLI 어디에도 나오지 않았기 때문입니다.
+  `nod ls` 는 작업의 표이고, 웹 화면의 Settings 는 오케스트레이터·릴레이만 보입니다.
+  `nod project ls` 에는 넣지 않았습니다. 프로젝트마다 대화 기록을 읽게 되기 때문입니다.
+- **화면 플러그인.**
+  하나는 그 터미널이 칸을 가리키려고 안의 프로세스에 넣는 환경 변수(`env`), 명령이 그 프로그램에 닿는 데 필요한 다른 변수(`pass`), 지금 화면을 출력하는 명령(`command`, argv)입니다.
+  사람이 `<홈>/screens.json` 에 배열로 적습니다(`account.json` 처럼). tmux(`TMUX_PANE`, `pass: ["TMUX"]`, `tmux capture-pane -p -t {}`)는 기본으로 맨 앞에 있고, 파일이 `tmux` 라는 이름을 적으면 그것이 파일의 자리에서 대신합니다.
+  tmux 를 앞에 둔 것은 다른 터미널의 칸에서 tmux 를 돌리면 두 변수가 다 있고, 세션이 보이는 곳은 안쪽인 tmux 의 칸이기 때문입니다.
+  `TMUX` 를 넘기는 것은 `nod peek` 이 다른 tmux 서버(워커면 nod 의 서버) 안에서 돌 수 있어서입니다. 같은 칸 번호가 다른 서버의 칸을 가리키면 다른 화면을 조용히 보이게 됩니다.
+  - 잰 것 (tmux 3.6a). `-L`·`-S` 가 없으면 tmux 는 `TMUX` 의 쉼표 앞 경로로 붙었고(`error connecting to <그 경로>`), `TMUX` 가 없으면 기본 소켓(`/private/tmp/tmux-501/default`)으로 붙었습니다.
+  - 명령은 셸 없이 돌리고, 각 원소 안의 `{}` 만 값으로 바꿉니다(`replaceAll`). 환경은 `nod peek` 의 것에 적어 둔 `pass` 값을 얹습니다.
+  - 제한 시간은 5초이고 SIGKILL 로 멈춥니다. 기본 SIGTERM 은 무시하는 명령이 제한을 넘겨 돌았습니다(`trap "" TERM` 한 sh 가 200ms 제한에 3초를 다 돎, Bun 1.4.4). SIGKILL 이면 손자 프로세스가 stdout 을 쥐고 있어도 202ms 에 돌아왔습니다.
+  - 실패는 까닭을 말합니다. 시작하지 못함(없는 실행 파일), 종료 코드와 stderr, 제한 시간, 적힌 플러그인이 이제 파일에 없음, 읽지 못하는 파일(그 경로와 함께).
+  - 읽기만 합니다. 터미널에 입력을 보내는 기능은 만들지 않았습니다.
+- **적기 (`nod hook inbox`, `onInbox`).**
+  SessionStart 훅이 소켓을 적을 때 플러그인을 차례로 보고, 변수가 있는(빈 값이 아닌) 첫 플러그인의 이름·값·`pass` 값을 `sessions.screen`(v40, JSON)에 적습니다.
+  어느 것도 없으면 찾아본 변수들을 적어, `nod peek` 이 «플러그인이 없음» 과 «훅 전에 열림»(빈 칸)을 가릅니다.
+  `screens.json` 을 읽지 못하면 tmux 만 보고 stderr 에 까닭을 남깁니다. 소켓은 그대로 적습니다.
+  SessionEnd 는 화면 칸을 두고, `nod peek` 은 돌지 않는 세션을 읽지 않습니다.
+  `nod open` 이 연 세션에만 적습니다(`/clear` 뒤의 새 ID 는 장부에 없음).
+  - 잰 것. `claude -p`(2.1.332, 로그인하지 않은 빈 설정 폴더)에 환경을 적는 SessionStart 훅을 걸고 tmux 칸에서 `ORCA_TERMINAL_HANDLE` 을 넣어 띄우니, 로그인 오류로 끝나기 전에 훅이 돌았고 훅의 환경에 `TMUX`·`TMUX_PANE`·`ORCA_TERMINAL_HANDLE` 이 있었습니다. `-p` 에는 수신 소켓이 없어 `CLAUDE_CODE_MESSAGING_SOCKET` 은 없었습니다.
+  - 이미 열린 세션은 다시 `nod open` 하거나 훅이 다시 도는 compact 때까지 화면이 적히지 않습니다. 훅이 없는 세션(`claude --resume` 으로 연 것)의 첫 nod 명령은 소켓만 적고 화면은 적지 않습니다.
+- **`nod peek p<번호>`, `nod peek <보조>`.**
+  프로젝트의 최신 세션이나 그 이름의 보조(`toldHelper`, `nod tell <보조>` 와 같은 이름 풀이)를 찾고, 없음, 돌지 않음, 적힌 화면 없음, 변수 없음 차례로 까닭을 말한 뒤 플러그인 명령의 출력을 워커의 `nod peek` 처럼 빈 줄을 줄여 보입니다.
+  `<작업>` 은 전과 같습니다.
+- **재지 못한 것.**
+  - tmux 플러그인으로 실제 세션의 화면을 읽는 것. 샌드박스가 tmux 서버 연결을 막았고(`error connecting to … (Operation not permitted)`), 가상 터미널이 막혀 새 서버도 띄우지 못했습니다.
+  - Orca 플러그인으로 읽는 것. `orca terminal list` 가 `Permission denied connecting to Orca (EPERM)` 로 막혔습니다. `orca terminal read --help` 는 `--screen` 이 렌더된 화면을 돌려준다고 하고, `ORCA_TERMINAL_HANDLE` 은 Orca 실행 파일의 코드가 터미널 환경에 넣고 CLI 가 읽는 것만 봤습니다. `--json` 없는 출력의 모양은 보지 못했습니다.
+  - WezTerm·kitty 는 이 PC 에 없어 문서만 봤습니다(README 의 표).
+  - 사람의 터미널에서 띄운 실제 `nod open` 세션의 훅. 터미널과 로그인이 필요해 위 `claude -p` 로 미루어 봅니다.
+- **시험 (`src/screens.test.ts`).** 차례가 끝났는지(끝, 멈춤, 압축, 도구 호출·결과, Stop 훅 중, 끝 뒤의 기록용·로컬 명령·서브 에이전트 행, 잘린 줄)와 긴 꼬리를 넓혀 읽는지, 플러그인 설정 읽기(없는 파일, 순서, 파일의 tmux, 깨진 JSON·이름 두 번·잘못된 모양은 경로와 함께 거절), 변수로 플러그인 고르기(tmux 가 안쪽, 빈 값, `pass`, 없음), 명령이 값을 셸 없이 받는지(`;`·`$(…)`·따옴표가 든 값으로 표시 파일이 생기지 않음), 실패·시간 초과(SIGTERM 을 무시하는 명령)·시작 못 함·없는 플러그인, 살아 있음(소켓 없음, 파일 없음, 끝난 pid, 이름에 pid 없음, 신호를 못 보내는 pid 1), 상태 글, 그리고 따로 만든 NOD_HOME 으로 `nod hook inbox` 가 변수 있을 때·없을 때·설정이 깨졌을 때 적는 것, `nod peek p1`·`nod peek <보조>` 의 출력과 까닭, `nod project` 의 세션·보조 줄.
 
 ## 할 일 (G1, 2026-10-20)
 
