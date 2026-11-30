@@ -1,7 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { atom, read, update } from 'claude-code'
 
-import type { Board, DueRow, ProjectRow, Snapshot, TaskRow } from '../types'
+import type { Board, DueRow, HelperRow, ProjectRow, Snapshot, TaskRow } from '../types'
 
 // nod open 이 오케스트레이터 세션을 띄울 때만 이 모드를 붙인다(--plugin-dir, src/settings.ts 의 openBoard).
 const PANE = 'nod-board'
@@ -11,8 +11,8 @@ const REFRESH_MS = 120_000
 const OVERDUE_SHOWN = 8
 
 const EMPTY: Board = { snapshot: null, error: null }
-// ProjectRow 에 tasks 가 붙어 board-2. 지난 판이 남긴 값은 받지 않는다.
-const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-2' })
+// ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 지난 판이 남긴 값은 받지 않는다.
+const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-3' })
 // 접어 둔 프로젝트 id. 기본은 모두 펼침이라 새로 생긴 작업이 바로 보인다.
 const folded = atom({ plugin: 'nod-board', key: 'folded' } as const, [], { shape: 'folded-1' })
 
@@ -44,6 +44,14 @@ const SQL = `select json_object(
     'sockets', json((select json_group_array(s.socket) from sessions s
                      join project_sessions ps on ps.session_id = s.id
                      where ps.project_id = p.id and s.role = 'project' and s.socket is not null)),
+    -- 보조 세션은 이름마다 그 이름의 최신 세션이 아직 이 프로젝트의 보조일 때만(nod 의 helpers).
+    'helpers', json((select json_group_array(json_object('name', h.name, 'socket', h.socket))
+                     from (select s.name, s.socket from sessions s
+                           join project_sessions ps on ps.session_id = s.id
+                           where ps.project_id = p.id and s.role = 'helper'
+                             and s.id = (select max(n.id) from sessions n
+                                         where n.name = s.name and n.role != 'project')
+                           order by s.name) h)),
     -- 끝나지 않은 nod 작업(nod 의 UNFINISHED). 오류는 할 일이 아직 열린 것만 — 버린 일의 옛 오류는 뺀다.
     'tasks', json((select json_group_array(json_object('id', k.id, 'status', k.status, 'title', d.title))
                    from tasks k join todos d on d.id = k.todo_id
@@ -60,6 +68,7 @@ type DbResult = {
     next: number
     waiting: number
     sockets: string[]
+    helpers: { name: string; socket: string | null }[]
     tasks: TaskRow[]
   }[]
 }
@@ -115,8 +124,12 @@ async function load($: EngineInterface): Promise<Snapshot> {
     .filter((line) => line.trim() !== '')
     .map((line) => JSON.parse(line))
 
-  const pids = db.projects.flatMap((p) => p.sockets.map(pidOf)).filter((pid) => pid !== null)
+  const pids = db.projects
+    .flatMap((p) => [...p.sockets, ...p.helpers.map((helper) => helper.socket)])
+    .map((socket) => (socket === null ? null : pidOf(socket)))
+    .filter((pid) => pid !== null)
   const alive = await livePids($, pids)
+  const isLive = (socket: string | null) => socket !== null && alive.has(pidOf(socket) ?? '')
   const untold = new Map(check.untold.map((u) => [u.project.id, u.count]))
 
   const projects: ProjectRow[] = db.projects.map((p) => ({
@@ -124,8 +137,11 @@ async function load($: EngineInterface): Promise<Snapshot> {
     title: p.title.replace(/ — .*$/s, ''),
     next: p.next,
     waiting: p.waiting,
-    isLive: p.sockets.some((socket) => alive.has(pidOf(socket) ?? '')),
+    isLive: p.sockets.some(isLive),
     untold: untold.get(p.id) ?? 0,
+    helpers: p.helpers.map(
+      (helper): HelperRow => ({ name: helper.name, isLive: isLive(helper.socket) }),
+    ),
     tasks: p.tasks,
   }))
   const overdue: DueRow[] = check.overdue
@@ -210,6 +226,11 @@ export const register: Register = (on) => {
         <Text color={tone}>{value}</Text>
       </Box>
     )
+    const dot = (isLive: boolean) => (
+      <Box width={2}>
+        <Text color={isLive ? 'success' : 'inactive'}>{isLive ? '●' : '○'}</Text>
+      </Box>
+    )
 
     return (
       <Box flexDirection="column">
@@ -247,9 +268,7 @@ export const register: Register = (on) => {
           return (
             <Box flexDirection="column">
               <Box>
-                <Box width={2}>
-                  <Text color={p.isLive ? 'success' : 'inactive'}>{p.isLive ? '●' : '○'}</Text>
-                </Box>
+                {dot(p.isLive)}
                 <Box width={TITLE_W}>
                   <Text wrap="truncate-end" color={tone}>
                     <Text color="subtle">p{p.id}</Text> {p.title}
@@ -270,6 +289,16 @@ export const register: Register = (on) => {
                   )}
                 </Box>
               </Box>
+              {/* 보조 세션은 접기와 상관없이 프로젝트 줄 바로 아래에 보인다. */}
+              {/* JSX 가 h 로 그려서 변수 이름을 h 로 두지 않는다. */}
+              {p.helpers.map((helper) => (
+                <Box paddingLeft={2}>
+                  {dot(helper.isLive)}
+                  <Box flexGrow={1} flexShrink={1}>
+                    <Text wrap="truncate-end">{helper.name}</Text>
+                  </Box>
+                </Box>
+              ))}
               {isOpen &&
                 p.tasks.map((t, i) => (
                   <Box paddingLeft={2}>
@@ -311,7 +340,9 @@ export const register: Register = (on) => {
         )}
 
         <Box marginTop={1}>
-          <Text color="subtle">● 세션 열림 ○ 세션 없음 · 작업 묶음을 누르면 접고 폅니다</Text>
+          <Text color="subtle">
+            ● 세션 열림 ○ 세션 없음 · 들여 쓴 ●○ 줄은 보조 세션 · 작업 묶음을 누르면 접고 폅니다
+          </Text>
         </Box>
       </Box>
     )

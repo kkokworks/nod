@@ -1,5 +1,7 @@
 export type TaskRow = { id: number; status: string; title: string }
 
+export type HelperRow = { name: string; isLive: boolean }
+
 export type ProjectRow = {
   id: number
   title: string
@@ -7,6 +9,7 @@ export type ProjectRow = {
   waiting: number
   isLive: boolean
   untold: number
+  helpers: HelperRow[]
   tasks: TaskRow[]
 }
 
