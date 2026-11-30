@@ -17,7 +17,7 @@ import { projectFolder, tempFolder } from '../test/projects'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
 import { workspaceOf } from './place'
-import { openMcp, openSettings } from './settings'
+import { BOARD, openMcp, openSettings } from './settings'
 import { OPEN_ROLES, Todos } from './todos'
 
 const tmp = tempDirs()
@@ -649,7 +649,12 @@ exit 3
     const session = todos.latestNamed(name)?.sessionKey
     expect(opened.out).toContain(`${here} | --name ${name} --session-id ${session} `)
     expect(opened.out).toContain(`this session as the ${role} ${name}: `)
-    expect(open(there, name).out).toContain(`${here} | --resume ${session} --name ${name} `)
+    // The ledger's pane, for an orchestrator alone, opened anew or resumed.
+    const board = `--plugin-dir ${BOARD} |`
+    expect(opened.out.includes(board)).toBe(role === 'orchestrator')
+    const resumed = open(there, name).out
+    expect(resumed).toContain(`${here} | --resume ${session} --name ${name} `)
+    expect(resumed.includes(board)).toBe(role === 'orchestrator')
     expect(open(there, name, '--new').out).toContain(`${there} | --name ${name} --session-id `)
     expect(todos.latestNamed(name)?.sessionKey).not.toBe(session)
   }

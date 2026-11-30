@@ -7,7 +7,7 @@ import { addDays, dayOf, localDay, localTime, parseWhen, REPEATS, type Repeat } 
 import { unheardWork } from './inbox'
 import { message } from './proc'
 import { sessionState } from './screens'
-import { openMcp, openSettings } from './settings'
+import { openBoard, openMcp, openSettings } from './settings'
 import { quote } from './tmux'
 import {
   type Change,
@@ -316,14 +316,17 @@ export function openSession(
   // alone. Claude Code keeps a conversation's first system prompt on resume until it compacts, so a
   // resume passes it too. Its hooks tell nod where it takes its notices (inbox.ts), and but for a
   // relay's keep its question dialogs from hiding a draft (onAsk). Nod's MCP server (mcp.ts), for the
-  // session's ID, in every role but a relay's, which hears of no decision.
+  // session's ID, in every role but a relay's, which hears of no decision. An orchestrator's has
+  // the ledger in a pane beside it too (openBoard).
   const relays = typeof owner === 'object' && owner.role === 'relay'
+  const orchestrates = typeof owner === 'object' && owner.role === 'orchestrator'
   const told = (key: string): string[] => [
     '--append-system-prompt',
     line,
     '--settings',
     openSettings(relays),
     ...(relays ? [] : openMcp(key)),
+    ...(orchestrates ? openBoard() : []),
   ]
   const last = fresh ? null : latest
   const kept = last === null ? null : transcriptPath(config, last.sessionKey)
