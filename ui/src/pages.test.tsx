@@ -559,27 +559,39 @@ test("a live worker's screen attaches to its session, takes keys, and lets go wh
 
 // What a key does to xterm.js's field: its key events, an edit (beforeinput with the field as it
 // was, then input with it as it is) and composition events. `isComposing` last, false if left out.
-// `screen`: what the worker's side writes to the box.
+// `screen`: what the worker's side writes to the box. `open`: its connection opens (open from the
+// start if left out). `later`: a while passes with no key.
 type Step =
   | ['down' | 'up', key: string, keyCode: number, isComposing?: boolean]
   | ['edit', inputType: string, data: string, value: string, isComposing?: boolean]
   | ['compositionstart' | 'compositionupdate' | 'compositionend' | 'screen', data: string]
+  | ['open' | 'later']
 
 // Plays the steps into a live box and gives what it sent its worker. Timers run after each key
-// event, as they do between keystrokes; an edit comes in the same task as the key events around it.
+// event (`turnEnds`), as they do between keystrokes; an edit comes in the same task as the key
+// events around it. The clock stands still but for `later`.
 // `browser`: input events composed and a keypress after a space's keydown, as WebKit makes them;
 // otherwise as a script makes them, which is all the record shows.
-async function typeInto(id: number, steps: Step[], browser: boolean): Promise<string[]> {
+async function typeInto(
+  id: number,
+  steps: Step[],
+  browser: boolean,
+  turnEnds = ['down', 'up'],
+): Promise<string[]> {
   answer = (task) => live(task as number)
   Socket.made.length = 0
   await go(`/tasks/${id}`)
   const socket = Socket.made[0]
   if (socket === undefined) throw new Error('no socket')
-  socket.readyState = Socket.OPEN
+  if (!steps.some((s) => s[0] === 'open')) socket.readyState = Socket.OPEN
   const box = field<HTMLTextAreaElement>('.xterm-helper-textarea')
+  setSystemTime(new Date('2026-11-30T12:00:00Z'))
   for (const step of steps) {
+    if (step[0] === 'later') setSystemTime(new Date(Date.now() + 1000))
     act(() => {
-      if (step[0] === 'edit') {
+      if (step[0] === 'open') socket.readyState = Socket.OPEN
+      else if (step[0] === 'later') return
+      else if (step[0] === 'edit') {
         const [, inputType, data, value, isComposing = false] = step
         const init = { data, inputType, isComposing, composed: browser, bubbles: true }
         // WebKit selects the letter it replaces.
@@ -604,7 +616,7 @@ async function typeInto(id: number, steps: Step[], browser: boolean): Promise<st
       }
     })
     // xterm.js reads what is written to it on a timer too.
-    if (['down', 'up', 'screen'].includes(step[0])) {
+    if ([...turnEnds, 'screen', 'later'].includes(step[0])) {
       await new Promise((done) => setTimeout(done, 0))
     }
   }
@@ -765,6 +777,56 @@ test('a letter that WebKit deletes in place, as Backspace inside a syllable, is 
     true,
   )
   expect(once).toEqual(['ㄱ', '\x7f가', '\x7fㄱ'])
+  // A Backspace a while after an edit that came with no key (a pick with the mouse) is the person's.
+  const later = await typeInto(
+    38,
+    [
+      ['edit', 'insertText', 'ㅎ', 'ㅎ'],
+      ['down', 'ㅎ', 229],
+      ['up', 'ㅎ', 71],
+      ['edit', 'insertReplacementText', '하', '하'],
+      ['later'],
+      ['down', 'Backspace', 8],
+      ['up', 'Backspace', 8],
+    ],
+    true,
+  )
+  expect(later).toEqual(['ㅎ', '\x7f하', '\x7f'])
+})
+
+test('a letter typed before the connection opened is not taken back from the worker', async () => {
+  const sent = await typeInto(
+    39,
+    [
+      ['edit', 'insertText', 'ㄹ', 'ㄹ'],
+      ['down', 'ㄹ', 229],
+      ['up', 'ㄹ', 70],
+      ['open'],
+      ['edit', 'insertReplacementText', '리', '리'],
+      ['down', 'ㅣ', 229],
+      ['up', 'ㅣ', 76],
+    ],
+    true,
+  )
+  expect(sent).toEqual(['리'])
+})
+
+test('an edit that comes in the turn of a keydown of 229, as where the keydown comes first, is left to xterm.js as before', async () => {
+  // xterm.js reads the field again on the next turn and sends what changed: no letter goes twice.
+  const sent = await typeInto(
+    40,
+    [
+      ['down', 'ㄹ', 229],
+      ['edit', 'insertText', 'ㄹ', 'ㄹ'],
+      ['up', 'ㄹ', 70],
+      ['down', 'ㅣ', 229],
+      ['edit', 'insertReplacementText', '리', '리'],
+      ['up', 'ㅣ', 76],
+    ],
+    true,
+    ['up'],
+  )
+  expect(sent).toEqual(['ㄹ', '리'])
 })
 
 test("the terminal's own answer between a letter and its edit does not keep the edit from taking the letter back", async () => {

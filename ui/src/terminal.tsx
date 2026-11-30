@@ -157,7 +157,9 @@ async function attach(
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m))
   }
   term.onData((text) => send(['in', text]))
-  if (term.textarea !== undefined) sendEditsInPlace(term, term.textarea)
+  if (term.textarea !== undefined) {
+    sendEditsInPlace(term, term.textarea, () => ws.readyState === WebSocket.OPEN)
+  }
   term.onResize(({ cols, rows }) => send(['size', cols, rows]))
   // The wheel scrolls the page. In tmux's alternate screen xterm.js would send it as ↑ and ↓,
   // which the worker's Claude Code takes as going through its history.
@@ -180,11 +182,12 @@ const EDITS = new Set(['insertReplacementText', 'deleteContentBackward'])
 // edit goes to the worker as DELs over what it replaced, then the new text. Only when what it
 // replaced is what the worker last got: otherwise the new text goes alone, and no letter typed
 // before it is taken back. While a composition goes on, xterm.js sends it as ever.
-function sendEditsInPlace(term: Terminal, field: HTMLTextAreaElement): void {
+// `open`: whether what is sent now reaches the worker.
+function sendEditsInPlace(term: Terminal, field: HTMLTextAreaElement, open: () => boolean): void {
   let tail = ''
   let sent = 0
   term.onData((text) => {
-    tail = typed(tail, text)
+    tail = open() ? typed(tail, text) : ''
     sent++
   })
   // A composition lasts until the key after its end: xterm.js sends it a moment after it ends.
@@ -203,21 +206,31 @@ function sendEditsInPlace(term: Terminal, field: HTMLTextAreaElement): void {
     before = field.value
     sentBefore = sent
   })
-  // A Backspace whose keydown comes after the edit it made (the input method took the key) was sent
-  // with that edit: xterm.js would send one more DEL for it.
-  let edited = false
+  // xterm.js sends what the field takes after a keydown of 229 outside a composition, reading it
+  // again on the next turn: an edit in that keydown's turn is left to it.
+  let keyed = false
+  // A Backspace whose keydown comes right after the edit it made (the input method took the key) was
+  // sent with that edit: xterm.js would send one more DEL for it. One a while after (the edit came
+  // without a key: a pick with the mouse, dictation) is the person's.
+  let editedAt = Number.NEGATIVE_INFINITY
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true
     if (ended) composing = ended = false
-    const own = edited && e.keyCode === 8
-    edited = false
+    if (e.keyCode === 229 && !composing) {
+      keyed = true
+      setTimeout(() => {
+        keyed = false
+      })
+    }
+    const own = e.keyCode === 8 && Date.now() - editedAt < EDIT_KEY_MS
+    editedAt = Number.NEGATIVE_INFINITY
     if (own) e.preventDefault()
     return !own
   })
   // After xterm.js's own listener: it was added first, and for the capture phase.
   field.addEventListener('input', (e) => {
     const { inputType, data } = e as InputEvent
-    if (composing) return
+    if (composing || keyed) return
     // A new syllable xterm.js left out: it skips an insertText that comes after a keydown whose
     // keyup has not (keys typed overlapping). Only Hangul: a space it left out may have gone on its
     // keypress.
@@ -233,11 +246,14 @@ function sendEditsInPlace(term: Terminal, field: HTMLTextAreaElement): void {
     const text = '\x7f'.repeat(tail.endsWith(gone) ? [...gone].length : 0) + put
     if (text === '') return
     term.input(text)
-    edited = true
+    editedAt = Date.now()
   })
 }
 
 const HANGUL = /\p{Script=Hangul}/u
+// How soon after an edit its own key's keydown comes: in the same millisecond in the record, and a
+// person's next key is slower than this.
+const EDIT_KEY_MS = 50
 
 // The end of the worker's input line as typed in this box: text adds to it, DEL takes off its last
 // character, and Enter or a ⌃ key forgets it. An escape sequence leaves it: an arrow key moves
