@@ -1,4 +1,4 @@
-import type { ITerminalOptions } from '@xterm/xterm'
+import type { ITerminalOptions, Terminal } from '@xterm/xterm'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 // How long a box whose connection closed waits to attach again (the UI server restarted, say): as
@@ -157,6 +157,7 @@ async function attach(
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m))
   }
   term.onData((text) => send(['in', text]))
+  if (term.textarea !== undefined) sendEditsInPlace(term, term.textarea)
   term.onResize(({ cols, rows }) => send(['size', cols, rows]))
   // The wheel scrolls the page. In tmux's alternate screen xterm.js would send it as ↑ and ↓,
   // which the worker's Claude Code takes as going through its history.
@@ -167,4 +168,65 @@ async function attach(
     resized.disconnect()
     ws.close()
   })
+}
+
+// The edits an input method makes in place in xterm.js's field, outside a composition.
+const EDITS = new Set(['insertReplacementText', 'deleteContentBackward'])
+
+// WebKit's Korean input method, in a state where it sends no composition events (seen in the
+// app's WKWebView), puts each syllable in xterm.js's field as an insertText of its first letter and
+// then replaces it in place as it grows: ㄹ, then 리 and 립 in its place, then 리 again and 뷰
+// after it. xterm.js sends only the insertTexts, so the worker got ㄹ뷰 for 리뷰. Here each such
+// edit goes to the worker as DELs over what it replaced, then the new text. Only when what it
+// replaced is what the worker last got: when xterm.js left that out, the new text goes alone, and
+// no letter typed before it is taken back. While a composition goes on, xterm.js sends it as ever.
+function sendEditsInPlace(term: Terminal, field: HTMLTextAreaElement): void {
+  let tail = ''
+  term.onData((text) => {
+    tail = typed(tail, text)
+  })
+  let composing = false
+  field.addEventListener('compositionstart', () => {
+    composing = true
+  })
+  field.addEventListener('compositionend', () => {
+    composing = false
+  })
+  let before = ''
+  field.addEventListener('beforeinput', () => {
+    before = field.value
+  })
+  field.addEventListener('input', (e) => {
+    const { inputType, isComposing } = e as InputEvent
+    if (composing || isComposing || !EDITS.has(inputType)) return
+    const [gone, put] = changed(before, field.value)
+    // Nothing taken out: a letter kept as it was, or one xterm.js already sent before it emptied
+    // the field (Enter, ⌃C).
+    if (gone === '') return
+    const text = '\x7f'.repeat(tail.endsWith(gone) ? [...gone].length : 0) + put
+    if (text !== '') term.input(text)
+  })
+}
+
+// The end of the worker's input line as typed in this box: text adds to it, DEL takes off its last
+// character, and any other key (Enter, an arrow, a ⌃ key) forgets it.
+// ponytail: one DEL a code point, as a precomposed Hangul syllable is; a line editor that deletes a
+// cluster of several (a decomposed syllable, an emoji sequence) would lose more.
+function typed(tail: string, text: string): string {
+  const chars = [...tail]
+  for (const c of text) {
+    if (c < ' ') return ''
+    if (c === '\x7f') chars.pop()
+    else chars.push(c)
+  }
+  return chars.slice(-64).join('')
+}
+
+// What an edit took out of the field and put in, from the first character it changed to the end.
+function changed(before: string, after: string): [string, string] {
+  const was = [...before]
+  const is = [...after]
+  let i = 0
+  while (i < was.length && was[i] === is[i]) i++
+  return [was.slice(i).join(''), is.slice(i).join('')]
 }
