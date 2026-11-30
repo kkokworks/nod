@@ -100,3 +100,15 @@ export function rawProjectEdit(v: unknown): RawProjectEdit {
   }
   return edit
 }
+
+// Whose screen the Projects page reads: the project's own session (no helper) or its helper of that
+// name. Only these: which command reads it, and how, is the server's (screens.ts).
+export type SessionRef = { project: number; helper: string | null }
+
+export function sessionRef(v: unknown): SessionRef {
+  const o = record(v, 'session')
+  const other = Object.keys(o).find((key) => key !== 'project' && key !== 'helper')
+  if (other !== undefined) throw new Error(`a session is named by no ${other}`)
+  const helper = o.helper === null ? null : text(o.helper, 'helper')
+  return { project: int(o.project, 'project'), helper }
+}

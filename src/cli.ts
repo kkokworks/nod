@@ -81,7 +81,7 @@ import {
   todoCommand,
   toldHelper,
 } from './todo-cli'
-import { cleared, type Found, NAMED_ROLES, noHelper, oneOf, parseRef, SELF, Todos } from './todos'
+import { cleared, type Found, NAMED_ROLES, oneOf, parseRef, SELF, Todos } from './todos'
 import { taskTokens, tokenLines, tokensSince } from './tokens'
 import { scheduleEnv, scheduleOff, scheduleOn, tick } from './triggers'
 import {
@@ -539,7 +539,7 @@ switch (command) {
     open(rest)
     break
   case 'peek':
-    peek(rest)
+    await peek(rest)
     break
   case 'link': {
     const id = taskRef(rest[0])
@@ -1360,20 +1360,14 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
 // What the worker shows right now, for a Claude session that cannot attach a terminal; or the
 // latest session of a project (p<n>) or of a helper, by the screen plugin its hooks found
 // (peekSession).
-function peek(args: string[]): void {
+async function peek(args: string[]): Promise<void> {
   const todos = new Todos(ledger)
   const project = /^p\d+$/.test(args[0] ?? '')
   const helper = project ? null : toldHelper(todos, args, 'nod peek')
   let screen: string
   if (project || helper !== null) {
     const p = helper?.projectId ?? parseRef(args[0] ?? '', 'p')
-    todos.project(p)
-    const name = helper?.name ?? null
-    const session = name === null ? todos.latestSession(p) : todos.helperNamed(name, p)
-    if (name !== null && session === null) throw noHelper(p, name)
-    const ref = name === null ? `p${p}` : clean(name)
-    const opens = name === null ? ref : helperOpens(name, p)
-    screen = peekSession(home, session, ref, opens)
+    screen = await peekSession(home, todos, p, helper?.name ?? null)
   } else {
     const taskId = taskRef(args[0])
     ledger.get(taskId)

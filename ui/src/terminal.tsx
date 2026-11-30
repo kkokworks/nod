@@ -43,7 +43,7 @@ export function Screen({ id, screen }: { id: number; screen: string }) {
           <i />
           <i />
         </span>
-        <span className="window-title">task-{id}</span>
+        <span className="window-title">n{id}</span>
         <span className="live">live</span>
       </div>
       <div className="term-box">

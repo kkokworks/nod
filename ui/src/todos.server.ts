@@ -3,6 +3,7 @@
 import { type CalendarEvent, readEvents } from '../../src/calendar'
 import { localDay, REPEATS } from '../../src/days'
 import { message } from '../../src/proc'
+import { peekSession, type SessionStand, sessionStand } from '../../src/screens'
 import {
   cleared,
   oneOf,
@@ -19,7 +20,7 @@ import {
 } from '../../src/todos'
 import type { Trust } from '../../src/trust'
 import { changeText } from '../../src/view'
-import type { DoneShown, RawEdit, RawProjectEdit } from './input'
+import type { DoneShown, RawEdit, RawProjectEdit, SessionRef } from './input'
 import { ACTOR, collected, home, ledger, type Shown, type TaskRow } from './nod.server'
 
 // Reading the calendar launches an app, and the pages reload every few seconds.
@@ -79,10 +80,27 @@ export type FocusPage = {
   upcoming: TodoItem[]
 }
 
+// A session nod open opened for a project: its own (named p<n>, as nod peek takes it) or a helper,
+// standing as nod project shows it (sessionStand); `none` for a project with no session of its own.
+export type SessionLine = {
+  kind: 'project' | 'helper'
+  name: string
+  turn: SessionStand['turn'] | 'none'
+  screen: string | null
+}
+
 export type ProjectsPage = {
   today: string
-  projects: (Project & { next: number; waiting: number; todos: TodoItem[] })[]
+  projects: (Project & {
+    next: number
+    waiting: number
+    todos: TodoItem[]
+    sessions: SessionLine[]
+  })[]
 }
+
+// What a session's terminal shows now, or why nod cannot read it, in nod peek's words.
+export type ScreenRead = { screen: string } | { error: string }
 
 const item = (t: Todo): TodoItem => ({
   ...t,
@@ -179,8 +197,9 @@ export function projectsPage(): ProjectsPage {
   return {
     today: localDay(new Date()),
     // Finished ones too, which the page shows only when a link picks one (the search box).
-    // ponytail: every finished project on each 5-second reload (~8ms and 84KB at 490); send only
-    // the picked one if that grows.
+    // ponytail: every finished project on each 5-second reload (~8ms and 84KB at 490), with its
+    // sessions (a few queries each, and a transcript read for one that runs); send only the picked
+    // one if that grows.
     projects: todos.projects([...PROJECT_STATUSES]).map((p) => ({
       ...p,
       todos: todos
@@ -191,7 +210,32 @@ export function projectsPage(): ProjectsPage {
           day: null,
         })
         .map(item),
+      sessions: sessionLines(p.id),
     })),
+  }
+}
+
+// The project's own session first, then its helpers by name.
+function sessionLines(projectId: number): SessionLine[] {
+  const own = todos.latestSession(projectId)
+  const project: SessionLine = {
+    kind: 'project',
+    name: `p${projectId}`,
+    ...(own === null ? { turn: 'none', screen: null } : sessionStand(own)),
+  }
+  const helpers = todos
+    .helperSessions(projectId)
+    .map((s): SessionLine => ({ kind: 'helper', name: s.name, ...sessionStand(s) }))
+  return [project, ...helpers]
+}
+
+// `nod peek p<n>` or `nod peek <helper>` of the project, which runs the screen plugin's command in
+// a process of its own, without holding the server up meanwhile (readScreen).
+export async function sessionScreen({ project, helper }: SessionRef): Promise<ScreenRead> {
+  try {
+    return { screen: (await peekSession(home, todos, project, helper)).trimEnd() }
+  } catch (error) {
+    return { error: message(error) }
   }
 }
 

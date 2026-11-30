@@ -2,9 +2,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { transcriptPath } from './account'
-import { message } from './proc'
-import { type Session, takesMessages } from './todos'
+import { message, runGroup } from './proc'
+import { noHelper, type Session, type Todos, takesMessages } from './todos'
 import { lastTurnOver } from './transcript'
+import { clean, helperOpens } from './view'
 
 // The sessions nod open opens (a project's, a helper's) run in a terminal of the person's, which
 // nod does not keep as it keeps its workers' (tmux.ts). nod tells whether one runs and whether its
@@ -80,12 +81,13 @@ export function screenOf(plugins: ScreenPlugin[], env: Record<string, string | u
 // What the pane `at` shows now, by the plugin of its name among `plugins`: its command, with the
 // value put in place of each `{}` inside its words, run with no shell, so the value stays one word
 // whatever it holds. Throws why it could not: no such plugin now, a command that cannot start, one
-// that fails (its exit code and stderr), or one that does not end in `timeoutMs`, which is killed.
-export function readScreen(
+// that fails (its exit code and stderr), or one that does not end in `timeoutMs`, which is killed
+// with what it started. Not synchronous, so the web page's server answers other requests meanwhile.
+export async function readScreen(
   plugins: ScreenPlugin[],
   at: Extract<Screen, { plugin: string }>,
   timeoutMs = SCREEN_TIMEOUT_MS,
-): string {
+): Promise<string> {
   const plugin = plugins.find((p) => p.name === at.plugin)
   if (plugin === undefined) {
     const names = plugins.map((p) => p.name).join(', ')
@@ -102,26 +104,21 @@ export function readScreen(
     delete env[key]
     if (at.env[key] !== undefined) env[key] = at.env[key]
   }
-  let run: ReturnType<typeof Bun.spawnSync>
+  let run: Awaited<ReturnType<typeof runGroup>>
   try {
-    run = Bun.spawnSync(argv, {
-      env,
-      stdin: 'ignore',
-      timeout: timeoutMs,
-      // Not the default SIGTERM, which a command may ignore and so run on past the limit.
-      // ponytail: only the command itself; what it started (sh -c's children) may run on. A process
-      // group of its own (runGroup in proc.ts) would end them, but is not synchronous.
-      killSignal: 'SIGKILL',
-    })
+    // In a process group of its own, which the limit ends with SIGKILL: a command that ignores
+    // SIGTERM, and what it started (sh -c's children), end too; and so does nod's exit, the web
+    // page's server stopping.
+    run = await runGroup(argv, { env, timeoutMs, killOnExit: true })
   } catch (error) {
     throw new Error(`${shown} could not start: ${message(error)}`)
   }
-  if (run.exitedDueToTimeout) throw new Error(`${shown} did not end in ${timeoutMs} ms`)
-  if (run.exitCode !== 0) {
-    const why = run.stderr?.toString().trim() || 'nothing on stderr'
-    throw new Error(`${shown} exited ${run.exitCode ?? run.signalCode}: ${why}`)
+  if (run.timedOut) throw new Error(`${shown} did not end in ${timeoutMs} ms`)
+  if (run.code !== 0) {
+    const why = run.stderr.trim() || 'nothing on stderr'
+    throw new Error(`${shown} exited ${run.code}: ${why}`)
   }
-  return run.stdout?.toString() ?? ''
+  return run.stdout
 }
 
 // The pid of the Claude Code whose socket it is, which Claude Code names after it (<pid>.sock in
@@ -150,14 +147,16 @@ export function running(session: Session | null): session is Session {
   }
 }
 
-// How a session nod open opened stands, as nod project shows it: off; on, and busy in a turn or idle
-// at its prompt, by its transcript in the Claude account `config` (nod open's), or on alone when
-// that has none of it or says nothing of a turn; then the screen plugin nod peek reads it by.
-export function sessionState(
+// How a session nod open opened stands: off; on, and busy in a turn or idle at its prompt, by its
+// transcript in the Claude account `config` (nod open's), or on alone when that has none of it or
+// says nothing of a turn; and, while on, the screen plugin nod peek reads it by (null for none).
+export type SessionStand = { turn: 'off' | 'on' | 'on, busy' | 'on, idle'; screen: string | null }
+
+export function sessionStand(
   session: Session | null,
   config = process.env.CLAUDE_CONFIG_DIR || null,
-): string {
-  if (!running(session)) return 'off'
+): SessionStand {
+  if (!running(session)) return { turn: 'off', screen: null }
   let over: boolean | null = null
   try {
     const path = transcriptPath(config, session.sessionKey)
@@ -167,9 +166,20 @@ export function sessionState(
       `nod: could not read the transcript of session ${session.sessionKey}: ${message(error)}`,
     )
   }
-  const turn = over === null ? 'on' : over ? 'on, idle' : 'on, busy'
   const screen = screenIn(session)
-  return screen !== null && 'plugin' in screen ? `${turn} · screen ${screen.plugin}` : turn
+  return {
+    turn: over === null ? 'on' : over ? 'on, idle' : 'on, busy',
+    screen: screen !== null && 'plugin' in screen ? screen.plugin : null,
+  }
+}
+
+// sessionStand as nod project shows it: `on, idle · screen tmux`.
+export function sessionState(
+  session: Session | null,
+  config = process.env.CLAUDE_CONFIG_DIR || null,
+): string {
+  const { turn, screen } = sessionStand(session, config)
+  return screen === null ? turn : `${turn} · screen ${screen}`
 }
 
 // What the session's row holds of its screen; null for none, or one nod cannot read.
@@ -181,17 +191,24 @@ function screenIn(session: Session): Screen | null {
   }
 }
 
-// `nod peek p<n>` and `nod peek <helper>`: what the terminal of `session`, the latest of what
-// `ref` names, shows now, by the plugin its SessionStart hook found. `opens` is what nod open
-// opens it by. Throws why it cannot: there is no such session, no Claude Code runs it, the plugins'
-// file cannot be read, nod recorded no screen of it, none of the plugins' variables was set where
-// it opened, or the plugin's command failed.
-export function peekSession(
+// `nod peek p<n>` and `nod peek <helper>`, and the web page's Projects: what the terminal of the
+// project's latest session, or of its helper of that name, shows now, by the plugin its
+// SessionStart hook found. Throws why it cannot: there is no such project or session, no Claude
+// Code runs it, the plugins' file cannot be read, nod recorded no screen of it, none of the
+// plugins' variables was set where it opened, or the plugin's command failed.
+export async function peekSession(
   home: string,
-  session: Session | null,
-  ref: string,
-  opens: string,
-): string {
+  todos: Todos,
+  projectId: number,
+  helper: string | null,
+): Promise<string> {
+  todos.project(projectId)
+  const session =
+    helper === null ? todos.latestSession(projectId) : todos.helperNamed(helper, projectId)
+  if (helper !== null && session === null) throw noHelper(projectId, helper)
+  const ref = helper === null ? `p${projectId}` : clean(helper)
+  // What nod open opens it by.
+  const opens = helper === null ? ref : helperOpens(helper, projectId)
   if (session === null) throw new Error(`${ref} has no session: nod open ${opens} opens one`)
   if (!running(session)) {
     throw new Error(`no Claude Code runs ${ref}'s session now; nod open ${opens} opens it`)
@@ -211,7 +228,7 @@ export function peekSession(
     )
   }
   try {
-    return readScreen(plugins, screen)
+    return await readScreen(plugins, screen)
   } catch (error) {
     throw new Error(`could not read the screen of ${ref}'s session: ${message(error)}`)
   }

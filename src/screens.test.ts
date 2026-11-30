@@ -159,7 +159,7 @@ test('a session shows where the first plugin whose variable its environment has 
   })
 })
 
-test('a plugin’s command gets the value inside its own words, with no shell, and the variables passed on; one that fails, hangs or cannot start says why', () => {
+test('a plugin’s command gets the value inside its own words, with no shell, and the variables passed on; one that fails, hangs or cannot start says why', async () => {
   const dir = tmp.make('nod-screen-run-')
   const marker = join(dir, 'ran')
   // What a shell or a replacement pattern would read: none of it is read.
@@ -174,7 +174,7 @@ test('a plugin’s command gets the value inside its own words, with no shell, a
     '#!/bin/sh\necho "server=$PANE_SERVER other=$PANE_OTHER"\nfor a in "$@"; do echo "[$a]"; done\n',
     { mode: 0o755 },
   )
-  expect(readScreen(shows([script, '--pane={}', '{}{}', 'kept']), at)).toBe(
+  expect(await readScreen(shows([script, '--pane={}', '{}{}', 'kept']), at)).toBe(
     `server=server 2 other=\n[--pane=${value}]\n[${value}${value}]\n[kept]\n`,
   )
   expect(existsSync(marker)).toBe(false)
@@ -182,29 +182,98 @@ test('a plugin’s command gets the value inside its own words, with no shell, a
   // it passes nothing of is this process's; and the row gives nothing it does not pass on.
   process.env.PANE_SERVER = 'this shell'
   try {
-    expect(readScreen(shows([script]), { ...at, env: {} })).toBe('server= other=\n')
+    expect(await readScreen(shows([script]), { ...at, env: {} })).toBe('server= other=\n')
     const passesNone: ScreenPlugin[] = [{ name: 'p', env: 'PANE', command: [script] }]
-    expect(readScreen(passesNone, { ...at, env: { PANE_OTHER: 'x' } })).toBe(
+    expect(await readScreen(passesNone, { ...at, env: { PANE_OTHER: 'x' } })).toBe(
       'server=this shell other=\n',
     )
   } finally {
     delete process.env.PANE_SERVER
   }
 
-  expect(() => readScreen(shows(['sh', '-c', 'echo boom >&2; exit 3']), at)).toThrow(
+  await expect(readScreen(shows(['sh', '-c', 'echo boom >&2; exit 3']), at)).rejects.toThrow(
     `the screen plugin p's command ["sh","-c","echo boom >&2; exit 3"] exited 3: boom`,
   )
-  expect(() => readScreen(shows(['sh', '-c', 'exit 4']), at)).toThrow('exited 4: nothing on stderr')
+  await expect(readScreen(shows(['sh', '-c', 'exit 4']), at)).rejects.toThrow(
+    'exited 4: nothing on stderr',
+  )
   const started = Date.now()
   // One that ignores the signal a timeout sends by default is killed all the same.
-  expect(() => readScreen(shows(['sh', '-c', 'trap "" TERM; sleep 10']), at, 200)).toThrow(
+  await expect(readScreen(shows(['sh', '-c', 'trap "" TERM; sleep 10']), at, 200)).rejects.toThrow(
     'did not end in 200 ms',
   )
   expect(Date.now() - started).toBeLessThan(5000)
-  expect(() => readScreen(shows([join(dir, 'none')]), at)).toThrow('could not start')
-  expect(() => readScreen(shows(['true']), { ...at, plugin: 'gone' })).toThrow(
+  await expect(readScreen(shows([join(dir, 'none')]), at)).rejects.toThrow('could not start')
+  await expect(readScreen(shows(['true']), { ...at, plugin: 'gone' })).rejects.toThrow(
     'the screen plugin gone it opened with is not set now (only p)',
   )
+})
+
+test('a plugin’s command runs in a process group of its own, while this process goes on, and ends as this process does', async () => {
+  const dir = tmp.make('nod-screen-group-')
+  const at = { plugin: 'p', value: '', env: {} }
+  const shows = (command: string[]): ScreenPlugin[] => [{ name: 'p', env: 'PANE', command }]
+  // The group the limit kills whole.
+  const own = 'print getpgrp() == $$ ? "own group" : "shared"'
+  expect(await readScreen(shows(['perl', '-e', own]), at)).toBe('own group')
+  // A timer set after the read starts runs before the command can end, which waits for it.
+  const gate = join(dir, 'gate')
+  const read = readScreen(
+    shows(['sh', '-c', 'while [ ! -e "$0" ]; do sleep 0.01; done; echo read', gate]),
+    at,
+    2000,
+  )
+  await new Promise((done) => setTimeout(done, 0))
+  writeFileSync(gate, '')
+  expect(await read).toBe('read\n')
+  // A process that exits mid-read takes the command with it: its write end of `hold` closes, and
+  // the reader of it ends. `ready` says the command is past opening it.
+  const [hold, ready] = [join(dir, 'hold'), join(dir, 'ready')]
+  for (const fifo of [hold, ready]) expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
+  const reader = Bun.spawn(['cat', hold], { stdout: 'ignore' })
+  const script = join(dir, 'exits.ts')
+  const command = ['sh', '-c', 'exec 3>"$0"; echo ready > "$1"; sleep 30', hold, ready]
+  writeFileSync(
+    script,
+    `import { readScreen } from ${JSON.stringify(resolve(import.meta.dir, 'screens.ts'))}
+void readScreen([{ name: 'p', env: 'PANE', command: ${JSON.stringify(command)} }], { plugin: 'p', value: '', env: {} }, 60000)
+Bun.spawnSync(['cat', ${JSON.stringify(ready)}])
+process.exit(0)
+`,
+  )
+  expect(await Bun.spawn(['bun', script]).exited).toBe(0)
+  expect(await reader.exited).toBe(0)
+})
+
+test('a plugin’s command that ignores SIGTERM ends as a SIGTERM ends this process, which has a handler of its own as the web page’s server does', async () => {
+  const dir = tmp.make('nod-screen-term-')
+  const [hold, ready] = [join(dir, 'hold'), join(dir, 'ready')]
+  for (const fifo of [hold, ready]) expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
+  const reader = Bun.spawn(['cat', hold], { stdout: 'ignore' })
+  const script = join(dir, 'server.ts')
+  const command = [
+    'sh',
+    '-c',
+    'trap "" TERM; exec 3>"$0"; echo ready > "$1"; sleep 30',
+    hold,
+    ready,
+  ]
+  // Vite's is a `once` handler (8.x), gone as the signal comes, and the server exits later.
+  writeFileSync(
+    script,
+    `import { readScreen } from ${JSON.stringify(resolve(import.meta.dir, 'screens.ts'))}
+process.once('SIGTERM', () => setTimeout(() => process.exit(0), 1000))
+void readScreen([{ name: 'p', env: 'PANE', command: ${JSON.stringify(command)} }], { plugin: 'p', value: '', env: {} }, 60000)
+Bun.spawnSync(['cat', ${JSON.stringify(ready)}])
+console.log('reading')
+`,
+  )
+  const server = Bun.spawn(['bun', script], { stdout: 'pipe' })
+  const said = await server.stdout.getReader().read()
+  expect(new TextDecoder().decode(said.value)).toBe('reading\n')
+  server.kill('SIGTERM')
+  await server.exited
+  expect(await reader.exited).toBe(0)
 })
 
 // A session as nod open records it, with a socket named as Claude Code names its own.

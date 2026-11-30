@@ -1075,6 +1075,43 @@ details summary {
   background: var(--term-bg);
 }
 
+/* A project's or helper's screen (projects.tsx), which nod only reads: the page's own colours and a
+   dashed edge, not the dark window with lights of a worker's terminal, which takes keys. */
+.window.peek {
+  margin: 0.5rem 0 0.25rem;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px dashed var(--muted);
+  box-shadow: none;
+}
+
+.window.peek .window-bar {
+  background: var(--hover);
+  color: var(--muted);
+}
+
+.window.peek .screen {
+  color: var(--fg);
+  max-height: 28rem;
+}
+
+.peek > .banner {
+  margin: 0.75rem 1rem;
+}
+
+.read-only {
+  font-weight: 600;
+  color: var(--warn);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.peek-note {
+  padding: 0.4rem 1rem 0.6rem;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .idle-note {
   display: flex;
   flex-wrap: wrap;
