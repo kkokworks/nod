@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterAll, expect, spyOn, test } from 'bun:test'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -1288,7 +1289,11 @@ test("a Claude session that sets a project's work going hears, once per project 
     "nod: p1's session took messages at this session's inbox socket",
   )
   expect(unheardWork(ledger, C, [mine], cleared)).toEqual([])
-  expect(unheardWork(ledger, C, [mine])).toEqual([deaf('p1', 'it takes no messages now')])
+  // C added that work, so it keeps the socket as the session that added it, and hears it itself.
+  expect(todos.rootSocket(C)).toBe(socket)
+  expect(unheardWork(ledger, C, [mine])).toEqual([
+    `nod: p1's session hears nothing from nod (it takes no messages now), so this session, which added this work, hears its decisions and ends until nod open p1 opens it again, or, only if the person says this conversation is p1's, nod session claim p1 here makes it p1's session`,
+  ])
 
   // The latest session itself hears nothing here, as onCommand speaks for it; an older one of the
   // project does, and has all the project's tasks as its own.
@@ -1304,6 +1309,106 @@ test("a Claude session that sets a project's work going hears, once per project 
   )
   expect(unheardWork(ledger, A, [theirs], older)).toEqual([])
 })
+
+test("a Claude session that sets going the work it added, for a project whose session takes no messages, hears that it hears that work's decisions and ends itself while it said a socket, and that they wait unheard once it has none; another session hears nothing of it", () => {
+  const { home, ledger, todos, p, task } = setup()
+  todos.addSession(p.id, A, '/work/one')
+  const mine = todos.delegateNew({ ...brief('Mine'), rootSession: C }, p.id, 'human')
+  const claim =
+    ", or, only if the person says this conversation is p1's, nod session claim p1 here makes it p1's session"
+  const waits = (also = ' --mine') =>
+    `nod: p1's session hears nothing from nod (it takes no messages now), so the decisions and ends of this work wait unheard until nod open p1 opens it again${claim}; meanwhile nod${also} and nod ls${also} here show them`
+  const hears = `nod: p1's session hears nothing from nod (it takes no messages now), so this session, which added this work, hears its decisions and ends until nod open p1 opens it again${claim}`
+
+  // C never said where it takes messages.
+  expect(unheardWork(ledger, C, [mine])).toEqual([waits()])
+  const socket = join(home, 'c.sock')
+  writeFileSync(socket, '')
+  todos.addRootSocket(C, socket)
+  expect(unheardWork(ledger, C, [mine])).toEqual([hears])
+  // Another session, or a shell, that sets C's work going hears nothing: C hears it.
+  expect(unheardWork(ledger, D, [mine])).toEqual([])
+  expect(unheardWork(ledger, null, [mine])).toEqual([])
+  // Beside work nobody hears, the line says what waits.
+  expect(unheardWork(ledger, C, [mine, task('Theirs')])).toEqual([waits('')])
+  // Its socket file is gone: it hears nothing either.
+  rmSync(socket)
+  expect(unheardWork(ledger, C, [mine])).toEqual([waits()])
+  // A session nod knows has its socket in its row, not here.
+  todos.addRootSocket(A, socket)
+  expect(todos.rootSocket(A)).toBeUndefined()
+})
+
+inboxTest(
+  "nod add from a Claude session nod open did not open, for a project whose session takes no messages, says that session hears the work, and the work's decision and end go to its inbox socket; with neither, nod and nod --mine there show the decision",
+  async () => {
+    const { home, ledger, todos, p, turn } = setup()
+    todos.addSession(p.id, A, '/work/one')
+    const socket = join(tmp.make('nod-inbox-add-', socketsParent()), 's')
+    const {
+      CLAUDECODE: _,
+      CLAUDE_CODE_SESSION_ID: __,
+      CLAUDE_CODE_MESSAGING_SOCKET: ___,
+      NOD_TASK: ____,
+      NOD_ACTOR: _____,
+      ...shell
+    } = process.env
+    const nod = (...args: string[]) => {
+      const env = { ...shell, NOD_HOME: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: C }
+      const r = Bun.spawnSync(['bun', cli, ...args], {
+        env: { ...env, CLAUDE_CODE_MESSAGING_SOCKET: socket },
+      })
+      return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() }
+    }
+    // It waits on a task that never starts here, so no worker runs.
+    const never = ledger.add(brief('never starts'))
+    const server = await inboxServer(socket)
+    try {
+      const added = nod('add', 'Ship it', '--project', 'p1', '--after', `n${never}`)
+      expect(added.code).toBe(0)
+      expect(added.err).toContain(
+        "\nnod: p1's session hears nothing from nod (it takes no messages now), so this session, which added this work, hears its decisions and ends until nod open p1 opens it again, or, only if the person says this conversation is p1's, nod session claim p1 here makes it p1's session\n",
+      )
+      expect(added.err).not.toContain('unheard')
+      const id = Number(added.out.trim())
+      expect(todos.rootSocket(C)).toBe(socket)
+      const d = ledger.ask(id, turn(id, 'needs_decision', 'which'), 'question', 'Which way?')
+      await sendNotices(ledger)
+      await server.received(1)
+      turn(id, 'succeeded', 'Shipped')
+      ledger.succeed(id)
+      await sendNotices(ledger)
+      await server.received(2)
+      expect(server.lines).toEqual([
+        {
+          type: 'user',
+          session_id: C,
+          message: { role: 'user', content: expect.stringContaining(`decision d${d} question`) },
+        },
+        {
+          type: 'user',
+          session_id: C,
+          message: { role: 'user', content: expect.stringContaining(`task n${id} t1 succeeded`) },
+        },
+      ])
+      expect(ledger.unsentNotices()).toEqual([])
+    } finally {
+      await server.close()
+    }
+
+    // C ended (its socket is gone): a decision on its work waits, and nod and nod --mine show it.
+    const later = Number(nod('add', 'Later', '--project', 'p1', '--after', `n${never}`).out.trim())
+    const d = ledger.ask(later, turn(later, 'needs_decision', 'which'), 'question', 'Still?')
+    await sendNotices(ledger)
+    expect(ledger.unsentNotices().map((n) => n.decisionId)).toEqual([d])
+    for (const args of [[], ['--mine']]) {
+      const shown = nod(...args)
+      expect(shown.code).toBe(0)
+      expect(shown.out).toContain(`d${d}`)
+    }
+  },
+  30_000,
+)
 
 test('nod add, tell and an answer run in a Claude session say on stderr that no session of the project hears the work; in a shell, or once the project session runs, they say nothing', () => {
   const { home, ledger, todos, p, task } = setup()
@@ -1683,14 +1788,230 @@ test("a project's helper hears of the tasks it added while it takes messages, an
   await onInbox(ledger, { session_id: C, hook_event_name: 'SessionStart' }, socket, send)
   expect(where()).toEqual([[socket, C, expect.stringContaining('Waited')]])
 
-  // A helper of another project hears nothing of it: its todo moved since, so p2's session does.
+  // A helper of another project hears nothing of it: its todo moved since, so p2's session does,
+  // while it takes messages; while it does not, the helper that added it hears of it (Todos.hearer).
   const moved = ofHelper('Moved')
   todos.set(ledger.get(moved).todoId ?? 0, { projectId: q.id }, 'human')
   todos.addSession(q.id, B, '/work/three')
-  todos.setSocket(B, '/socks/b')
+  const other = join(home, 'b.sock')
+  todos.setSocket(B, other)
+  writeFileSync(other, '')
   ledger.succeed(moved)
   await sendNotices(ledger, send)
-  expect(where()).toEqual([['/socks/b', B, expect.stringContaining('Moved')]])
+  expect(where()).toEqual([[other, B, expect.stringContaining('Moved')]])
+  rmSync(other)
+  ledger.error(moved, 'boom')
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[socket, C, expect.stringContaining('task n6 t6 error')]])
+})
+
+test("while a project's session takes no messages, the decisions and ends of its work go once to the Claude session that added it, while that one does; while the project's session takes them, only it hears; with neither, they wait", async () => {
+  const { home, ledger, todos, p, q, turn, sent, send: keep } = setup()
+  const where = (): string[][] =>
+    sent.splice(0).map((s) => [s.socket, s.session_id, s.message.content])
+  // A socket whose file is gone finds nobody, as a session that ended leaves it.
+  const send = async (socket: string, line: string): Promise<void> => {
+    if (!existsSync(socket)) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+    await keep(socket, line)
+  }
+  // p1's session, which nod open opened, takes no messages; C, which it did not open, adds p1's
+  // and p2's work and said its socket as it did (nod add).
+  todos.addSession(p.id, A, '/work/one')
+  const mine = join(home, 'c.sock')
+  writeFileSync(mine, '')
+  todos.addRootSocket(C, mine)
+  const ofC = (text: string, project = p.id): number =>
+    todos.delegateNew({ ...brief(text), rootSession: C }, project, 'human')
+  const asking = ofC('Pick a branch')
+  const d = ledger.ask(asking, turn(asking, 'needs_decision', 'which'), 'question', 'Which branch?')
+  const shipped = ofC('Ship it')
+  turn(shipped, 'succeeded', 'Shipped')
+  ledger.succeed(shipped)
+  const health = ofC('Check the health', q.id)
+  ledger.succeed(health)
+  // A person's words for p1 are no task's: they wait for p1's session.
+  ledger.addNotice({ projectId: p.id, event: 'tell', note: 'Look at the logs' })
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([
+    [
+      mine,
+      C,
+      `nod, project p1 Release: 2 notices, oldest first\n\ndecision d${d} question (task n${asking} t1: Pick a branch)\n  Which branch?\nnext: tell the person; nod d${d} <their answer> answers it, nod drop d${d} drops it\n\ntask n${shipped} t2 succeeded, attempt 1: Shipped\nnext: nod show n${shipped}, then send its result out`,
+    ],
+    [
+      mine,
+      C,
+      `nod, project p2 Health: a notice\n\ntask n${health} t3 succeeded: Check the health\nnext: nod show n${health}, then send its result out`,
+    ],
+  ])
+  // C answers it itself: it heard it, so it hears no answer back.
+  noticeAnswered(ledger, [ledger.decision(d)], C)
+  expect(ledger.unsentNotices().map((n) => n.event)).toEqual(['tell'])
+
+  // p1's session opens again: it hears the words, and nothing C heard.
+  const theirs = join(home, 'a.sock')
+  writeFileSync(theirs, '')
+  await onInbox(ledger, { session_id: A, hook_event_name: 'SessionStart' }, theirs, send)
+  expect(where()).toEqual([[theirs, A, 'nod, project p1 Release: a notice\n\nLook at the logs']])
+  // While it takes messages, it alone hears of C's work; what it heard goes to C no more once its
+  // process ended without its hook (its socket file gone), and what comes after goes to C.
+  const second = ofC('Second try')
+  ledger.succeed(second)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[theirs, A, expect.stringContaining(`task n${second} t4 succeeded`)]])
+  rmSync(theirs)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([])
+  const third = ofC('Third try')
+  ledger.succeed(third)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[mine, C, expect.stringContaining(`task n${third} t5 succeeded`)]])
+
+  // Neither takes messages: it waits, and goes to C once its next nod command says a new socket.
+  rmSync(mine)
+  const waited = ofC('Waited')
+  ledger.succeed(waited)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([])
+  expect(ledger.unsentNotices().map((n) => n.taskId)).toEqual([waited])
+  const again = join(home, 'c2.sock')
+  writeFileSync(again, '')
+  expect(await onCommand(ledger, C, again, send)).toBeNull()
+  expect(where()).toEqual([[again, C, expect.stringContaining(`task n${waited} t6 succeeded`)]])
+
+  // Another conversation at C's socket (/clear): C hears nothing there any more, so its work waits.
+  expect(await onCommand(ledger, D, again, send)).toBeNull()
+  expect(todos.rootSocket(C)).toBeNull()
+  const cleared = ofC('After the clear')
+  ledger.succeed(cleared)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([])
+  expect(ledger.unsentNotices().map((n) => n.taskId)).toEqual([cleared])
+})
+
+test("what a person answered goes where its decision went: to the project's session that heard it, which it waits for, though the session that added the task takes messages; to that session when it heard it", async () => {
+  const { home, ledger, todos, p, turn, sent, send } = setup()
+  const where = (): string[][] =>
+    sent.splice(0).map((s) => [s.socket, s.session_id, s.message.content])
+  todos.addSession(p.id, A, '/work/one')
+  const theirs = join(home, 'a.sock')
+  writeFileSync(theirs, '')
+  todos.setSocket(A, theirs)
+  const mine = join(home, 'c.sock')
+  writeFileSync(mine, '')
+  todos.addRootSocket(C, mine)
+  const asking = todos.delegateNew({ ...brief('Pick a branch'), rootSession: C }, p.id, 'human')
+  const ask = (q: string): number =>
+    ledger.ask(asking, turn(asking, 'needs_decision', 'which'), 'question', q)
+
+  // p1's session heard it, then ended; C, which added the task, answers it.
+  const heard = ask('Which branch?')
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[theirs, A, expect.stringContaining(`decision d${heard} question`)]])
+  todos.setSocket(A, null)
+  ledger.answer(heard, 'main')
+  noticeAnswered(ledger, [ledger.decision(heard)], C)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([])
+  await onInbox(ledger, { session_id: A, hook_event_name: 'SessionStart' }, theirs, send)
+  expect(where()).toEqual([
+    [theirs, A, expect.stringContaining(`decision d${heard} question answered by the person`)],
+  ])
+
+  // C heard the next ones, as p1's session was off; p1's session opens again, and the person answers
+  // them elsewhere, or in p1's session: C hears so, not p1's session, which never heard them.
+  todos.setSocket(A, null)
+  const told = ask('And the tag?')
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[mine, C, expect.stringContaining(`decision d${told} question`)]])
+  const also = ask('And the notes?')
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[mine, C, expect.stringContaining(`decision d${also} question`)]])
+  await onInbox(ledger, { session_id: A, hook_event_name: 'SessionStart' }, theirs, send)
+  expect(where()).toEqual([])
+  ledger.answer(told, 'v2')
+  noticeAnswered(ledger, [ledger.decision(told)], null)
+  ledger.answer(also, 'none')
+  noticeAnswered(ledger, [ledger.decision(also)], A)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([
+    [
+      mine,
+      C,
+      expect.stringMatching(
+        new RegExp(
+          `decision d${told} question answered by the person[\\s\\S]*decision d${also} question answered by the person`,
+        ),
+      ),
+    ],
+  ])
+  // C ended: what is answered of one it heard goes to p1's session, which runs, rather than wait.
+  const last = ask('Ship it?')
+  todos.setSocket(A, null)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[mine, C, expect.stringContaining(`decision d${last} question`)]])
+  rmSync(mine)
+  writeFileSync(theirs, '')
+  todos.setSocket(A, theirs)
+  ledger.answer(last, 'yes')
+  noticeAnswered(ledger, [ledger.decision(last)], null)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([
+    [theirs, A, expect.stringContaining(`decision d${last} question answered by the person`)],
+  ])
+})
+
+test('work in no project that no orchestrator added goes to none, though the session that added it takes messages; a relay hears of no task it added; a session that added work before nod kept its socket hears it from its next nod command', async () => {
+  const { home, ledger, todos, p, q, sent, send } = setup()
+  const where = (): string[][] =>
+    sent.splice(0).map((s) => [s.socket, s.session_id, s.message.content])
+  // p1's session runs; a task it added left the project since (its todo moved out).
+  todos.addSession(p.id, A, '/work/one')
+  const theirs = join(home, 'a.sock')
+  writeFileSync(theirs, '')
+  todos.setSocket(A, theirs)
+  const loose = todos.delegateNew({ ...brief('Moved out'), rootSession: A }, null, 'human')
+  ledger.succeed(loose)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([])
+  expect(ledger.unsentNotices()).toEqual([])
+  expect(unheardWork(ledger, A, [loose])).toEqual([
+    `nod: no session hears of the decisions and ends of n${loose}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them`,
+  ])
+
+  // A relay that added p2's work before relays could: p2's session is none, and the relay hears none.
+  todos.addSession({ role: 'relay', name: 'gate' }, B, '/work/two')
+  const gate = join(home, 'b.sock')
+  writeFileSync(gate, '')
+  todos.setSocket(B, gate)
+  const relayed = todos.delegateNew({ ...brief('From the gate'), rootSession: B }, q.id, 'human')
+  ledger.succeed(relayed)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([])
+  expect(ledger.unsentNotices().map((n) => n.taskId)).toEqual([relayed])
+
+  // C added p2's work before nod kept its socket: its next nod command says it, and it hears.
+  const older = todos.delegateNew({ ...brief('Older work'), rootSession: C }, q.id, 'human')
+  ledger.succeed(older)
+  const mine = join(home, 'c.sock')
+  writeFileSync(mine, '')
+  expect(await onCommand(ledger, C, mine, send)).toBeNull()
+  expect(todos.rootSocket(C)).toBe(mine)
+  expect(where()).toEqual([[mine, C, expect.stringContaining(`task n${older} t3 succeeded`)]])
+})
+
+test('a nod command in a Claude session nod does not know, that added no work and holds no socket of another, writes nothing, so it waits on no writer', async () => {
+  const { home, ledger, todos, send } = setup()
+  // Another process holds the write lock, as a tick or a worker's hook may.
+  const lock = new Database(join(home, 'nod.db'))
+  lock.exec('begin immediate')
+  try {
+    expect(await onCommand(ledger, D, join(home, 'd.sock'), send)).toBeNull()
+  } finally {
+    lock.exec('rollback')
+    lock.close()
+  }
+  expect(todos.rootSocket(D)).toBeUndefined()
 })
 
 test("nod hand moves a task to a helper, its notices not sent yet with it, and back to the project's session; its retrospective goes with it", async () => {

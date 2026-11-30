@@ -232,6 +232,29 @@ test("in a helper session add hands over its project's work as the helper's, whi
     err: '',
     out: `n${ofH} goes to p${p.id}'s session; it takes no messages now, so what comes of n${ofH} waits until nod open p${p.id} opens it\n`,
   })
+  // A task a session nod open did not open added, which takes messages: it hears of it meanwhile.
+  const other = 'dddd4444-0000-4000-8000-00000000000d'
+  const ofOther = Number(
+    nod(
+      other,
+      'add',
+      'from another session',
+      '--project',
+      `p${p.id}`,
+      '--after',
+      String(never),
+    ).out.trim(),
+  )
+  const otherSocket = join(home, 'd.sock')
+  writeFileSync(otherSocket, '')
+  todos.addRootSocket(other, otherSocket)
+  expect(nod(null, 'hand', `n${ofOther}`, 'review')).toMatchObject({
+    err: '',
+    out: `n${ofOther} goes to the helper review of p${p.id}; neither it nor p${p.id}'s session takes messages now, so the session that added n${ofOther} hears of it until ${opens} or nod open p${p.id} opens one\n`,
+  })
+  expect(nod(null, 'hand', `n${ofOther}`).out).toBe(
+    `n${ofOther} goes to p${p.id}'s session; it takes no messages now, so the session that added n${ofOther} hears of it until nod open p${p.id} opens it\n`,
+  )
   expect(nod(H, 'ls', '--mine').out).not.toContain('from the helper')
 
   const loose = add(null, 'in no project').out.trim()

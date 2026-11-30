@@ -287,8 +287,12 @@ export type Notice = {
   event: NoticeEvent
   note: string | null
   createdAt: string
-  // The session it went to (the sessions table in todos.ts); null for none.
+  // The session it went to (the sessions table in todos.ts); null for none, or for one nod knows
+  // only as the session that added the task (root_sockets, Todos.hearer).
   sessionId: number | null
+  // The Claude session it went to, by its ID, whether it has a row or not; null for none, and for
+  // one sent before nod kept it (v41).
+  sentTo: string | null
   // The name of the project's helper it is for (nod tell <helper>); null for any other.
   helper: string | null
   sentAt: string | null
@@ -870,6 +874,15 @@ export const MIGRATIONS = [
   // v40: where a session nod open opened shows (screens.ts), as its SessionStart hook last found it;
   // null for one opened before, or without the hooks.
   `alter table sessions add column screen text`,
+  // v41: where a Claude session nod open did not open, that added work, takes messages, as it said
+  // at nod add and at each nod command since, so that work's notices reach it while nobody else
+  // hears them (Todos.hearer); null once another session said the socket, or a send found it gone.
+  // And the Claude session each notice went to, by its ID, as such a session has no row: what a
+  // person answered goes where its decision went (sendNotices).
+  `
+  create table root_sockets (session_key text primary key, socket text);
+  alter table notices add column sent_to text;
+  `,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
@@ -2130,7 +2143,7 @@ export class Ledger {
   // A person's words for a project's session or helper, or, from setStatus and ask, a task's end or
   // decision.
   addNotice(
-    n: Partial<Omit<Notice, 'id' | 'createdAt' | 'sessionId' | 'sentAt'>> & {
+    n: Partial<Omit<Notice, 'id' | 'createdAt' | 'sessionId' | 'sentTo' | 'sentAt'>> & {
       event: NoticeEvent
     },
   ): number {
@@ -2220,15 +2233,19 @@ export class Ledger {
     )
   }
 
-  // Marks sent to session `sessionId` (null: to none) those of `ids` still unsent, in one statement,
-  // so of two processes sending at once only one sends each. Returns the ones this call marked, and
-  // when.
-  claimNotices(ids: number[], sessionId: number | null): { ids: number[]; at: string } {
+  // Marks sent to session `sessionId` (null: to none, or to one with no row), by its Claude ID
+  // `sentTo`, those of `ids` still unsent, in one statement, so of two processes sending at once
+  // only one sends each. Returns the ones this call marked, and when.
+  claimNotices(
+    ids: number[],
+    sessionId: number | null,
+    sentTo: string | null = null,
+  ): { ids: number[]; at: string } {
     const at = now()
     const claimed = this.run(
       q
         .updateTable('notices')
-        .set({ sessionId, sentAt: at })
+        .set({ sessionId, sentTo, sentAt: at })
         .where('id', 'in', [...ids, -1])
         .where('sentAt', 'is', null)
         .returning('id'),
@@ -2241,10 +2258,33 @@ export class Ledger {
     this.run(
       q
         .updateTable('notices')
-        .set({ sessionId: null, sentAt: null })
+        .set({ sessionId: null, sentTo: null, sentAt: null })
         .where('id', 'in', [...ids, -1])
         .where('sentAt', '=', at),
     )
+  }
+
+  // Whether Claude session `session` added any task (`rootSession`).
+  addedAny(session: string): boolean {
+    return (
+      this.first(q.selectFrom('tasks').select('id').where('rootSession', '=', session).limit(1)) !==
+      null
+    )
+  }
+
+  // The Claude session that heard decision `decisionId` open (its `decision` notice); null while
+  // none did: not sent yet, closed to none as answered first, or sent before nod kept it (v41).
+  decisionHeardBy(decisionId: number): string | null {
+    const n = this.first(
+      q
+        .selectFrom('notices')
+        .select('sentTo')
+        .where('event', '=', 'decision')
+        .where('decisionId', '=', decisionId)
+        .orderBy('id', 'desc')
+        .limit(1),
+    )
+    return n?.sentTo ?? null
   }
 
   // ── reporting ──
