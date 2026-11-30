@@ -198,7 +198,7 @@ test('a plugin’s command gets the value inside its own words, with no shell, a
   const started = Date.now()
   // One that ignores the signal a timeout sends by default is killed all the same.
   expect(() => readScreen(shows(['sh', '-c', 'trap "" TERM; sleep 10']), at, 200)).toThrow(
-    'printed no screen in 200 ms',
+    'did not end in 200 ms',
   )
   expect(Date.now() - started).toBeLessThan(5000)
   expect(() => readScreen(shows([join(dir, 'none')]), at)).toThrow('could not start')
@@ -322,7 +322,7 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
   writeFileSync(socket, '')
   todos.setSocket('key-a', socket)
   refused(
-    "nod recorded no screen of p1's session: it opened before nod recorded screens, or without nod open's hooks (claude --resume); /exit it and nod open p1 in its terminal again records where it shows",
+    "nod recorded no screen of p1's session: it opened before nod recorded screens, or nod knows where it takes messages from no hook that says where it shows (claude --resume, nod session claim); /exit it and nod open p1 in its terminal again records where it shows",
     'peek',
     'p1',
   )

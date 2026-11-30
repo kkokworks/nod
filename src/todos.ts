@@ -985,15 +985,22 @@ export class Todos {
   // open. With `from`, only while it is still that: one that started again since keeps the socket
   // it has now. A socket is one Claude Code process's, so the session there now takes it from any
   // other that had it: one that ended unheard, or went on under a new ID after /clear, whose old ID
-  // the socket drops. Where the session showed goes with the socket, as it was that process's
-  // terminal: only a SessionStart hook says it again (setScreen), so a session that ended, or that
-  // a Claude Code with no hooks runs now (claude --resume, its first nod command), shows nowhere nod
-  // knows rather than in a terminal that may show something else by now.
-  setSocket(sessionKey: string, socket: string | null, from?: string): void {
+  // the socket drops. Where the session shows (`screen`, JSON, screens.ts) goes with the socket, as
+  // it is that process's terminal: only a SessionStart hook says it (onInbox), in the same write, so
+  // of two terminals opening the session at once the last leaves its socket with its own screen; a session
+  // that ended, or that a Claude Code with no hooks runs now (claude --resume, nod session claim, its
+  // first nod command), shows nowhere nod knows rather than in a terminal that may show something
+  // else by now.
+  setSocket(
+    sessionKey: string,
+    socket: string | null,
+    from?: string,
+    screen: string | null = null,
+  ): void {
     this.db.transaction(() => {
       const set = q
         .updateTable('sessions')
-        .set({ socket, screen: null })
+        .set({ socket, screen })
         .where('sessionKey', '=', sessionKey)
       this.run(from === undefined ? set : set.where('socket', '=', from))
       if (socket === null) return
@@ -1005,12 +1012,6 @@ export class Todos {
           .where('sessionKey', '!=', sessionKey),
       )
     })()
-  }
-
-  // Where a session shows (screens.ts), as JSON, after its hook said where it takes messages
-  // (setSocket); nothing for a session nod open did not open.
-  setScreen(sessionKey: string, screen: string): void {
-    this.run(q.updateTable('sessions').set({ screen }).where('sessionKey', '=', sessionKey))
   }
 
   // The session nod tells at `socket`; null for none.

@@ -47,7 +47,7 @@ export const InboxEvent = z.object({ session_id: z.string(), hook_event_name: z.
 // session that had it (setSocket), so the conversation /clear starts under a new ID hears nothing
 // until nod open opens the project's session again, or nod session claim makes it the project's.
 // As it starts, where its terminal shows it too (`screen`, screenOf in screens.ts), which nod peek
-// reads; an end takes it away with the socket (setSocket).
+// reads, in the same write as the socket; an end takes it away with the socket (setSocket).
 export async function onInbox(
   ledger: Ledger,
   event: z.infer<typeof InboxEvent>,
@@ -60,8 +60,8 @@ export async function onInbox(
     todos.setSocket(event.session_id, null, socket || undefined)
     return
   }
-  todos.setSocket(event.session_id, socket || null)
-  if (screen !== null) todos.setScreen(event.session_id, JSON.stringify(screen))
+  const shows = screen === null ? null : JSON.stringify(screen)
+  todos.setSocket(event.session_id, socket || null, undefined, shows)
   await sendNotices(ledger, send)
 }
 

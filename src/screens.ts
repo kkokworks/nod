@@ -80,7 +80,7 @@ export function screenOf(plugins: ScreenPlugin[], env: Record<string, string | u
 // What the pane `at` shows now, by the plugin of its name among `plugins`: its command, with the
 // value put in place of each `{}` inside its words, run with no shell, so the value stays one word
 // whatever it holds. Throws why it could not: no such plugin now, a command that cannot start, one
-// that fails (its exit code and stderr), or one that prints nothing in `timeoutMs`, which is killed.
+// that fails (its exit code and stderr), or one that does not end in `timeoutMs`, which is killed.
 export function readScreen(
   plugins: ScreenPlugin[],
   at: Extract<Screen, { plugin: string }>,
@@ -109,12 +109,14 @@ export function readScreen(
       stdin: 'ignore',
       timeout: timeoutMs,
       // Not the default SIGTERM, which a command may ignore and so run on past the limit.
+      // ponytail: only the command itself; what it started (sh -c's children) may run on. A process
+      // group of its own (runGroup in proc.ts) would end them, but is not synchronous.
       killSignal: 'SIGKILL',
     })
   } catch (error) {
     throw new Error(`${shown} could not start: ${message(error)}`)
   }
-  if (run.exitedDueToTimeout) throw new Error(`${shown} printed no screen in ${timeoutMs} ms`)
+  if (run.exitedDueToTimeout) throw new Error(`${shown} did not end in ${timeoutMs} ms`)
   if (run.exitCode !== 0) {
     const why = run.stderr?.toString().trim() || 'nothing on stderr'
     throw new Error(`${shown} exited ${run.exitCode ?? run.signalCode}: ${why}`)
@@ -200,7 +202,7 @@ export function peekSession(
   const screen = parseScreen(session.screen)
   if (screen === null) {
     throw new Error(
-      `nod recorded no screen of ${ref}'s session: it opened before nod recorded screens, or without nod open's hooks (claude --resume); ${again} records where it shows`,
+      `nod recorded no screen of ${ref}'s session: it opened before nod recorded screens, or nod knows where it takes messages from no hook that says where it shows (claude --resume, nod session claim); ${again} records where it shows`,
     )
   }
   if ('looked' in screen) {
