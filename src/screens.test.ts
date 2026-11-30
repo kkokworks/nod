@@ -241,7 +241,38 @@ Bun.spawnSync(['cat', ${JSON.stringify(ready)}])
 process.exit(0)
 `,
   )
-  expect(Bun.spawnSync(['bun', script]).exitCode).toBe(0)
+  expect(await Bun.spawn(['bun', script]).exited).toBe(0)
+  expect(await reader.exited).toBe(0)
+})
+
+test('a plugin’s command that ignores SIGTERM ends as a SIGTERM ends this process, which has a handler of its own as the web page’s server does', async () => {
+  const dir = tmp.make('nod-screen-term-')
+  const [hold, ready] = [join(dir, 'hold'), join(dir, 'ready')]
+  for (const fifo of [hold, ready]) expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
+  const reader = Bun.spawn(['cat', hold], { stdout: 'ignore' })
+  const script = join(dir, 'server.ts')
+  const command = [
+    'sh',
+    '-c',
+    'trap "" TERM; exec 3>"$0"; echo ready > "$1"; sleep 30',
+    hold,
+    ready,
+  ]
+  // Vite's is a `once` handler (8.x), gone as the signal comes, and the server exits later.
+  writeFileSync(
+    script,
+    `import { readScreen } from ${JSON.stringify(resolve(import.meta.dir, 'screens.ts'))}
+process.once('SIGTERM', () => setTimeout(() => process.exit(0), 1000))
+void readScreen([{ name: 'p', env: 'PANE', command: ${JSON.stringify(command)} }], { plugin: 'p', value: '', env: {} }, 60000)
+Bun.spawnSync(['cat', ${JSON.stringify(ready)}])
+console.log('reading')
+`,
+  )
+  const server = Bun.spawn(['bun', script], { stdout: 'pipe' })
+  const said = await server.stdout.getReader().read()
+  expect(new TextDecoder().decode(said.value)).toBe('reading\n')
+  server.kill('SIGTERM')
+  await server.exited
   expect(await reader.exited).toBe(0)
 })
 

@@ -9,6 +9,8 @@ const OUTPUT_GRACE_MS = 500
 // a signal that ends it, and their limit with it: a Stop hook's check ran on after its session
 // closed (review). Such a signal goes to them first, as it did in this process's group.
 const running = new Set<number>()
+// Those of them that SIGKILL ends, whatever signal ends this process (runGroup's killOnExit).
+const killed = new Set<number>()
 const ENDING = ['SIGHUP', 'SIGTERM', 'SIGINT'] as const
 
 function killGroup(pid: number, signal: NodeJS.Signals = 'SIGKILL'): void {
@@ -28,8 +30,9 @@ function endRunning(signal: NodeJS.Signals): void {
 
 function end(signal: NodeJS.Signals): void {
   // The signal itself, not SIGKILL, so git removes its lock as it goes (review).
-  for (const pid of running) killGroup(pid, signal)
+  for (const pid of running) killGroup(pid, killed.has(pid) ? 'SIGKILL' : signal)
   running.clear()
+  killed.clear()
   for (const s of ENDING) process.off(s, endRunning)
   // The process ends on the signal, as it did without this handler.
   process.kill(process.pid, signal)
@@ -79,10 +82,9 @@ export async function runGroup(
     timeoutMs?: number
     // How long output is waited on once the command has ended; a test sets it.
     graceMs?: number
-    // Killed as this process exits, should it exit first: the limit's timer goes with it, and a
-    // signal this process has a handler of its own for (the web page's server) ends it with no
-    // word to the group. Only for a command SIGKILL leaves nothing broken by (a screen read): git
-    // would leave its lock (end).
+    // Killed with SIGKILL as this process ends first, by process.exit (the limit's timer goes with
+    // it) or by a signal, which the command may ignore. Only for a command SIGKILL leaves nothing
+    // broken by (a screen read): git would leave its lock (end).
     killOnExit?: boolean
   },
 ): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
@@ -97,7 +99,10 @@ export async function runGroup(
   if (running.size === 0) for (const s of ENDING) process.on(s, endRunning)
   running.add(proc.pid)
   const onExit = () => killGroup(proc.pid)
-  if (opts.killOnExit) process.on('exit', onExit)
+  if (opts.killOnExit) {
+    killed.add(proc.pid)
+    process.on('exit', onExit)
+  }
   // Readers, not Response.text(): a read that is let go must be cancelled, or Bun stays up until the
   // process holding the pipe ends (measured). What each has read is kept as it comes.
   const read = { stdout: '', stderr: '' }
@@ -134,6 +139,7 @@ export async function runGroup(
     ])
     return { code, timedOut, ...read }
   } finally {
+    killed.delete(proc.pid)
     process.off('exit', onExit)
     clearTimeout(timer)
     clearTimeout(grace)
