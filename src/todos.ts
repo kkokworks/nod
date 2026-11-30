@@ -179,7 +179,8 @@ export type WatchCheck = { watch: string; at: string; code: number; output: stri
 // project's title goes before it only in `claude --name` (helperTitle). `socket`: where it takes
 // messages while it runs, as its hooks last said (inbox.ts); null before they said, and once it
 // ended. `screen`: where its terminal shows it, as JSON (screens.ts), as its SessionStart hook last
-// found it; null before one did. A `project` or `helper` session has a row in project_sessions, and
+// found it; null before one did, and once its socket changed or went with no hook to say it again
+// (setSocket). A `project` or `helper` session has a row in project_sessions, and
 // no other does (addSession, claimSession).
 export type Session = {
   id: number
@@ -984,23 +985,30 @@ export class Todos {
   // open. With `from`, only while it is still that: one that started again since keeps the socket
   // it has now. A socket is one Claude Code process's, so the session there now takes it from any
   // other that had it: one that ended unheard, or went on under a new ID after /clear, whose old ID
-  // the socket drops.
+  // the socket drops. Where the session showed goes with the socket, as it was that process's
+  // terminal: only a SessionStart hook says it again (setScreen), so a session that ended, or that
+  // a Claude Code with no hooks runs now (claude --resume, its first nod command), shows nowhere nod
+  // knows rather than in a terminal that may show something else by now.
   setSocket(sessionKey: string, socket: string | null, from?: string): void {
     this.db.transaction(() => {
-      const set = q.updateTable('sessions').set({ socket }).where('sessionKey', '=', sessionKey)
+      const set = q
+        .updateTable('sessions')
+        .set({ socket, screen: null })
+        .where('sessionKey', '=', sessionKey)
       this.run(from === undefined ? set : set.where('socket', '=', from))
       if (socket === null) return
       this.run(
         q
           .updateTable('sessions')
-          .set({ socket: null })
+          .set({ socket: null, screen: null })
           .where('socket', '=', socket)
           .where('sessionKey', '!=', sessionKey),
       )
     })()
   }
 
-  // Where a session shows (screens.ts), as JSON; nothing for a session nod open did not open.
+  // Where a session shows (screens.ts), as JSON, after its hook said where it takes messages
+  // (setSocket); nothing for a session nod open did not open.
   setScreen(sessionKey: string, screen: string): void {
     this.run(q.updateTable('sessions').set({ screen }).where('sessionKey', '=', sessionKey))
   }

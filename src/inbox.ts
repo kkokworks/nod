@@ -47,7 +47,7 @@ export const InboxEvent = z.object({ session_id: z.string(), hook_event_name: z.
 // session that had it (setSocket), so the conversation /clear starts under a new ID hears nothing
 // until nod open opens the project's session again, or nod session claim makes it the project's.
 // As it starts, where its terminal shows it too (`screen`, screenOf in screens.ts), which nod peek
-// reads; an end leaves that, as nod peek reads no session that does not run.
+// reads; an end takes it away with the socket (setSocket).
 export async function onInbox(
   ledger: Ledger,
   event: z.infer<typeof InboxEvent>,

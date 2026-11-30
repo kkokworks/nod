@@ -91,16 +91,21 @@ export function readScreen(
     const names = plugins.map((p) => p.name).join(', ')
     throw new Error(`the screen plugin ${at.plugin} it opened with is not set now (only ${names})`)
   }
-  const argv = plugin.command.map((word) => word.replaceAll('{}', at.value))
+  // A function, so a `$&` or `$$` in the value is no replacement pattern.
+  const argv = plugin.command.map((word) => word.replaceAll('{}', () => at.value))
   const shown = `the screen plugin ${plugin.name}'s command ${JSON.stringify(argv)}`
   // What it passes on is the session's alone: one the session had not stays unset, as this
-  // process's own (another tmux server's TMUX, say) would reach another terminal.
+  // process's own (another tmux server's TMUX, say) would reach another terminal. Only those: the
+  // row gives nothing else (PATH, say) to the command.
   const env = { ...process.env }
-  for (const key of plugin.pass ?? []) delete env[key]
+  for (const key of plugin.pass ?? []) {
+    delete env[key]
+    if (at.env[key] !== undefined) env[key] = at.env[key]
+  }
   let run: ReturnType<typeof Bun.spawnSync>
   try {
     run = Bun.spawnSync(argv, {
-      env: { ...env, ...at.env },
+      env,
       stdin: 'ignore',
       timeout: timeoutMs,
       // Not the default SIGTERM, which a command may ignore and so run on past the limit.
@@ -176,9 +181,9 @@ function screenIn(session: Session): Screen | null {
 
 // `nod peek p<n>` and `nod peek <helper>`: what the terminal of `session`, the latest of what
 // `ref` names, shows now, by the plugin its SessionStart hook found. `opens` is what nod open
-// opens it by. Throws why it cannot: there is no such session, no Claude Code runs it, nod
-// recorded no screen of it, none of the plugins' variables was set where it opened, or the
-// plugin's command failed.
+// opens it by. Throws why it cannot: there is no such session, no Claude Code runs it, the plugins'
+// file cannot be read, nod recorded no screen of it, none of the plugins' variables was set where
+// it opened, or the plugin's command failed.
 export function peekSession(
   home: string,
   session: Session | null,
@@ -189,6 +194,8 @@ export function peekSession(
   if (!running(session)) {
     throw new Error(`no Claude Code runs ${ref}'s session now; nod open ${opens} opens it`)
   }
+  // First, as a file that could not be read when the session opened left only tmux looked for.
+  const plugins = screenPlugins(home)
   const again = `/exit it and nod open ${opens} in its terminal again`
   const screen = parseScreen(session.screen)
   if (screen === null) {
@@ -198,11 +205,11 @@ export function peekSession(
   }
   if ('looked' in screen) {
     throw new Error(
-      `none of the variables the screen plugins look for (${screen.looked.join(', ')}) was set where ${ref}'s session opened: add the plugin of that terminal to ${screensPath(home)} (README), then ${again}`,
+      `none of the variables the screen plugins looked for as ${ref}'s session opened (${screen.looked.join(', ')}) was set there: add the plugin of that terminal to ${screensPath(home)} if it is not there (README), then ${again}`,
     )
   }
   try {
-    return readScreen(screenPlugins(home), screen)
+    return readScreen(plugins, screen)
   } catch (error) {
     throw new Error(`could not read the screen of ${ref}'s session: ${message(error)}`)
   }

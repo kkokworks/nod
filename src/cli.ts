@@ -1148,7 +1148,8 @@ async function inboxHook(): Promise<never> {
   try {
     const event = InboxEvent.parse(JSON.parse(await Bun.stdin.text()))
     const socket = process.env.CLAUDE_CODE_MESSAGING_SOCKET
-    await onInbox(new Ledger(home), event, socket, sendLine, hookScreen())
+    const screen = event.hook_event_name === 'SessionEnd' ? null : hookScreen()
+    await onInbox(new Ledger(home), event, socket, sendLine, screen)
   } catch (error) {
     console.error(`nod: could not record the session's inbox: ${message(error)}`)
   }

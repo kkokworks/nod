@@ -41,6 +41,17 @@ const STOPPED = row({
 const BOUNDARY = row({ type: 'system', subtype: 'compact_boundary' })
 const SUMMARY = row({ type: 'user', isCompactSummary: true, message: { content: 'Continued' } })
 const SAID_IDLE = row({ type: 'system', subtype: 'informational', content: 'Compacted while idle' })
+const API_ERROR = row({
+  type: 'assistant',
+  isApiErrorMessage: true,
+  error: 'overloaded',
+  message: { content: [{ type: 'text', text: 'API Error: 529 Overloaded' }] },
+})
+const BASH_IN = row({ type: 'user', message: { content: '<bash-input>git status</bash-input>' } })
+const BASH_OUT = row({
+  type: 'user',
+  message: { content: '<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>' },
+})
 // What a turn leaves past its end that is no turn: Claude Code's own records, /exit, a subagent's.
 const AFTER = [
   row({ type: 'last-prompt' }),
@@ -63,6 +74,12 @@ test('a turn is over once Claude Code wrote its end, the person stopped it or a 
   expect(over(PROMPT, REPLY, STOP_HOOKS, END, ...AFTER)).toBe(true)
   expect(over(PROMPT, REPLY, END, PROMPT)).toBe(false)
   expect(over(PROMPT, CALL, STOPPED)).toBe(true)
+  // An API error ends it, with or without its end written after it.
+  expect(over(PROMPT, CALL, RESULT, API_ERROR)).toBe(true)
+  expect(over(PROMPT, API_ERROR, END)).toBe(true)
+  // What bash mode leaves, after a turn or before one, is no turn.
+  expect(over(PROMPT, REPLY, END, BASH_IN, BASH_OUT)).toBe(true)
+  expect(over(PROMPT, BASH_IN, BASH_OUT)).toBe(false)
   // Compacted while idle, or by /compact; one in a turn has the turn's rows after it.
   expect(over(PROMPT, CALL, BOUNDARY, SUMMARY, SAID_IDLE)).toBe(true)
   expect(over(PROMPT, CALL, BOUNDARY, SUMMARY, CALL)).toBe(false)
@@ -145,30 +162,31 @@ test('a session shows where the first plugin whose variable its environment has 
 test('a plugin’s command gets the value inside its own words, with no shell, and the variables passed on; one that fails, hangs or cannot start says why', () => {
   const dir = tmp.make('nod-screen-run-')
   const marker = join(dir, 'ran')
-  const value = `pane 1; touch ${marker} $(touch ${marker}) \`touch ${marker}\` '"`
+  // What a shell or a replacement pattern would read: none of it is read.
+  const value = `pane 1; touch ${marker} $(touch ${marker}) \`touch ${marker}\` '" $& $$ $' $\``
   const at = { plugin: 'p', value, env: { PANE_SERVER: 'server 2' } }
-  const shows = (command: string[]): ScreenPlugin[] => [{ name: 'p', env: 'PANE', command }]
+  const shows = (command: string[]): ScreenPlugin[] => [
+    { name: 'p', env: 'PANE', pass: ['PANE_SERVER'], command },
+  ]
   const script = join(dir, 'print')
   writeFileSync(
     script,
-    '#!/bin/sh\necho "server=$PANE_SERVER"\nfor a in "$@"; do echo "[$a]"; done\n',
-    {
-      mode: 0o755,
-    },
+    '#!/bin/sh\necho "server=$PANE_SERVER other=$PANE_OTHER"\nfor a in "$@"; do echo "[$a]"; done\n',
+    { mode: 0o755 },
   )
   expect(readScreen(shows([script, '--pane={}', '{}{}', 'kept']), at)).toBe(
-    `server=server 2\n[--pane=${value}]\n[${value}${value}]\n[kept]\n`,
+    `server=server 2 other=\n[--pane=${value}]\n[${value}${value}]\n[kept]\n`,
   )
   expect(existsSync(marker)).toBe(false)
-  // A variable it passes on that the session had not stays unset, whatever this process has.
-  const passes: ScreenPlugin[] = [
-    { name: 'p', env: 'PANE', pass: ['PANE_SERVER'], command: [script] },
-  ]
+  // A variable it passes on that the session had not stays unset, whatever this process has; one
+  // it passes nothing of is this process's; and the row gives nothing it does not pass on.
   process.env.PANE_SERVER = 'this shell'
   try {
-    expect(readScreen(passes, { ...at, env: {} })).toBe('server=\n')
-    expect(readScreen(passes, at)).toBe('server=server 2\n')
-    expect(readScreen(shows([script]), { ...at, env: {} })).toBe('server=this shell\n')
+    expect(readScreen(shows([script]), { ...at, env: {} })).toBe('server= other=\n')
+    const passesNone: ScreenPlugin[] = [{ name: 'p', env: 'PANE', command: [script] }]
+    expect(readScreen(passesNone, { ...at, env: { PANE_OTHER: 'x' } })).toBe(
+      'server=this shell other=\n',
+    )
   } finally {
     delete process.env.PANE_SERVER
   }
@@ -269,10 +287,15 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
     expect(r.code).not.toBe(0)
     expect(r.err).toContain(why)
   }
-  const hook = async (key: string, socket: string, vars: Record<string, string>) => {
+  const hook = async (
+    key: string,
+    socket: string,
+    vars: Record<string, string>,
+    event = 'SessionStart',
+  ) => {
     const proc = Bun.spawn(['bun', cli, 'hook', 'inbox'], {
       env: { ...env, ...vars, CLAUDE_CODE_MESSAGING_SOCKET: socket },
-      stdin: new Blob([JSON.stringify({ session_id: key, hook_event_name: 'SessionStart' })]),
+      stdin: new Blob([JSON.stringify({ session_id: key, hook_event_name: event })]),
       stdout: 'pipe',
       stderr: 'pipe',
     })
@@ -308,7 +331,7 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
   expect(await hook('key-a', socket, {})).toBe('')
   expect(todos.latestSession(p.id)?.socket).toBe(socket)
   refused(
-    `none of the variables the screen plugins look for (TMUX_PANE, FAKE_PANE) was set where p1's session opened: add the plugin of that terminal to ${plugins} (README), then /exit it and nod open p1 in its terminal again`,
+    `none of the variables the screen plugins looked for as p1's session opened (TMUX_PANE, FAKE_PANE) was set there: add the plugin of that terminal to ${plugins} if it is not there (README), then /exit it and nod open p1 in its terminal again`,
     'peek',
     'p1',
   )
@@ -377,15 +400,33 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
     socket,
     screen: JSON.stringify({ looked: ['TMUX_PANE'] }),
   })
+  // nod peek says what is wrong with the file, not that a plugin is missing from it.
+  refused(`${plugins}: JSON Parse error`, 'peek', 'p1')
 
-  // Once it ended, there is nothing to read.
+  // Once it ended, there is nothing to read, and the end says nothing of a file it does not read.
   writeFileSync(plugins, JSON.stringify([fake]))
   await hook('key-a', socket, { FAKE_PANE: 'pane 1' })
-  const end = Bun.spawn(['bun', cli, 'hook', 'inbox'], {
-    env: { ...env, CLAUDE_CODE_MESSAGING_SOCKET: socket },
-    stdin: new Blob([JSON.stringify({ session_id: 'key-a', hook_event_name: 'SessionEnd' })]),
-  })
-  expect(await end.exited).toBe(0)
+  writeFileSync(plugins, '{')
+  expect(await hook('key-a', socket, {}, 'SessionEnd')).toBe('')
+  writeFileSync(plugins, JSON.stringify([fake]))
+  expect(todos.latestSession(p.id)).toMatchObject({ socket: null, screen: null })
   refused("no Claude Code runs p1's session now; nod open p1 opens it", 'peek', 'p1')
   expect(shown()[0]).toBe('  session off')
+
+  // The same session again in a Claude Code with no hooks (claude --resume), in another terminal:
+  // its first nod command says where it takes messages, and nod knows of no screen of it, not the
+  // terminal it showed in before.
+  mkdirSync(join(home, 'again'))
+  const resumed = join(home, 'again', `${process.pid}.sock`)
+  writeFileSync(resumed, '')
+  const inSession = {
+    CLAUDECODE: '1',
+    CLAUDE_CODE_SESSION_ID: 'key-a',
+    CLAUDE_CODE_MESSAGING_SOCKET: resumed,
+    FAKE_PANE: 'pane 4',
+  }
+  const first = Bun.spawnSync(['bun', cli, 'project', 'p1'], { env: { ...env, ...inSession } })
+  expect(first.exitCode).toBe(0)
+  expect(todos.latestSession(p.id)).toMatchObject({ socket: resumed, screen: null })
+  refused("nod recorded no screen of p1's session", 'peek', 'p1')
 }, 60_000)
