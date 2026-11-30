@@ -58,6 +58,7 @@ import { branchOf, sessionName } from './place'
 import { message, readAtOnce, spawn } from './proc'
 import { pullRequests } from './prs'
 import { MAX_RUNS, runEdit, runLine, runsOf, withRuns } from './runs'
+import { peekSession, type Screen, screenOf, screenPlugins, TMUX_SCREEN } from './screens'
 import { heldUp } from './sending'
 import { type Terminals, Tmux } from './tmux'
 import {
@@ -80,7 +81,7 @@ import {
   todoCommand,
   toldHelper,
 } from './todo-cli'
-import { cleared, type Found, NAMED_ROLES, oneOf, parseRef, SELF, Todos } from './todos'
+import { cleared, type Found, NAMED_ROLES, noHelper, oneOf, parseRef, SELF, Todos } from './todos'
 import { taskTokens, tokenLines, tokensSince } from './tokens'
 import { scheduleEnv, scheduleOff, scheduleOn, tick } from './triggers'
 import {
@@ -242,6 +243,11 @@ const USAGE = `usage:
                                    the check away. A worker cannot change one
   nod attach <task>                open the worker's terminal (tmux)
   nod peek <task>                  print what the worker's terminal shows right now
+  nod peek p<project> | <helper>   the same of the project's latest session, or the helper's of
+                                   that name, by the screen plugin of the terminal it opened in
+                                   (<home>/screens.json; tmux's comes with nod), as its hooks
+                                   found it as it started: one opened before, or by claude
+                                   --resume, has none until nod open opens it again. It only reads
   nod link <task> <url...>         record where the task's result went (a pull request, a posted
                                    review), so ls and show list it next to the task. Until then
                                    they list the remote branches that hold the task's own
@@ -533,7 +539,7 @@ switch (command) {
     open(rest)
     break
   case 'peek':
-    peek(taskRef(rest[0]))
+    peek(rest)
     break
   case 'link': {
     const id = taskRef(rest[0])
@@ -1141,11 +1147,25 @@ async function inboxHook(): Promise<never> {
   console.log = console.error
   try {
     const event = InboxEvent.parse(JSON.parse(await Bun.stdin.text()))
-    await onInbox(new Ledger(home), event, process.env.CLAUDE_CODE_MESSAGING_SOCKET)
+    const socket = process.env.CLAUDE_CODE_MESSAGING_SOCKET
+    const screen = event.hook_event_name === 'SessionEnd' ? null : hookScreen()
+    await onInbox(new Ledger(home), event, socket, sendLine, screen)
   } catch (error) {
     console.error(`nod: could not record the session's inbox: ${message(error)}`)
   }
   process.exit(0)
+}
+
+// Where the session the hook runs in shows: Claude Code gives its hooks its own environment, the
+// terminal's variables among it (measured on 2.1.332). By tmux's plugin alone while
+// <home>/screens.json cannot be read, which goes to stderr, so the socket is still recorded.
+function hookScreen(): Screen {
+  try {
+    return screenOf(screenPlugins(home), process.env)
+  } catch (error) {
+    console.error(`nod: ${message(error)}; nod looked for tmux's screen alone`)
+    return screenOf([TMUX_SCREEN], process.env)
+  }
 }
 
 // A worker's PermissionRequest hook (allow.ts), the same way: it prints Claude Code's allow for a
@@ -1337,17 +1357,31 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
   }
 }
 
-// What the worker shows right now, for a Claude session that cannot attach a terminal.
-function peek(taskId: number): void {
-  ledger.get(taskId)
-  const name = sessionName(taskId)
-  if (!terminals.alive(name)) throw noTerminal(taskId)
-  console.log(
-    terminals
-      .screen(name)
-      .replace(/\n\s*\n/g, '\n')
-      .trimEnd(),
-  )
+// What the worker shows right now, for a Claude session that cannot attach a terminal; or the
+// latest session of a project (p<n>) or of a helper, by the screen plugin its hooks found
+// (peekSession).
+function peek(args: string[]): void {
+  const todos = new Todos(ledger)
+  const project = /^p\d+$/.test(args[0] ?? '')
+  const helper = project ? null : toldHelper(todos, args, 'nod peek')
+  let screen: string
+  if (project || helper !== null) {
+    const p = helper?.projectId ?? parseRef(args[0] ?? '', 'p')
+    todos.project(p)
+    const name = helper?.name ?? null
+    const session = name === null ? todos.latestSession(p) : todos.helperNamed(name, p)
+    if (name !== null && session === null) throw noHelper(p, name)
+    const ref = name === null ? `p${p}` : clean(name)
+    const opens = name === null ? ref : helperOpens(name, p)
+    screen = peekSession(home, session, ref, opens)
+  } else {
+    const taskId = taskRef(args[0])
+    ledger.get(taskId)
+    const name = sessionName(taskId)
+    if (!terminals.alive(name)) throw noTerminal(taskId)
+    screen = terminals.screen(name)
+  }
+  console.log(screen.replace(/\n\s*\n/g, '\n').trimEnd())
 }
 
 // A finished task's terminal closes after a while (closeFinished in worker.ts), and a message

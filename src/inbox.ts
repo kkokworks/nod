@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { localTime } from './days'
 import { Ledger, type Notice, type Task, YES_OR_NO } from './ledger'
 import { message, unbroken } from './proc'
+import type { Screen } from './screens'
 import { DECIDE_TOOL } from './settings'
 import {
   CLOSED_PROJECT,
@@ -45,18 +46,22 @@ export const InboxEvent = z.object({ session_id: z.string(), hook_event_name: z.
 // terminal). A session nod open did not open records nothing, only takes its socket from any
 // session that had it (setSocket), so the conversation /clear starts under a new ID hears nothing
 // until nod open opens the project's session again, or nod session claim makes it the project's.
+// As it starts, where its terminal shows it too (`screen`, screenOf in screens.ts), which nod peek
+// reads, in the same write as the socket; an end takes it away with the socket (setSocket).
 export async function onInbox(
   ledger: Ledger,
   event: z.infer<typeof InboxEvent>,
   socket: string | undefined,
   send = sendLine,
+  screen: Screen | null = null,
 ): Promise<void> {
   const todos = new Todos(ledger)
   if (event.hook_event_name === 'SessionEnd') {
     todos.setSocket(event.session_id, null, socket || undefined)
     return
   }
-  todos.setSocket(event.session_id, socket || null)
+  const shows = screen === null ? null : JSON.stringify(screen)
+  todos.setSocket(event.session_id, socket || null, undefined, shows)
   await sendNotices(ledger, send)
 }
 

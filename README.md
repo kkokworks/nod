@@ -38,7 +38,7 @@ nod open p1 --new    # p1 의 세션을 새로 열기 (앞 세션의 작업·결
 nod open north --role orchestrator   # 프로젝트 없는 세션 north 를 그 역할로 처음 열기 (역할은 orchestrator·relay)
 nod open north       # 그 이름의 가장 최근 세션을 다시 열기 (--new 면 같은 이름으로 새로)
 nod open review --role helper --project p1 --description 'PR 리뷰'   # p1 의 보조 세션 review 를 맡는 일과 함께 처음 열기 (p1 의 세션은 그대로)
-nod session set review --description 'PR 리뷰와 머지'   # 보조가 맡는 일 바꾸기 (nod project p1 이 보조마다 켜짐·꺼짐, 안 끝난 작업 수와 함께 보여 줌)
+nod session set review --description 'PR 리뷰와 머지'   # 보조가 맡는 일 바꾸기 (nod project p1 이 보조마다 켜짐(바쁨·쉼)·꺼짐, 안 끝난 작업 수와 함께 보여 줌)
 nod hand n4 review   # 작업 n4 의 알림을 보조 review 로 (보조 없이 부르면 p1 의 세션으로 되돌림)
 nod session claim north --role orchestrator   # 지금 도는 Claude 세션에 대화를 둔 채 역할과 이름 주기
 nod session claim p1 # 지금 도는 Claude 세션을 대화를 둔 채 p1 의 세션으로 (/clear 했거나 탭에서 claude 를 새로 띄운 뒤)
@@ -52,6 +52,8 @@ nod tell n1 '테스트도 추가해 줘'  # 작업 n1 의 세션에 후속 지�
 nod check n1 'bun test && bun run lint'   # 작업 n1 의 검증 명령을 다음 멈춤부터 바꾸기 ('' 면 없앰, 명령 없이 부르면 지금 것과 이력)
 nod cancel n1 --reason '다른 방법으로 함'   # 작업 n1 을 그만두기: 차례·검사·리뷰를 멈추고 칸을 닫음 (이유는 없어도 됨)
 nod attach n1        # 작업 n1 의 화면 열기
+nod peek n1          # 작업 n1 의 화면에 지금 보이는 것 출력
+nod peek p1          # 프로젝트 p1 의 세션(보조면 그 이름)이 지금 보이는 화면 출력 (그 터미널의 화면 플러그인으로, 읽기만)
 nod ls               # 작업 표: 손볼 것부터 상태별로 묶고, 묶음마다 최근 것이 위로
 nod ls --json        # 스크립트용: 작업마다 JSON 한 줄 (파이프로 보내면 탭으로 구분한 한 줄씩)
 nod show n1          # 작업 n1 의 이력·보고와 쓴 토큰 (본체·하위 에이전트·독립 리뷰마다 모델별)
@@ -164,6 +166,27 @@ Claude 세션에서 `nod add` 를 하면 작업에 그 세션(루트 세션)의 
 한 프로젝트의 결정과 끝이 프로젝트 세션 하나에 몰리면 보조 세션을 엽니다. `nod open <이름> --role helper --project <프로젝트>` 가 그 이름의 첫 보조를 열고, 그 뒤로는 `nod open <이름>` 으로 다시 엽니다. 한 프로젝트에 여럿 둘 수 있고, 보조를 열어도 프로젝트 세션은 그대로 그 프로젝트의 세션입니다. Claude Code 에서는 `<프로젝트 세션 이름> · <이름>` 으로 보입니다. 보조의 `nod add` 는 그 프로젝트로 들어가고, 보조가 넣은 작업과 `nod hand <작업> <이름>` 으로 넘긴 작업의 알림은 보조가 켜져 있으면 보조로, 꺼져 있으면 프로젝트 세션으로 갑니다. 아직 보내지 않은 알림도 그때 듣는 세션으로 가므로 빠지지 않습니다. `nod hand <작업>` 은 프로젝트 세션으로 되돌립니다. 보조의 `--mine` 은 그 작업들이고, 프로젝트 세션의 `--mine` 은 보조의 것까지 프로젝트의 작업 전부입니다. `nod tell p<번호>` 처럼 작업에 묶이지 않은 알림은 프로젝트 세션만 받습니다. 보조에게는 `nod tell <이름> '<말>'` 로 보냅니다. 장부에 적힌 그 이름의 최신 세션의 소켓으로 가므로 Claude Code 가 보여 주는 이름과 상관없이 닿고, 보조가 꺼져 있으면 프로젝트 세션으로 가지 않고 장부에 남았다가 그 보조가 받을 때 갑니다(끝났거나 버린 프로젝트의 보조면 거절). 그사이 그 이름이 이 프로젝트의 보조가 아니게 되면 프로젝트 세션이 받습니다. 이름이 작업처럼 읽히면(`t5`, `12`) `nod open` 처럼 `nod tell <이름> --role helper --project <프로젝트> '<말>'` 로 보냅니다. 누가 보낼 수 있는지는 `nod tell p<번호>` 와 같습니다. 보조마다 맡는 일을 적은 설명(`--description`)을 둘 수 있고, 그 이름의 새 세션도 같은 설명을 씁니다. 프로젝트 세션은 `nod project <프로젝트>` 의 보조 목록에서 설명을 보고, 켜진 보조의 설명에 드는 일을 그 보조에게 넘깁니다(nod 스킬).
 
 이미 돌고 있는 세션에는 `nod session claim <이름> --role <역할>` 로 대화를 둔 채 역할을 줍니다. 이 명령을 돌린 Claude 세션을 그 역할과 이름으로 장부에 적습니다. 장부에 없는 세션은 행을 새로 만들고, 프로젝트 세션은 프로젝트에서 빠집니다. 소켓은 그 자리의 환경 변수에서 읽고, 폴더는 Bash 가 옮겨 갔을 수 있어 대화 기록에서 찾습니다. 이미 도는 Claude 의 세션 이름은 바뀌지 않아 다른 세션의 `ListAgents` 에는 옛 이름이 남으므로, 보조로 붙이면 출력 끝에 다른 세션이 이 세션에 보낼 `nod tell <이름>` 을 적습니다. Claude 세션 밖과 워커에서는 오류입니다. `nod session claim <프로젝트>` 는 이 세션을 그 프로젝트의 세션으로 삼습니다. 프로젝트 탭에서 `/clear` 했거나 `claude` 를 새로 띄워 `nod open` 이 연 것과 다른 대화가 돌 때, 그 대화를 잃지 않고 붙이는 길입니다. 장부에 없던 세션은 새 행이라 그 프로젝트의 최신 세션이 되어 알림을 받고, 다음 `nod open <프로젝트>` 는 이 대화를 다시 엽니다. 장부에 있던 세션은 제 순서를 지켜서, 그 뒤에 연 세션이 있으면 최신이 되지 못하고 nod 명령이 그렇다고 말합니다.
+
+`nod project <프로젝트>` 는 프로젝트의 최신 세션(`session`)과 보조(`helper <이름>`)가 지금 어떤지 보여 줍니다. `on` 은 Claude Code 가 그 세션을 돌리고 있다는 뜻입니다. 그 세션이 알려 준 수신 소켓 파일이 있고, 소켓 이름의 pid(Claude Code 는 소켓을 `<pid>.sock` 으로 만듭니다) 프로세스가 아직 있을 때입니다. 그 뒤의 `busy`·`idle` 은 지금 셸의 계정(`CLAUDE_CONFIG_DIR`)에 있는 그 세션의 대화 기록에서 마지막 차례가 끝났는지로 정합니다. Claude Code 가 차례의 끝을 적었거나, 사람이 멈췄거나, 대화 압축이 마지막이면 `idle` 이고, 그 밖의 행(사람의 글, 도구 호출·결과, Stop 훅이 도는 답)이 마지막이면 `busy` 입니다. 차례가 끝난 뒤 백그라운드 작업만 도는 세션도 `idle` 입니다. 그 계정에 기록이 없으면 `on` 만 나옵니다. `off` 는 소켓을 모르거나, 소켓 파일이 없거나, 그 pid 프로세스가 끝난 것입니다(죽은 Claude Code 는 소켓 파일을 남깁니다). 화면 위치가 적힌 세션에는 `· screen <플러그인>` 이 붙습니다(아래).
+
+`nod peek p<번호>` 와 `nod peek <보조 이름>` 은 그 세션의 터미널에 지금 보이는 화면을 출력합니다(이름이 작업처럼 읽히면 `nod peek <이름> --role helper --project <프로젝트>`). 워커는 nod 의 tmux 칸에서 돌아 nod 가 칸을 알지만, 이 세션들은 `nod open` 이 사람의 터미널에서 그대로 띄우므로 nod 는 그 터미널 프로그램의 화면 플러그인으로 읽습니다. 플러그인 하나는 그 터미널이 칸을 가리키려고 안의 프로세스에 넣어 주는 환경 변수 이름(`env`)과, 그 값을 받아 지금 보이는 화면을 출력하는 명령(`command`)입니다. `nod open` 의 SessionStart 훅이 소켓을 적을 때 플러그인을 차례로 보고, 그 변수가 있는 첫 플러그인의 이름과 값을 장부에 함께 적습니다. 어느 변수도 없었으면 찾아본 변수들을 적습니다. tmux 플러그인(`TMUX_PANE` 의 칸을 `tmux capture-pane -p -t <칸>` 로, 서버는 그 세션이 받은 `TMUX` 로)은 기본으로 맨 앞에 있어, 다른 터미널 안에서 돌린 tmux 의 칸이 먼저 잡힙니다. 그래서 tmux 칸의 셸에서 띄운 터미널 앱(에디터 등)은 `TMUX_PANE` 을 물려받아, 그 앱의 터미널에서 연 세션은 바깥 tmux 칸으로 적히고 `nod peek` 은 오류 없이 그 칸을 보입니다. nod 는 그 칸이 정말 그 세션을 돌리는지 확인하지 않으니, 그런 앱은 tmux 밖에서 띄웁니다. 다른 터미널은 `<홈>/screens.json` 에 적습니다.
+
+```json
+[
+  { "name": "orca", "env": "ORCA_TERMINAL_HANDLE", "command": ["orca", "terminal", "read", "--terminal", "{}", "--screen"] },
+  { "name": "wezterm", "env": "WEZTERM_PANE", "command": ["wezterm", "cli", "get-text", "--pane-id", "{}"] },
+  { "name": "kitty", "env": "KITTY_WINDOW_ID", "pass": ["KITTY_LISTEN_ON"], "command": ["kitty", "@", "get-text", "--match", "id:{}"] }
+]
+```
+
+`command` 는 셸을 거치지 않고 그대로 실행하는 argv 이고, 원소 안의 `{}` 만 그 값으로 바뀝니다. 값에 `;`·`$(…)`·`$&` 가 들어 있어도 한 원소 안의 글자일 뿐입니다. `pass` 는 명령이 그 터미널 프로그램에 닿는 데 필요한 다른 변수로, 훅이 함께 적고 명령을 돌릴 때 그 값으로 넘깁니다. 세션에 없던 `pass` 변수는 `nod peek` 을 돌린 곳에 있어도 빼고 넘기고(다른 tmux 서버의 `TMUX` 가 다른 칸에 닿지 않게), 장부에 적힌 변수 가운데 `pass` 에 없는 것은 넘기지 않습니다(그 밖에는 `nod peek` 을 돌린 곳의 환경을 그대로 받습니다). 파일에 `"name": "tmux"` 를 적으면 기본 tmux 대신 그것을 파일의 그 자리에서 씁니다(서버를 고르는 `"pass": ["TMUX"]` 도 함께 적습니다). 명령은 5초 안에 끝나야 하고, 넘으면 멈추고 그렇다고 말합니다. 실패하면 종료 코드와 stderr 를, 실행하지 못하면 그 까닭을 말합니다. 화면을 읽기만 하고 그 터미널에 입력을 보내지는 않습니다. 화면을 읽지 못하는 세션은 까닭을 말합니다. Claude Code 가 그 세션을 돌리지 않음, `screens.json` 을 읽지 못함, 이 기능 전이나 `claude --resume`·`nod session claim` 처럼 훅 없이 소켓이 적혀 화면이 적히지 않음(훅 없이 다시 연 세션은 전에 적힌 칸도 비움), 열 때 어느 플러그인의 변수도 없었음(그 터미널의 플러그인을 `screens.json` 에 더함), 적힌 플러그인이 이제 파일에 없음, 플러그인 명령이 실패함입니다. 이미 열린 세션은 `/exit` 하고 그 터미널에서 `nod open` 으로 다시 열어야 화면 위치가 적힙니다(훅이 다시 도는 compact 때도 적힙니다). 플러그인 명령은 `nod peek` 을 돌린 곳의 권한으로 돌아서, Claude Code 샌드박스 안의 Bash 에서는 터미널 프로그램에 닿지 못할 수 있습니다(이 PC 의 워커 샌드박스에서 tmux 는 `error connecting to … (Operation not permitted)`, Orca 는 `Permission denied connecting to Orca (EPERM)` 로 막혔습니다).
+
+| 터미널 | 변수 | 명령 | 확인한 것 |
+|---|---|---|---|
+| tmux | `TMUX_PANE`, `TMUX` | `tmux capture-pane -p -t <칸>` | 훅이 두 변수를 받는 것은 잼. 화면을 읽는 것은 샌드박스가 tmux 서버 연결을 막아 못 잼 |
+| Orca | `ORCA_TERMINAL_HANDLE` | `orca terminal read --terminal <handle> --screen` | 명령의 도움말(`--screen` 은 렌더된 화면)과 훅이 그 변수를 받는 것은 잼. Orca 가 터미널에 그 변수를 넣는 것은 실행 파일의 코드에서만 봄. 화면을 읽는 것은 샌드박스가 Orca 연결을 막아 못 잼. 도움말에 따르면 렌더된 화면을 못 만들면 쌓인 출력을 대신 주고, 그 표시는 `--json` 에만 있어 그때 `nod peek` 은 쌓인 출력을 보임 |
+| WezTerm | `WEZTERM_PANE` | `wezterm cli get-text --pane-id <칸>` | 문서만 봄(`--pane-id` 를 빼면 `WEZTERM_PANE` 의 칸, 기본 범위는 스크롤백 없는 화면). 이 PC 에 없음 |
+| kitty | `KITTY_WINDOW_ID`, `KITTY_LISTEN_ON` | `kitty @ get-text --match id:<창>` | 문서만 봄(기본 범위는 지금 화면, `--to` 가 없으면 `KITTY_LISTEN_ON`). kitty.conf 에 `allow_remote_control` 과, kitty 창 밖에서 부르려면 소켓(`listen_on`)이 있어야 함. 이 PC 에 없음 |
 
 오케스트레이터와 릴레이는 프로젝트의 일을 `nod add` 로 직접 맡기지 못합니다. `--project` 나 `--todo` 가 어떤 프로젝트를 가리키면 거절하고, `nod tell p<n>` 으로 그 프로젝트 세션에 넘기거나 `nod in <할 일> --project p<n>` 으로 할 일을 넣으라고 알립니다. 넘길 프로젝트는 `nod project` 에 보이는 설명(`--description`, 무슨 일의 묶음인지)으로 고릅니다. 끝났을 때의 모습인 `--outcome` 과는 다른 칸입니다. 프로젝트 없는 일은 오케스트레이터만 맡길 수 있고, 그 세션이 맡긴 작업이 그 세션의 작업입니다(`--mine`). 릴레이는 작업 알림을 받지 않으므로 프로젝트 없는 일도 거절하고, `nod tell p<n>` 으로 그 일의 프로젝트 세션에 넘기거나 `nod in <할 일>` 로 할 일을 넣으라고 알립니다. 프로젝트 없는 작업의 알림은 그 작업을 맡긴 오케스트레이터에게만, 그 세션과 이름이 같은 최신 세션으로 갑니다. 그 세션이 꺼져 있으면 다른 오케스트레이터가 돌고 있어도 그 세션을 기다립니다. 그 일을 모르는 세션이 결정에 답하지 않게 하려는 것입니다. 셸이 맡긴 프로젝트 없는 작업의 알림은 어느 세션에도 가지 않습니다. 셸의 `nod add` 는 그대로 받되, 그때(그리고 그 작업에 `nod tell`·결정 답·`nod resume`·`nod restart` 를 할 때, 도는 작업의 할 일을 `nod todo set --project ''` 로 프로젝트 밖으로 뺄 때) stderr 에 `nod: no session hears of the decisions and ends of n<작업>, …; nod, nod ls and the web screen show them` 한 줄을 냅니다. 그 결정과 끝은 `nod`·`nod ls`·웹 화면에서 봅니다.
 
@@ -282,7 +305,7 @@ nod todo set t2 --status next --from waiting                 # 아직 대기일 
 nod todo                 # 받은 일함·다음 행동·대기
 nod todo next
 nod project              # 진행 중인 프로젝트와 다음 행동 수 (없으면 알려 줌), 담당, 아랫줄에 설명 앞 100자
-nod project p1           # 한 프로젝트: 담당, 설명 전체, 보조(켜짐·꺼짐, 안 끝난 작업 수, 맡는 일), 열린 할 일과 바뀐 이력
+nod project p1           # 한 프로젝트: 담당, 설명 전체, 세션과 보조(켜짐(바쁨·쉼)·꺼짐과 화면 플러그인, 보조는 안 끝난 작업 수와 맡는 일), 열린 할 일과 바뀐 이력
 nod project set p1 --description '치과, 건강 검진, 처방'   # 설명 고치기 (빈 값이면 비움)
 nod project set p1 --orchestrator north                   # 담당 오케스트레이터 정하기 (빈 값이면 비움)
 nod todo t1              # 한 개 보기: 메모·링크·누가 무엇을 바꿨는지

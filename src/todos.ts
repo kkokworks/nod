@@ -178,8 +178,10 @@ export type WatchCheck = { watch: string; at: string; code: number; output: stri
 // stands for it, so sessions of other names run beside it; a helper's name is the same, and the
 // project's title goes before it only in `claude --name` (helperTitle). `socket`: where it takes
 // messages while it runs, as its hooks last said (inbox.ts); null before they said, and once it
-// ended. A `project` or `helper` session has a row in project_sessions, and no other does
-// (addSession, claimSession).
+// ended. `screen`: where its terminal shows it, as JSON (screens.ts), as its SessionStart hook last
+// found it; null before one did, and once its socket changed or went with no hook to say it again
+// (setSocket). A `project` or `helper` session has a row in project_sessions, and
+// no other does (addSession, claimSession).
 export type Session = {
   id: number
   sessionKey: string
@@ -188,6 +190,7 @@ export type Session = {
   cwd: string
   socket: string | null
   createdAt: string
+  screen: string | null
 }
 // The project a session was opened for, and whether it is still the one `nod open` goes back into:
 // the project's latest session, for a helper the latest of its name.
@@ -887,7 +890,14 @@ export class Todos {
   // alone, so they agree.
   addSession(of: number | NamedSeat, sessionKey: string, cwd: string): Session {
     return this.db.transaction(() => {
-      const row = { sessionKey, ...this.seat(of), cwd, socket: null, createdAt: now() }
+      const row = {
+        sessionKey,
+        ...this.seat(of),
+        cwd,
+        socket: null,
+        createdAt: now(),
+        screen: null,
+      }
       const id = this.insert(q.insertInto('sessions').values(row).returning('id'))
       const projectId = typeof of === 'number' ? of : 'project' in of ? of.project : null
       if (projectId !== null) {
@@ -975,16 +985,29 @@ export class Todos {
   // open. With `from`, only while it is still that: one that started again since keeps the socket
   // it has now. A socket is one Claude Code process's, so the session there now takes it from any
   // other that had it: one that ended unheard, or went on under a new ID after /clear, whose old ID
-  // the socket drops.
-  setSocket(sessionKey: string, socket: string | null, from?: string): void {
+  // the socket drops. Where the session shows (`screen`, JSON, screens.ts) goes with the socket, as
+  // it is that process's terminal: only a SessionStart hook says it (onInbox), in the same write, so
+  // of two terminals opening the session at once the last leaves its socket with its own screen; a session
+  // that ended, or that a Claude Code with no hooks runs now (claude --resume, nod session claim, its
+  // first nod command), shows nowhere nod knows rather than in a terminal that may show something
+  // else by now.
+  setSocket(
+    sessionKey: string,
+    socket: string | null,
+    from?: string,
+    screen: string | null = null,
+  ): void {
     this.db.transaction(() => {
-      const set = q.updateTable('sessions').set({ socket }).where('sessionKey', '=', sessionKey)
+      const set = q
+        .updateTable('sessions')
+        .set({ socket, screen })
+        .where('sessionKey', '=', sessionKey)
       this.run(from === undefined ? set : set.where('socket', '=', from))
       if (socket === null) return
       this.run(
         q
           .updateTable('sessions')
-          .set({ socket: null })
+          .set({ socket: null, screen: null })
           .where('socket', '=', socket)
           .where('sessionKey', '!=', sessionKey),
       )

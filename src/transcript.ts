@@ -58,19 +58,23 @@ export function transcriptLines(
 export function transcriptTail(ledger: Ledger, home: string, open: Attempt): string[] {
   try {
     const file = transcriptOf(ledger, home, open.taskId, open.sessionId)
-    if (file === null) return []
-    const fd = openSync(file, 'r')
-    try {
-      const size = fstatSync(fd).size
-      const end = Buffer.alloc(Math.min(size, TRANSCRIPT_TAIL))
-      readSync(fd, end, 0, end.length, size - end.length)
-      return end.toString().split('\n')
-    } finally {
-      closeSync(fd)
-    }
+    return file === null ? [] : fileTail(file)
   } catch (error) {
     console.error(`nod: could not read the transcript of task n${open.taskId}: ${message(error)}`)
     return []
+  }
+}
+
+// The lines in the last `bytes` of the transcript `file`; the first may be cut.
+export function fileTail(file: string, bytes = TRANSCRIPT_TAIL): string[] {
+  const fd = openSync(file, 'r')
+  try {
+    const size = fstatSync(fd).size
+    const end = Buffer.alloc(Math.min(size, bytes))
+    readSync(fd, end, 0, end.length, size - end.length)
+    return end.toString().split('\n')
+  } finally {
+    closeSync(fd)
   }
 }
 
@@ -145,6 +149,8 @@ const TranscriptEntry = z.object({
   turnOrigin: z.string().optional().catch(undefined),
   queueTranscriptOnly: z.boolean().optional().catch(undefined),
   interruptedByShutdown: z.boolean().optional(),
+  // A reply Claude Code wrote for an API error that ended the turn (turnOver).
+  isApiErrorMessage: z.boolean().optional().catch(undefined),
   promptSubmitEnding: z.object({ promptKept: z.unknown() }).partial().optional().catch({}),
   message: z.object({ content: z.unknown() }).optional(),
   // Of Claude Code's queue (heardOf); an entry they do not fit still reads.
@@ -207,6 +213,42 @@ export function endedWithoutStop(lines: string[], since = 0): string | null {
     return stopped && row.interruptedByShutdown !== true ? STOPPED_TURN : null
   }
   return held ? HELD_BACK : null
+}
+
+// Whether the last turn in a transcript's end `lines` (fileTail) is over, so its session rests at
+// the prompt: Claude Code wrote the turn's end (`turn_duration`, after its Stop hooks), the person
+// stopped it, an API error ended it (an `isApiErrorMessage` reply, with no `turn_duration` after it
+// in about half of 113 measured, and never a reply of the model's, 2.1.332), or a compaction came
+// last (`compact_boundary` and its summary: /compact, or one Claude Code makes while idle; one made
+// in a turn has the turn's rows after it). What bash mode (`!`) leaves is no turn. Any other row of
+// the person's or the model's (turnRows) is a turn going on: a prompt, a tool's call or result, a
+// reply whose Stop hooks run. Null when `lines` hold no such row (nothing said yet, too few lines).
+// ponytail: a turn that ended with none of these written (its Claude Code ended in it, or the
+// person stopped it before a word) reads as going on until the next, and one compacted in a turn as
+// over until its next row; nod shows it so only while a Claude Code runs the session (sessionState
+// in screens.ts).
+export function turnOver(lines: string[]): boolean | null {
+  for (const row of turnRows(lines)) {
+    if (row.type === 'system') {
+      if (row.subtype === 'turn_duration' || row.subtype === 'compact_boundary') return true
+      continue
+    }
+    if (row.isCompactSummary === true || (row.type === 'user' && says(row, '<bash-'))) continue
+    if (row.type === 'assistant') return row.isApiErrorMessage === true
+    return says(row, STOP_MARK)
+  }
+  return null
+}
+
+// turnOver of the transcript `file`, read back from its end by four times as much each time until
+// a row says (Claude Code writes what a /compact attached after it, 400 KB measured, 2.1.332).
+// ponytail: one with no turn row reads it whole; one of 69 MB read whole took about 50 ms.
+export function lastTurnOver(file: string): boolean | null {
+  const size = statSync(file).size
+  for (let bytes = TRANSCRIPT_TAIL; ; bytes *= 4) {
+    const over = turnOver(fileTail(file, bytes))
+    if (over !== null || bytes >= size) return over
+  }
 }
 
 // Whether `lines` end with a message Claude Code queued, or took from its queue, with nothing written
