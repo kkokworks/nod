@@ -1162,7 +1162,7 @@ export class Todos {
 
   // The project's helpers by name, each by the latest session of it as helperNamed finds it: one whose
   // latest session went to another project or role since is not the project's any more.
-  helpers(projectId: number): ProjectHelper[] {
+  helperSessions(projectId: number): Session[] {
     const names = this.run(
       q
         .selectFrom('sessions')
@@ -1173,22 +1173,26 @@ export class Todos {
         .where('sessions.role', '=', 'helper')
         .orderBy('sessions.name'),
     )
-    if (names.length === 0) return []
+    return names.flatMap(({ name }) => this.helperNamed(name, projectId) ?? [])
+  }
+
+  // helperSessions, each with what it is for and its unfinished tasks.
+  helpers(projectId: number): ProjectHelper[] {
+    const sessions = this.helperSessions(projectId)
+    if (sessions.length === 0) return []
     const tasks = this.ledger
       .list()
       .filter((t) => UNFINISHED.includes(t.status) && this.projectOf(t) === projectId)
-    return names.flatMap(({ name }) => {
-      const session = this.helperNamed(name, projectId)
-      if (session === null) return []
+    return sessions.map((session) => {
       const said = this.first(
         q
           .selectFrom('helperDescriptions')
           .select('description')
           .where('projectId', '=', projectId)
-          .where('name', '=', name),
+          .where('name', '=', session.name),
       )
       const unfinished = tasks.filter((t) => this.helperOf(t, projectId)?.id === session.id).length
-      return [{ session, description: said?.description ?? null, unfinished }]
+      return { session, description: said?.description ?? null, unfinished }
     })
   }
 

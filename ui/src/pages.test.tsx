@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from 'bun:test'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { AnyRoute } from '@tanstack/react-router'
@@ -100,7 +100,8 @@ const settingsPages = [
   [await import('./routes/settings.orchestrators'), '/orchestrators'],
   [await import('./routes/settings.relays'), '/relays'],
 ] as const
-const { ledger, orchestrators, relays } = await import('./nod.server')
+const { home, ledger, orchestrators, relays } = await import('./nod.server')
+const { projectsPage, sessionScreen } = await import('./todos.server')
 const { Failed, localTime, NotFound } = await import('./parts')
 const { RETRY_MS, TERMINAL } = await import('./terminal')
 const { SHOW_STORED } = await import('./panes')
@@ -310,6 +311,8 @@ test('a live session is only its terminal, a decision open on it too; a task wit
     expect(document.querySelector('.computer')?.textContent).not.toContain('nod attach')
   }
   terminalOnly()
+  // A worker's, by its task's number: the screens of project sessions and helpers are by their names.
+  expect(document.querySelector('.window-title')?.textContent).toBe('n23')
   // A decision is answered on the screen, where the worker asks it.
   for (const reason of ['question', 'permission', 'trust']) {
     open[23] = { id: 30, reason }
@@ -983,6 +986,7 @@ const project = (id: number, title: string, status: string) => ({
   next: 0,
   waiting: 0,
   todos: [],
+  sessions: [],
 })
 const searchAnswer = (data: unknown) =>
   typeof data === 'string'
@@ -1547,6 +1551,172 @@ test('Orchestrators and Relays show each name once, by its latest session, on or
     createdAt: port.createdAt,
     on: true,
   })
+})
+
+test('Projects shows how each project’s session and helpers stand, as nod project does, and a screen as nod peek reads it, only when asked, read only and apart from a worker’s; or why it cannot', async () => {
+  const todos = new Todos(ledger)
+  const dir = tmp.make('nod-ui-peek-')
+  // The account nod open's sessions are in (sessionStand), where docs is in a turn.
+  const account = join(dir, 'account')
+  const transcripts = join(account, 'projects', 'somewhere')
+  mkdirSync(transcripts, { recursive: true })
+  const turn = [
+    { type: 'user', message: { role: 'user', content: 'Ship it' } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash' }] } },
+  ]
+  writeFileSync(join(transcripts, 'key-docs.jsonl'), turn.map((r) => JSON.stringify(r)).join('\n'))
+  // A terminal of its own, whose pane shows what the file of that name holds now.
+  const panes = join(dir, 'panes')
+  mkdirSync(panes)
+  writeFileSync(join(panes, 'pane-1'), 'first screen\n\n')
+  const printer = join(dir, 'fake-term')
+  writeFileSync(printer, `#!/bin/sh\ncat "${panes}/$1"\n`, { mode: 0o755 })
+  const plugins = join(home, 'screens.json')
+  writeFileSync(
+    plugins,
+    JSON.stringify([{ name: 'fake', env: 'FAKE_PANE', command: [printer, '{}'] }]),
+  )
+  const configBefore = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = account
+  try {
+    const p = todos.addProject({ title: 'Peeked', outcome: null }, 'human')
+    const unopened = todos.addProject({ title: 'Unopened', outcome: null }, 'human')
+    // Running as this process does, at a socket of its own; where it shows as its hook found it.
+    const on = (key: string, screen: object | null) => {
+      mkdirSync(join(dir, key))
+      const socket = join(dir, key, `${process.pid}.sock`)
+      writeFileSync(socket, '')
+      todos.setSocket(key, socket, undefined, screen === null ? null : JSON.stringify(screen))
+    }
+    todos.addSession(p.id, 'key-p', dir)
+    on('key-p', { plugin: 'fake', value: 'pane-1', env: {} })
+    todos.addSession({ role: 'helper', name: 'docs', project: p.id }, 'key-docs', dir)
+    on('key-docs', null)
+    todos.addSession({ role: 'helper', name: 'old', project: p.id }, 'key-old', dir)
+
+    // The server reads a screen in a process of its own; the test waits for that read.
+    let reading: Promise<unknown> = Promise.resolve()
+    const asked: unknown[] = []
+    // Set, the next read waits until it is released.
+    let hold = false
+    let release: (read: unknown) => void = () => {}
+    answer = (data) => {
+      if (data === undefined) return projectsPage()
+      asked.push(data)
+      if (hold) {
+        hold = false
+        return new Promise((done) => {
+          release = done
+        })
+      }
+      reading = sessionScreen(data as never)
+      return reading
+    }
+    await go('/projects')
+    const rows = (id: number) => [
+      ...(document.getElementById(`p${id}`)?.querySelectorAll('.session-row') ?? []),
+    ]
+    const lines = (id: number) =>
+      rows(id).map((r) =>
+        [...(r.querySelector('.todo-tags')?.children ?? [])]
+          .filter((c) => !c.classList.contains('todo-actions'))
+          .map((c) => c.textContent),
+      )
+    expect(lines(p.id)).toEqual([
+      [`p${p.id}`, 'project session', 'on', 'screen fake'],
+      ['docs', 'helper', 'on, busy'],
+      ['old', 'helper', 'off'],
+    ])
+    expect(lines(unopened.id)).toEqual([[`p${unopened.id}`, 'project session', 'no session']])
+    expect(asked).toEqual([])
+
+    const row = (id: number, name: string) => {
+      const found = rows(id).find((r) => r.querySelector('.todo-title')?.textContent === name)
+      if (found === undefined) throw new Error(`no row ${name}`)
+      return found
+    }
+    const tap = async (r: Element, text: string) => {
+      const button = [...r.querySelectorAll('button')].find((b) => b.textContent === text)
+      if (button === undefined) throw new Error(`no ${text} button`)
+      act(() => button.click())
+      await act(() => reading)
+      await settle()
+    }
+    const shown = (r: Element) => {
+      const w = r.querySelector('.window.peek')
+      return {
+        title: w?.querySelector('.window-title')?.textContent,
+        badge: w?.querySelector('.read-only')?.textContent,
+        screen: w?.querySelector('pre.screen')?.textContent ?? null,
+        why: w?.querySelector('.banner')?.textContent ?? null,
+      }
+    }
+
+    const own = row(p.id, `p${p.id}`)
+    await tap(own, 'Screen')
+    expect(shown(own)).toEqual({
+      title: `p${p.id} · project session`,
+      badge: 'read only',
+      screen: 'first screen',
+      why: null,
+    })
+    expect(asked).toEqual([{ project: p.id, helper: null }])
+    // Nothing there takes keys: no terminal, no box to type in, nothing of a worker's window.
+    const window = own.querySelector('.window.peek')
+    expect(window?.querySelectorAll('input, textarea, .term, .lights, .live')).toHaveLength(0)
+    expect(window?.querySelector('.peek-note')?.textContent).toContain('Not a worker')
+    // The page's reload leaves it be; Refresh reads it again.
+    writeFileSync(join(panes, 'pane-1'), 'second screen\n')
+    await reload()
+    expect(shown(own).screen).toBe('first screen')
+    expect(asked).toHaveLength(1)
+    await tap(own, 'Refresh')
+    expect(shown(own).screen).toBe('second screen')
+    await tap(own, 'Hide screen')
+    expect(own.querySelector('.window')).toBeNull()
+    // A read answered after a later one does not take its place.
+    hold = true
+    await tap(own, 'Screen')
+    await tap(own, 'Hide screen')
+    writeFileSync(join(panes, 'pane-1'), 'third screen\n')
+    await tap(own, 'Screen')
+    expect(shown(own).screen).toBe('third screen')
+    await act(async () => release({ screen: 'an older screen' }))
+    await settle()
+    expect(shown(own).screen).toBe('third screen')
+
+    // Why it cannot be read, in nod peek's words: no screen recorded, not running, no session.
+    const helper = (name: string) => `'${name}' --role helper --project p${p.id}`
+    const docs = row(p.id, 'docs')
+    await tap(docs, 'Screen')
+    expect(shown(docs)).toEqual({
+      title: `docs · helper of p${p.id}`,
+      badge: 'read only',
+      screen: null,
+      why: `nod recorded no screen of docs's session: it opened before nod recorded screens, or nod knows where it takes messages from no hook that says where it shows (claude --resume, nod session claim); /exit it and nod open ${helper('docs')} in its terminal again records where it shows`,
+    })
+    const old = row(p.id, 'old')
+    await tap(old, 'Screen')
+    expect(shown(old).why).toBe(
+      `no Claude Code runs old's session now; nod open ${helper('old')} opens it`,
+    )
+    const none = row(unopened.id, `p${unopened.id}`)
+    await tap(none, 'Screen')
+    expect(shown(none).why).toBe(
+      `p${unopened.id} has no session: nod open p${unopened.id} opens one`,
+    )
+    // The browser names a session by its project and helper alone.
+    expect(asked.slice(1)).toEqual([
+      ...Array(3).fill({ project: p.id, helper: null }),
+      { project: p.id, helper: 'docs' },
+      { project: p.id, helper: 'old' },
+      { project: unopened.id, helper: null },
+    ])
+  } finally {
+    if (configBefore === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = configBefore
+    writeFileSync(plugins, '[]')
+  }
 })
 
 test('a role with no session says how to get one', async () => {

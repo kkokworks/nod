@@ -9,6 +9,8 @@ import {
   rawEdit,
   rawProjectEdit,
   record,
+  type SessionRef,
+  sessionRef,
   text,
 } from './input'
 import {
@@ -20,6 +22,7 @@ import {
   focusPage,
   lists,
   projectsPage,
+  sessionScreen,
   todoPage,
 } from './todos.server'
 
@@ -36,6 +39,13 @@ export const getTodo = createServerFn({ method: 'GET' })
 export const getFocus = createServerFn({ method: 'GET' }).handler(() => focusPage())
 
 export const getProjects = createServerFn({ method: 'GET' }).handler(() => projectsPage())
+
+// The screen of a project's session or helper (Projects): a project number and a helper's name
+// only, never what to run.
+export const getSessionScreen = createServerFn({ method: 'GET' })
+  .validator((r: SessionRef) => sessionRef(r))
+  .handler(({ data }) => sessionScreen(data))
+
 export const captureTodo = createServerFn({ method: 'POST' })
   .validator((title: string) => text(title, 'title'))
   .handler(({ data }) => capture(data))

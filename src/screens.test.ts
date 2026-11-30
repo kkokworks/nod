@@ -159,7 +159,7 @@ test('a session shows where the first plugin whose variable its environment has 
   })
 })
 
-test('a plugin’s command gets the value inside its own words, with no shell, and the variables passed on; one that fails, hangs or cannot start says why', () => {
+test('a plugin’s command gets the value inside its own words, with no shell, and the variables passed on; one that fails, hangs or cannot start says why', async () => {
   const dir = tmp.make('nod-screen-run-')
   const marker = join(dir, 'ran')
   // What a shell or a replacement pattern would read: none of it is read.
@@ -174,7 +174,7 @@ test('a plugin’s command gets the value inside its own words, with no shell, a
     '#!/bin/sh\necho "server=$PANE_SERVER other=$PANE_OTHER"\nfor a in "$@"; do echo "[$a]"; done\n',
     { mode: 0o755 },
   )
-  expect(readScreen(shows([script, '--pane={}', '{}{}', 'kept']), at)).toBe(
+  expect(await readScreen(shows([script, '--pane={}', '{}{}', 'kept']), at)).toBe(
     `server=server 2 other=\n[--pane=${value}]\n[${value}${value}]\n[kept]\n`,
   )
   expect(existsSync(marker)).toBe(false)
@@ -182,27 +182,29 @@ test('a plugin’s command gets the value inside its own words, with no shell, a
   // it passes nothing of is this process's; and the row gives nothing it does not pass on.
   process.env.PANE_SERVER = 'this shell'
   try {
-    expect(readScreen(shows([script]), { ...at, env: {} })).toBe('server= other=\n')
+    expect(await readScreen(shows([script]), { ...at, env: {} })).toBe('server= other=\n')
     const passesNone: ScreenPlugin[] = [{ name: 'p', env: 'PANE', command: [script] }]
-    expect(readScreen(passesNone, { ...at, env: { PANE_OTHER: 'x' } })).toBe(
+    expect(await readScreen(passesNone, { ...at, env: { PANE_OTHER: 'x' } })).toBe(
       'server=this shell other=\n',
     )
   } finally {
     delete process.env.PANE_SERVER
   }
 
-  expect(() => readScreen(shows(['sh', '-c', 'echo boom >&2; exit 3']), at)).toThrow(
+  await expect(readScreen(shows(['sh', '-c', 'echo boom >&2; exit 3']), at)).rejects.toThrow(
     `the screen plugin p's command ["sh","-c","echo boom >&2; exit 3"] exited 3: boom`,
   )
-  expect(() => readScreen(shows(['sh', '-c', 'exit 4']), at)).toThrow('exited 4: nothing on stderr')
+  await expect(readScreen(shows(['sh', '-c', 'exit 4']), at)).rejects.toThrow(
+    'exited 4: nothing on stderr',
+  )
   const started = Date.now()
   // One that ignores the signal a timeout sends by default is killed all the same.
-  expect(() => readScreen(shows(['sh', '-c', 'trap "" TERM; sleep 10']), at, 200)).toThrow(
+  await expect(readScreen(shows(['sh', '-c', 'trap "" TERM; sleep 10']), at, 200)).rejects.toThrow(
     'did not end in 200 ms',
   )
   expect(Date.now() - started).toBeLessThan(5000)
-  expect(() => readScreen(shows([join(dir, 'none')]), at)).toThrow('could not start')
-  expect(() => readScreen(shows(['true']), { ...at, plugin: 'gone' })).toThrow(
+  await expect(readScreen(shows([join(dir, 'none')]), at)).rejects.toThrow('could not start')
+  await expect(readScreen(shows(['true']), { ...at, plugin: 'gone' })).rejects.toThrow(
     'the screen plugin gone it opened with is not set now (only p)',
   )
 })

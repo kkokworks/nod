@@ -3462,7 +3462,7 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
 - **보이는 곳.**
   `nod project <프로젝트>` 에 프로젝트의 최신 세션 줄(`session on, idle · screen tmux`)을 더하고, 보조 줄의 켜짐·꺼짐을 같은 글로 바꿨습니다(`helper review on, busy · 2 unfinished tasks`).
   보조를 이미 켜짐·꺼짐과 함께 보이던 곳이고, 프로젝트 세션은 CLI 어디에도 나오지 않았기 때문입니다.
-  `nod ls` 는 작업의 표이고, 웹 화면의 Settings 는 오케스트레이터·릴레이만 보입니다.
+  `nod ls` 는 작업의 표입니다. 웹 화면에서는 Projects 에 나옵니다(아래 「웹 화면」).
   `nod project ls` 에는 넣지 않았습니다. 프로젝트마다 대화 기록을 읽게 되기 때문입니다.
 - **화면 플러그인.**
   하나는 그 터미널이 칸을 가리키려고 안의 프로세스에 넣는 환경 변수(`env`), 명령이 그 프로그램에 닿는 데 필요한 다른 변수(`pass`), 지금 화면을 출력하는 명령(`command`, argv)입니다.
@@ -3471,7 +3471,9 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
   `TMUX` 를 넘기는 것은 `nod peek` 이 다른 tmux 서버(워커면 nod 의 서버) 안에서 돌 수 있어서입니다. 같은 칸 번호가 다른 서버의 칸을 가리키면 다른 화면을 조용히 보이게 됩니다.
   - 잰 것 (tmux 3.6a). `-L`·`-S` 가 없으면 tmux 는 `TMUX` 의 쉼표 앞 경로로 붙었고(`error connecting to <그 경로>`), `TMUX` 가 없으면 기본 소켓(`/private/tmp/tmux-501/default`)으로 붙었습니다.
   - 명령은 셸 없이 돌리고, 각 원소 안의 `{}` 만 값으로 바꿉니다(`replaceAll` 에 함수를 주어 값 속 `$&`·`$$` 도 글자 그대로. 처음에는 치환 패턴으로 읽었습니다, 리뷰에서 찾음). 환경은 `nod peek` 의 것에서 그 플러그인의 `pass` 변수를 빼고, 적어 둔 값 가운데 `pass` 에 든 것만 얹습니다. 세션에 없던 변수가 `nod peek` 쪽 값(다른 tmux 서버의 `TMUX`)으로 들어가지 않게, 장부의 행이 `pass` 밖의 변수(`PATH` 등)를 주지 않게 하려는 것입니다.
-  - 제한 시간은 5초이고 SIGKILL 로 멈춥니다. 기본 SIGTERM 은 무시하는 명령이 제한을 넘겨 돌았습니다(`trap "" TERM` 한 sh 가 200ms 제한에 3초를 다 돎, Bun 1.4.4). SIGKILL 이면 손자 프로세스가 stdout 을 쥐고 있어도 202ms 에 돌아왔습니다. SIGKILL 은 명령 자신에게만 가서, `sh -c` 같은 명령이 띄운 손자는 남아 돌 수 있습니다(`ponytail:`).
+  - 제한 시간은 5초입니다. 명령은 프로세스 그룹을 따로 받고(`runGroup`, `src/proc.ts`), 제한에 걸리면 그룹째 SIGKILL 로 멈춥니다. 기본 SIGTERM 은 무시하는 명령이 제한을 넘겨 돌았습니다(`trap "" TERM` 한 sh 가 200ms 제한에 3초를 다 돎, Bun 1.4.4).
+    처음에는 `Bun.spawnSync` 로 명령 자신에게만 SIGKILL 을 보냈습니다. 그러면 화면을 읽는 동안(최대 5초) 웹 화면 서버가 다른 요청에 답하지 못하므로 비동기로 바꿨습니다(아래 「웹 화면」).
+    - 잰 것 (Bun 1.4.4). 200ms 제한에 `trap "" TERM; sleep 10` 은 204ms, `sleep 10 & wait`(자식이 stdout 을 쥠)는 202ms 에 시간 초과로 돌아왔고, 그 자식 pid 는 100ms 뒤 `kill -0` 에 ESRCH 였습니다. 300ms 걸리는 명령을 읽는 동안 10ms 타이머가 27번 돌았습니다.
   - 실패는 까닭을 말합니다. 시작하지 못함(없는 실행 파일), 종료 코드와 stderr, 제한 시간, 적힌 플러그인이 이제 파일에 없음, 읽지 못하는 파일(그 경로와 함께).
   - 읽기만 합니다. 터미널에 입력을 보내는 기능은 만들지 않았습니다.
 - **적기 (`nod hook inbox`, `onInbox`).**
@@ -3486,6 +3488,16 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
 - **`nod peek p<번호>`, `nod peek <보조>`.**
   프로젝트의 최신 세션이나 그 이름의 보조(`toldHelper`, `nod tell <보조>` 와 같은 이름 풀이)를 찾고, 없음, 돌지 않음, 적힌 화면 없음, 변수 없음 차례로 까닭을 말한 뒤 플러그인 명령의 출력을 워커의 `nod peek` 처럼 빈 줄을 줄여 보입니다.
   `<작업>` 은 전과 같습니다.
+- **웹 화면 (Projects).**
+  프로젝트 카드마다 프로젝트 세션(`p<번호>`, 열린 적이 없으면 `no session`)과 보조를 한 줄씩 보입니다. 줄마다 이름, 종류(`project session`·`helper`), 상태(`off`·`on`·`on, busy`·`on, idle`), 화면 플러그인 이름입니다. 판정은 `nod project` 와 같은 `sessionStand` 이고, `sessionState` 는 그 결과를 한 줄 글로 바꿉니다.
+  Projects 에 둔 것은 둘 다 한 프로젝트의 세션이라 `nod project` 가 보이는 자리와 같고, Settings 의 Orchestrators·Relays 는 프로젝트에 매이지 않은 역할의 화면이기 때문입니다.
+  보조는 `helperSessions` 로 찾습니다. `helpers` 는 끝나지 않은 작업 수를 세려고 장부의 작업을 모두 읽는데, 페이지는 5초마다 모든 프로젝트를 다시 받기 때문입니다.
+  - 줄의 `Screen` 을 누르면 그 아래에 `peekSession` 이 읽은 화면이 나오고, 못 읽으면 `nod peek` 과 같은 까닭 문구가 그대로 나옵니다. CLI 처럼 빈 줄을 줄이지 않고 끝의 빈 줄만 뗍니다.
+  - 페이지의 5초 새로 고침은 화면을 다시 읽지 않습니다. `Refresh` 를 누를 때만 다시 읽고, 읽는 동안 그 버튼은 눌리지 않습니다. 플러그인 명령을 5초마다 돌리지 않으려는 것입니다.
+  - 화면 서버를 막지 않게 `readScreen`·`peekSession` 을 비동기로 바꿨습니다(위 「제한 시간」). CLI 의 `nod peek` 도 같은 함수를 기다립니다.
+  - 읽기만 합니다. 입력칸, 붙기(attach), 키 보내기가 없습니다. 워커 칸은 칠 수 있어서 모양도 다르게 했습니다. 워커 칸은 어두운 바탕에 신호등과 `live` 가 있고 제목이 `n<번호>` 입니다(전에는 tmux 세션 이름 `task-<번호>`). 세션의 창은 페이지 색과 점선 테두리에 `READ ONLY` 표시가 있고, 제목에 세션 이름과 종류가 들어갑니다(`p3 · project session`, `docs · helper of p3`). 창 아래에는 워커가 아니며 그 터미널에서 치라는 한 줄이 붙습니다.
+  - 서버 함수(`getSessionScreen`)는 프로젝트 번호와 보조 이름(프로젝트 세션이면 null)만 받고, 다른 칸이 오면 거절합니다(`sessionRef`). 돌릴 명령과 값은 서버가 `screens.json` 과 장부에서 고릅니다.
+  - 시험 (`ui/src/pages.test.tsx`). 따로 만든 NOD_HOME 과 Claude 계정 폴더에 가짜 플러그인 명령을 두고 세 경우를 봅니다. 줄의 상태(`on`·`on, busy`·`off`·`no session`)와 플러그인 이름을 봅니다. 화면 글이 나오고 새로 고침이 다시 읽지 않으며 `Refresh` 만 다시 읽는지 봅니다. 화면을 못 읽는 세 까닭(화면 안 적힘, 꺼짐, 세션 없음)의 문구를 봅니다. 창 안에 입력칸·터미널·신호등이 없는지, 브라우저가 보낸 것이 번호와 이름뿐인지도 봅니다. 서버 함수의 인자는 `ui/src/input.test.ts` 가 봅니다.
 - **재지 못한 것.**
   - tmux 플러그인으로 실제 세션의 화면을 읽는 것. 샌드박스가 tmux 서버 연결을 막았고(`error connecting to … (Operation not permitted)`), 가상 터미널이 막혀 새 서버도 띄우지 못했습니다.
   - Orca 플러그인으로 읽는 것. `orca terminal list` 가 `Permission denied connecting to Orca (EPERM)` 로 막혔습니다. `orca terminal read --help` 는 `--screen` 이 렌더된 화면을 돌려준다고 하고, `ORCA_TERMINAL_HANDLE` 은 Orca 실행 파일의 코드가 터미널 환경에 넣고 CLI 가 읽는 것만 봤습니다. `--json` 없는 출력의 모양은 보지 못했습니다. 도움말에 따르면 렌더된 화면을 만들지 못하면 쌓인 출력을 대신 돌려주고, 그렇다는 표시(`source: screen-unavailable`)는 `--json` 에만 있습니다. 그래서 그때 `nod peek` 은 화면이 아니라 쌓인 출력을 보입니다.
