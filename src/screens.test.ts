@@ -209,6 +209,42 @@ test('a plugin’s command gets the value inside its own words, with no shell, a
   )
 })
 
+test('a plugin’s command runs in a process group of its own, while this process goes on, and ends as this process does', async () => {
+  const dir = tmp.make('nod-screen-group-')
+  const at = { plugin: 'p', value: '', env: {} }
+  const shows = (command: string[]): ScreenPlugin[] => [{ name: 'p', env: 'PANE', command }]
+  // The group the limit kills whole.
+  const own = 'print getpgrp() == $$ ? "own group" : "shared"'
+  expect(await readScreen(shows(['perl', '-e', own]), at)).toBe('own group')
+  // A timer set after the read starts runs before the command can end, which waits for it.
+  const gate = join(dir, 'gate')
+  const read = readScreen(
+    shows(['sh', '-c', 'while [ ! -e "$0" ]; do sleep 0.01; done; echo read', gate]),
+    at,
+    2000,
+  )
+  await new Promise((done) => setTimeout(done, 0))
+  writeFileSync(gate, '')
+  expect(await read).toBe('read\n')
+  // A process that exits mid-read takes the command with it: its write end of `hold` closes, and
+  // the reader of it ends. `ready` says the command is past opening it.
+  const [hold, ready] = [join(dir, 'hold'), join(dir, 'ready')]
+  for (const fifo of [hold, ready]) expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
+  const reader = Bun.spawn(['cat', hold], { stdout: 'ignore' })
+  const script = join(dir, 'exits.ts')
+  const command = ['sh', '-c', 'exec 3>"$0"; echo ready > "$1"; sleep 30', hold, ready]
+  writeFileSync(
+    script,
+    `import { readScreen } from ${JSON.stringify(resolve(import.meta.dir, 'screens.ts'))}
+void readScreen([{ name: 'p', env: 'PANE', command: ${JSON.stringify(command)} }], { plugin: 'p', value: '', env: {} }, 60000)
+Bun.spawnSync(['cat', ${JSON.stringify(ready)}])
+process.exit(0)
+`,
+  )
+  expect(Bun.spawnSync(['bun', script]).exitCode).toBe(0)
+  expect(await reader.exited).toBe(0)
+})
+
 // A session as nod open records it, with a socket named as Claude Code names its own.
 const session = (socket: string | null, screen: object | null = null): Session => ({
   id: 1,

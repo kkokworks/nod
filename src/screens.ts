@@ -107,8 +107,9 @@ export async function readScreen(
   let run: Awaited<ReturnType<typeof runGroup>>
   try {
     // In a process group of its own, which the limit ends with SIGKILL: a command that ignores
-    // SIGTERM, and what it started (sh -c's children), end too.
-    run = await runGroup(argv, { env, timeoutMs })
+    // SIGTERM, and what it started (sh -c's children), end too; and so does nod's exit, the web
+    // page's server stopping.
+    run = await runGroup(argv, { env, timeoutMs, killOnExit: true })
   } catch (error) {
     throw new Error(`${shown} could not start: ${message(error)}`)
   }

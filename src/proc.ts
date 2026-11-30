@@ -79,6 +79,11 @@ export async function runGroup(
     timeoutMs?: number
     // How long output is waited on once the command has ended; a test sets it.
     graceMs?: number
+    // Killed as this process exits, should it exit first: the limit's timer goes with it, and a
+    // signal this process has a handler of its own for (the web page's server) ends it with no
+    // word to the group. Only for a command SIGKILL leaves nothing broken by (a screen read): git
+    // would leave its lock (end).
+    killOnExit?: boolean
   },
 ): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
   const proc = Bun.spawn(cmd, {
@@ -91,6 +96,8 @@ export async function runGroup(
   })
   if (running.size === 0) for (const s of ENDING) process.on(s, endRunning)
   running.add(proc.pid)
+  const onExit = () => killGroup(proc.pid)
+  if (opts.killOnExit) process.on('exit', onExit)
   // Readers, not Response.text(): a read that is let go must be cancelled, or Bun stays up until the
   // process holding the pipe ends (measured). What each has read is kept as it comes.
   const read = { stdout: '', stderr: '' }
@@ -127,6 +134,7 @@ export async function runGroup(
     ])
     return { code, timedOut, ...read }
   } finally {
+    process.off('exit', onExit)
     clearTimeout(timer)
     clearTimeout(grace)
     await Promise.all([readers.stdout.cancel(), readers.stderr.cancel()])
