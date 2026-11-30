@@ -1027,9 +1027,10 @@ export class Todos {
     })()
   }
 
-  // Where a Claude session nod open did not open takes messages, as it adds work (nod add): that
-  // work's notices reach it while nobody else hears them (hearer). Each nod command it runs after
-  // says it again (setSocket, onCommand in inbox.ts). Nothing for a session nod knows: its row has it.
+  // Where a Claude session nod open did not open takes messages, as it adds work (nod add), or at its
+  // first nod command after it added work before nod kept this (onCommand in inbox.ts): that work's
+  // notices reach it while nobody else hears them (hearer). Each nod command it runs after says it
+  // again (setSocket). Nothing for a session nod knows: its row has it.
   addRootSocket(sessionKey: string, socket: string): void {
     if (this.session(sessionKey) !== null) return
     this.run(
@@ -1039,6 +1040,14 @@ export class Todos {
         .onConflict((c) => c.column('sessionKey').doNothing()),
     )
     this.setSocket(sessionKey, socket)
+  }
+
+  // The session nod knows only as one that added work whose socket is `socket`; null for none.
+  rootSessionAt(socket: string): string | null {
+    const row = this.first(
+      q.selectFrom('rootSockets').select('sessionKey').where('socket', '=', socket),
+    )
+    return row?.sessionKey ?? null
   }
 
   // Where a session nod knows only as one that added work said it takes messages: undefined for one
@@ -1135,22 +1144,24 @@ export class Todos {
   // nod tells of the work (listener) while that takes messages; else the session that added the task
   // (adder) while that does, as it knows the work, so a project session that is off, or an
   // orchestrator's latest session, does not leave it unheard; else the listener, which they wait for,
-  // or none. A person's words (nod tell) have no task, so they wait for the listener alone.
+  // or none. A person's words (nod tell) have no task, so they wait for the listener alone; work in
+  // no project that no orchestrator added goes to none, as before.
   hearer(projectId: number | null, task: Task | null, helper: string | null = null): Hearer | null {
     const told = this.listener(projectId, task, helper)
-    if (takesMessages(told)) return told
+    // Work in no project that no orchestrator added has no listener: nobody hears of it.
+    if (takesMessages(told) || (projectId === null && told === null)) return told
     const added = this.adder(task)
     return takesMessages(added) ? added : told
   }
 
   // The Claude session that added a task (`rootSession`): its row when nod open opened it or it
-  // claimed a role, else what it said at nod add (addRootSocket); null for a shell's, or one added
-  // before nod kept that.
+  // claimed a role, else where it said it takes messages (addRootSocket); null for a shell's, a
+  // relay's, which hears of no task, or one that said nothing since nod kept that.
   adder(task: Task | null): Hearer | null {
     const key = task?.rootSession ?? null
     if (key === null) return null
     const known = this.session(key)
-    if (known !== null) return known
+    if (known !== null) return known.role === 'relay' ? null : known
     const socket = this.rootSocket(key)
     return socket === undefined ? null : { id: null, sessionKey: key, name: key, socket }
   }

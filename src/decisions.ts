@@ -132,8 +132,9 @@ export const NO_PERSON = 'no person'
 
 // A person answered or dropped these, with nod d<n> or nod drop (a shell, a Claude session, the web
 // UI), in the worker's terminal, or went on past them with nod tell: the session that heard each
-// open (Todos.hearer) hears it (inbox.ts), so it does not ask the person again. Not when that
-// session did it itself (`by`, the Claude session that did, sessionFromEnv), nor when no person did
+// open hears it (sendNotices in inbox.ts), so it does not ask the person again; one not heard yet
+// goes to the session nod tells of the work (Todos.listener). Not when that session did it itself
+// (`by`, the Claude session that did, sessionFromEnv), nor when no person did
 // (NO_PERSON), nor of what nod closed itself (a turn that ended or went on, a newer proposal, a task
 // dropped), which callers do not hand here. `note`: what the line shows in place of the answer the
 // decision keeps, as a tell's words for one closed as gone on past. Recorded right after the close,
@@ -150,8 +151,9 @@ export function noticeAnswered(
     try {
       const todos = new Todos(ledger)
       const task = ledger.get(d.taskId)
-      const hears = todos.hearer(todos.projectOf(task), task)
-      if (by !== null && hears?.sessionKey === by) continue
+      const heard =
+        ledger.decisionHeardBy(d.id) ?? todos.listener(todos.projectOf(task), task)?.sessionKey
+      if (by !== null && heard === by) continue
       ledger.addNotice({
         taskId: d.taskId,
         decisionId: d.id,

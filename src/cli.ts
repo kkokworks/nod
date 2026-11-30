@@ -424,17 +424,16 @@ nothing before. A nod command in a project's session that cannot hear (not the p
 or no socket) says so on stderr. So does nod add, tell, resume, restart <task> or an answer in any
 other Claude session, for a project whose latest session cannot hear either (none, no socket known,
 or its socket gone): what that work brings goes meanwhile to the Claude session that added it
-while that one takes messages (one nod open did not open said its socket at nod add and at each
-nod command since), so the line says this session hears it, if it added it; with neither, it waits
+while that one takes messages (one nod open did not open says its socket at nod add and at each
+nod command after), so the line says this session hears it, if it added it; with neither, it waits
 unheard until nod open opens the project's session, and nod --mine and nod ls --mine show it
-meanwhile. Each notice goes once: what one of them heard the other never hears. One nod does not
-know hears too that
-nod session claim p<n> there makes it the project's session, only if the person says it is. /clear
-goes on under an ID nod open did not open: it hears nothing until nod open opens the project's
-session again, or nod session claim p<n> run in it makes it the project's session, its new
-conversation going on. One with no hooks cannot say it cleared, so what went to it after, until its
-next nod command, is lost: once nod open opens it again, nod ls --mine and nod --mine show what it
-missed.
+meanwhile. Each notice goes once: what one of them heard the other never hears, and a person's
+answer goes where its decision went. One nod does not know hears too that nod session claim p<n>
+there makes it the project's session, only if the person says it is. /clear goes on under an ID
+nod open did not open: it hears nothing until nod open opens the project's session again, or nod
+session claim p<n> run in it makes it the project's session, its new conversation going on. One
+with no hooks cannot say it cleared, so what went to it after, until its next nod command, is
+lost: once nod open opens it again, nod ls --mine and nod --mine show what it missed.
 A helper hears the same way of the project's tasks it added or was handed (nod hand): the latest
 session of its name, while it takes messages. While it does not, the project's session hears of
 them, so nothing is lost, and a notice not sent yet goes to whichever of the two hears when it is
@@ -442,11 +441,10 @@ sent. What a project hears of no task (nod tell p<n>) goes to the project's sess
 nod tell <helper> says to that helper alone, waiting while it is off (or refused, see nod tell).
 An orchestrator hears the same way of the tasks it added in no project: the latest session of its
 name, even while another orchestrator runs. What comes while it is closed waits for it too, unless
-the session that added the task takes messages. No
-session hears of a task in no project that no orchestrator added (a shell's, say): what
-comes for it goes to no session, nod add and the commands that set it going say so on stderr, as
-does nod todo set --project moving its todo out of a project, and nod, nod ls and the web screen
-show it.
+the session that added the task takes messages. No session hears of a task in no project that no
+orchestrator added (a shell's, say): what comes for it goes to no session, nod add and the
+commands that set it going say so on stderr, as does nod todo set --project moving its todo out of
+a project, and nod, nod ls and the web screen show it. A relay hears of no task, even one it added.
 
 When <home>/notify exists, nod runs it with a JSON event on stdin whenever a decision opens, a
 task succeeds or fails to start, a watch passes or can no longer run, or a restart waits for a
