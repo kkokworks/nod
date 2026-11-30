@@ -1,6 +1,9 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -10,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import { message } from './proc'
 
@@ -125,24 +128,30 @@ export function namedAfter(folder: string, cwd: string): boolean {
 // is Claude Code's to report.
 // A Claude Code running as the account writes the file at any time, so nod writes it in its folder
 // and renames it over, unless it changed since nod read it. Never throws: a session starts anyway.
+// A relative CLAUDE_CONFIG_DIR is left alone, as Claude Code finds it from the folder it opens in.
+// ponytail: reads and parses the whole file at each start, key or not; one of a few MB takes ms.
 // `wrote`: runs once the new file is written, before nod looks again (tests).
 export function shutDiffPanel(
   env: Record<string, string | undefined>,
   wrote: () => void = () => {},
 ): void {
-  const home = env.HOME || homedir()
   const dir = env.CLAUDE_CONFIG_DIR || null
   const name = env.CLAUDE_CODE_CUSTOM_OAUTH_URL ? '.claude-custom-oauth.json' : '.claude.json'
-  const path = join(dir ?? home, name)
+  let path = dir === null ? join('~', name) : join(dir, name)
   let temp: string | null = null
   try {
+    if (dir !== null && !isAbsolute(dir)) return
+    const home = env.HOME || homedir()
+    path = join(dir ?? home, name)
     if (existsSync(join(dir ?? join(home, '.claude'), '.config.json'))) return
     // A link stays one: nod writes the file it leads to.
     const file = realpathSync(path)
     const read = statSync(file)
-    const text = readFileSync(file, 'utf8')
+    let text: string
     let config: unknown
     try {
+      // Bytes that are not UTF-8 would not go back as they were, and a BOM does not parse.
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file))
       config = JSON.parse(text)
     } catch {
       return
@@ -153,11 +162,16 @@ export function shutDiffPanel(
     const end = text.lastIndexOf('}')
     const head = text.slice(0, end).trimEnd()
     const comma = head.endsWith('{') ? '' : ','
-    temp = `${file}.nod-${crypto.randomUUID()}`
-    writeFileSync(temp, `${head}${comma}\n  "diffSidebarOpen": false\n${text.slice(end)}`, {
-      flag: 'wx',
-      mode: 0o600,
-    })
+    const next = `${file}.nod-${crypto.randomUUID()}`
+    const fd = openSync(next, 'wx', 0o600)
+    temp = next
+    try {
+      writeFileSync(fd, `${head}${comma}\n  "diffSidebarOpen": false\n${text.slice(end)}`)
+      // On disk before it takes the file's place, so a power cut leaves one or the other whole.
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
     chmodSync(temp, read.mode & 0o7777)
     wrote()
     const now = statSync(file)

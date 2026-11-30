@@ -12,7 +12,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { tempDirs } from '../test/tmp'
 import {
   accountChanged,
@@ -146,6 +146,19 @@ test('before Claude Code starts, nod puts diffSidebarOpen: false in the global c
       shutDiffPanel(env)
       expect(read()).toBe(left)
     }
+    // Nor a BOM, nor bytes that are not UTF-8, which would not go back as they were.
+    for (const left of [
+      Buffer.from('﻿{"a":1}'),
+      Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]),
+    ]) {
+      writeFileSync(file, left)
+      shutDiffPanel(env)
+      expect(readFileSync(file).equals(left)).toBe(true)
+    }
+    // A relative CLAUDE_CONFIG_DIR is Claude Code's to find from where it opens.
+    writeFileSync(file, '{"a":1}')
+    shutDiffPanel({ CLAUDE_CONFIG_DIR: relative(process.cwd(), config), HOME: home })
+    expect(read()).toBe('{"a":1}')
     // A file that is not there is not made.
     rmSync(file)
     shutDiffPanel(env)
