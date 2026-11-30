@@ -93,10 +93,14 @@ export function readScreen(
   }
   const argv = plugin.command.map((word) => word.replaceAll('{}', at.value))
   const shown = `the screen plugin ${plugin.name}'s command ${JSON.stringify(argv)}`
+  // What it passes on is the session's alone: one the session had not stays unset, as this
+  // process's own (another tmux server's TMUX, say) would reach another terminal.
+  const env = { ...process.env }
+  for (const key of plugin.pass ?? []) delete env[key]
   let run: ReturnType<typeof Bun.spawnSync>
   try {
     run = Bun.spawnSync(argv, {
-      env: { ...process.env, ...at.env },
+      env: { ...env, ...at.env },
       stdin: 'ignore',
       timeout: timeoutMs,
       // Not the default SIGTERM, which a command may ignore and so run on past the limit.

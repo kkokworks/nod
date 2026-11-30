@@ -160,6 +160,18 @@ test('a plugin’s command gets the value inside its own words, with no shell, a
     `server=server 2\n[--pane=${value}]\n[${value}${value}]\n[kept]\n`,
   )
   expect(existsSync(marker)).toBe(false)
+  // A variable it passes on that the session had not stays unset, whatever this process has.
+  const passes: ScreenPlugin[] = [
+    { name: 'p', env: 'PANE', pass: ['PANE_SERVER'], command: [script] },
+  ]
+  process.env.PANE_SERVER = 'this shell'
+  try {
+    expect(readScreen(passes, { ...at, env: {} })).toBe('server=\n')
+    expect(readScreen(passes, at)).toBe('server=server 2\n')
+    expect(readScreen(shows([script]), { ...at, env: {} })).toBe('server=this shell\n')
+  } finally {
+    delete process.env.PANE_SERVER
+  }
 
   expect(() => readScreen(shows(['sh', '-c', 'echo boom >&2; exit 3']), at)).toThrow(
     `the screen plugin p's command ["sh","-c","echo boom >&2; exit 3"] exited 3: boom`,
