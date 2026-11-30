@@ -2,7 +2,14 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { accountRule, configDir, describeRule, openedIn, setAccountRule } from './account'
+import {
+  accountRule,
+  configDir,
+  describeRule,
+  openedIn,
+  setAccountRule,
+  shutDiffPanel,
+} from './account'
 import { ALLOW, onPermissionRequest, PermissionEvent } from './allow'
 import { createdFrom } from './branch'
 import { localTime } from './days'
@@ -1293,6 +1300,7 @@ function open(args: string[]): void {
   )
   const env = { ...process.env }
   env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ||= AUTOCOMPACT_PCT
+  shutDiffPanel(env)
   const result = Bun.spawnSync(argv, { cwd, env, stdio: ['inherit', 'inherit', 'inherit'] })
   process.exit(result.exitCode ?? 1)
 }

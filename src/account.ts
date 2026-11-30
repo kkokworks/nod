@@ -1,7 +1,21 @@
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
+import { message } from './proc'
 
 // Which Claude account a worker runs as: the Claude Code config dir it gets in CLAUDE_CONFIG_DIR.
 // Without a rule, the one in the environment of whoever starts the worker, as before rules existed.
@@ -99,4 +113,81 @@ export function openedIn(config: string | null, sessionId: string): string | nul
 export function namedAfter(folder: string, cwd: string): boolean {
   const name = cwd.replace(/[^a-zA-Z0-9]/g, '-')
   return name === folder || (name.length > 200 && folder.startsWith(name.slice(0, 200)))
+}
+
+// Claude Code (2.1.332) opens its diff panel on its own in a new session, in a full-screen terminal
+// of a git repo at least 144 columns wide, unless its global config says `diffSidebarOpen`: false
+// keeps it shut, true opens it from 110 columns. /diff saves true, closing it false. Nothing else
+// (settings.json, an option, the environment) says so, so before nod starts Claude Code with `env`
+// it puts false in the file it reads, if the key is not there yet: in effect once per account.
+// What is there stays, and so does the rest of the file, byte for byte.
+// The file: .claude.json in CLAUDE_CONFIG_DIR, else in the home folder (`.claude-custom-oauth.json`
+// with CLAUDE_CODE_CUSTOM_OAUTH_URL). An old `.config.json` in CLAUDE_CONFIG_DIR (else ~/.claude) can
+// stand in for it, so nod leaves both alone then. A file that is not there is left so: Claude Code
+// offers to restore one from its backups, which a file nod made would hide. One that does not parse
+// is Claude Code's to report.
+// A Claude Code running as the account writes the file at any time, so nod writes it in its folder
+// and renames it over, unless it changed since nod read it. Never throws: a session starts anyway.
+// A relative CLAUDE_CONFIG_DIR is left alone, as Claude Code finds it from the folder it opens in.
+// ponytail: reads and parses the whole file at each start, key or not; one of a few MB takes ms.
+// `wrote`: runs once the new file is written, before nod looks again (tests).
+export function shutDiffPanel(
+  env: Record<string, string | undefined>,
+  wrote: () => void = () => {},
+): void {
+  const dir = env.CLAUDE_CONFIG_DIR || null
+  const name = env.CLAUDE_CODE_CUSTOM_OAUTH_URL ? '.claude-custom-oauth.json' : '.claude.json'
+  let path = dir === null ? join('~', name) : join(dir, name)
+  let temp: string | null = null
+  try {
+    if (dir !== null && !isAbsolute(dir)) return
+    const home = env.HOME || homedir()
+    path = join(dir ?? home, name)
+    if (existsSync(join(dir ?? join(home, '.claude'), '.config.json'))) return
+    // A link stays one: nod writes the file it leads to.
+    const file = realpathSync(path)
+    const read = statSync(file)
+    let text: string
+    let config: unknown
+    try {
+      // Bytes that are not UTF-8 would not go back as they were, and a BOM does not parse.
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file))
+      config = JSON.parse(text)
+    } catch {
+      return
+    }
+    if (typeof config !== 'object' || config === null || Array.isArray(config)) return
+    if (Object.hasOwn(config, 'diffSidebarOpen')) return
+    // The object's closing brace: only blanks may follow it.
+    const end = text.lastIndexOf('}')
+    const head = text.slice(0, end).trimEnd()
+    const comma = head.endsWith('{') ? '' : ','
+    const next = `${file}.nod-${crypto.randomUUID()}`
+    const fd = openSync(next, 'wx', 0o600)
+    temp = next
+    try {
+      writeFileSync(fd, `${head}${comma}\n  "diffSidebarOpen": false\n${text.slice(end)}`)
+      // On disk before it takes the file's place, so a power cut leaves one or the other whole.
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    chmodSync(temp, read.mode & 0o7777)
+    wrote()
+    const now = statSync(file)
+    if (now.ino !== read.ino || now.size !== read.size || now.mtimeMs !== read.mtimeMs) return
+    renameSync(temp, file)
+    temp = null
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && temp === null) return
+    // The error says the path and why, never what the file holds.
+    console.error(`nod: left the diff panel setting in ${path} as it was: ${message(error)}`)
+  } finally {
+    // A copy of the file, secrets and all: said where, if it stays.
+    try {
+      if (temp !== null) rmSync(temp, { force: true })
+    } catch (error) {
+      console.error(`nod: could not remove ${temp}: ${message(error)}`)
+    }
+  }
 }

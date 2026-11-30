@@ -2218,8 +2218,21 @@ test("Claude Code's default folder trusts nod's work folder for itself, whatever
   const current = join(home, 'account')
   writeFileSync(current, '') // no account: Claude Code's default folder
   setAccountRule(home, { file: current })
-  const id = await add('first')
-  await reaches(id, 'succeeded')
+  // A home of the test's own, as the default folder's global config is in the home folder
+  // (shutDiffPanel): the person's stays as it is.
+  const saved = process.env.HOME
+  process.env.HOME = tmp.make('nod-home-')
+  writeFileSync(join(process.env.HOME, '.claude.json'), '{}')
+  try {
+    const id = await add('first')
+    await reaches(id, 'succeeded')
+    expect(JSON.parse(readFileSync(join(process.env.HOME, '.claude.json'), 'utf8'))).toEqual({
+      diffSidebarOpen: false,
+    })
+  } finally {
+    if (saved === undefined) delete process.env.HOME
+    else process.env.HOME = saved
+  }
   // The fake gives a session nod starts without an ID (the trust check's) the ID `missing`.
   const checks = entries('launch').filter((l) => l.sessionId === 'missing')
   expect(checks.map((l) => l.config)).toEqual([null])
@@ -2910,11 +2923,18 @@ test('with an account rule, a worker starts again as the current account: at onc
 
 test('a turn a usage limit ended does not hold up a restart: the new account continues it', async () => {
   const current = join(home, 'account')
-  const [a, b] = accounts('a', 'b')
+  const [a = '', b = ''] = accounts('a', 'b')
+  // Each start keeps the diff panel of the account it runs as shut (shutDiffPanel).
+  const panel = (folder: string) => JSON.parse(readFileSync(join(folder, '.claude.json'), 'utf8'))
+  for (const folder of [a, b]) writeFileSync(join(folder, '.claude.json'), '{"numStartups":1}')
   setAccountRule(home, { file: current })
   writeFileSync(current, `${a}\n`)
   const id = await add('stall at the limit')
   await until(() => terminals.option(sessionName(id), 'nod_stalled') === 'rate_limit')
+  expect([panel(a), panel(b)]).toEqual([
+    { numStartups: 1, diffSidebarOpen: false },
+    { numStartups: 1 },
+  ])
   expect(await restartDue(ledger, home, terminals)).toEqual([]) // the account is the same: Claude Code waits
 
   writeFileSync(current, `${b}\n`)
@@ -2926,6 +2946,7 @@ test('a turn a usage limit ended does not hold up a restart: the new account con
     [session, b],
   ])
   expect(entries('launch')[1]?.prompt).toContain('API error (rate_limit)')
+  expect(panel(b)).toEqual({ numStartups: 1, diffSidebarOpen: false })
   expect(ledger.attempts(id).map((a) => [a.kind, a.outcome])).toEqual([['start', 'succeeded']])
 }, 30_000)
 
