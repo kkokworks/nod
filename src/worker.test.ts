@@ -2218,8 +2218,21 @@ test("Claude Code's default folder trusts nod's work folder for itself, whatever
   const current = join(home, 'account')
   writeFileSync(current, '') // no account: Claude Code's default folder
   setAccountRule(home, { file: current })
-  const id = await add('first')
-  await reaches(id, 'succeeded')
+  // A home of the test's own, as the default folder's global config is in the home folder
+  // (shutDiffPanel): the person's stays as it is.
+  const saved = process.env.HOME
+  process.env.HOME = tmp.make('nod-home-')
+  writeFileSync(join(process.env.HOME, '.claude.json'), '{}')
+  try {
+    const id = await add('first')
+    await reaches(id, 'succeeded')
+    expect(JSON.parse(readFileSync(join(process.env.HOME, '.claude.json'), 'utf8'))).toEqual({
+      diffSidebarOpen: false,
+    })
+  } finally {
+    if (saved === undefined) delete process.env.HOME
+    else process.env.HOME = saved
+  }
   // The fake gives a session nod starts without an ID (the trust check's) the ID `missing`.
   const checks = entries('launch').filter((l) => l.sessionId === 'missing')
   expect(checks.map((l) => l.config)).toEqual([null])

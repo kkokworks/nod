@@ -169,6 +169,11 @@ export function shutDiffPanel(
     // The error says the path and why, never what the file holds.
     console.error(`nod: left the diff panel setting in ${path} as it was: ${message(error)}`)
   } finally {
-    if (temp !== null) rmSync(temp, { force: true })
+    // A copy of the file, secrets and all: said where, if it stays.
+    try {
+      if (temp !== null) rmSync(temp, { force: true })
+    } catch (error) {
+      console.error(`nod: could not remove ${temp}: ${message(error)}`)
+    }
   }
 }
