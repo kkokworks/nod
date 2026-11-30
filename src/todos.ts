@@ -192,6 +192,9 @@ export type Session = {
   createdAt: string
   screen: string | null
 }
+// A Claude session nod can tell: one nod open opened or that claimed a role (Session), or one nod
+// knows only as the session that added a task (`id` null, named by its ID; Todos.adder).
+export type Hearer = Pick<Session, 'sessionKey' | 'name' | 'socket'> & { id: number | null }
 // The project a session was opened for, and whether it is still the one `nod open` goes back into:
 // the project's latest session, for a helper the latest of its name.
 export type SessionPlace = { session: Session; project: Project; latest: boolean }
@@ -214,6 +217,7 @@ type Tables = {
   projectOrchestrators: { projectId: number; orchestrator: string }
   taskHands: { taskId: number; helper: string | null }
   helperDescriptions: { projectId: number; name: string; description: string }
+  rootSockets: { sessionKey: string; socket: string | null }
 }
 
 const q = queryBuilder<Tables>()
@@ -990,7 +994,7 @@ export class Todos {
   // of two terminals opening the session at once the last leaves its socket with its own screen; a session
   // that ended, or that a Claude Code with no hooks runs now (claude --resume, nod session claim, its
   // first nod command), shows nowhere nod knows rather than in a terminal that may show something
-  // else by now.
+  // else by now. The same goes for one nod knows only as the session that added work (rootSockets).
   setSocket(
     sessionKey: string,
     socket: string | null,
@@ -1003,6 +1007,8 @@ export class Todos {
         .set({ socket, screen })
         .where('sessionKey', '=', sessionKey)
       this.run(from === undefined ? set : set.where('socket', '=', from))
+      const root = q.updateTable('rootSockets').set({ socket }).where('sessionKey', '=', sessionKey)
+      this.run(from === undefined ? root : root.where('socket', '=', from))
       if (socket === null) return
       this.run(
         q
@@ -1011,7 +1017,37 @@ export class Todos {
           .where('socket', '=', socket)
           .where('sessionKey', '!=', sessionKey),
       )
+      this.run(
+        q
+          .updateTable('rootSockets')
+          .set({ socket: null })
+          .where('socket', '=', socket)
+          .where('sessionKey', '!=', sessionKey),
+      )
     })()
+  }
+
+  // Where a Claude session nod open did not open takes messages, as it adds work (nod add): that
+  // work's notices reach it while nobody else hears them (hearer). Each nod command it runs after
+  // says it again (setSocket, onCommand in inbox.ts). Nothing for a session nod knows: its row has it.
+  addRootSocket(sessionKey: string, socket: string): void {
+    if (this.session(sessionKey) !== null) return
+    this.run(
+      q
+        .insertInto('rootSockets')
+        .values({ sessionKey, socket: null })
+        .onConflict((c) => c.column('sessionKey').doNothing()),
+    )
+    this.setSocket(sessionKey, socket)
+  }
+
+  // Where a session nod knows only as one that added work said it takes messages: undefined for one
+  // that never added any here, null once that socket is not its (setSocket).
+  rootSocket(sessionKey: string): string | null | undefined {
+    const row = this.first(
+      q.selectFrom('rootSockets').select('socket').where('sessionKey', '=', sessionKey),
+    )
+    return row === null ? undefined : row.socket
   }
 
   // The session nod tells at `socket`; null for none.
@@ -1093,6 +1129,30 @@ export class Todos {
     }
     const root = task?.rootSession == null ? null : this.session(task.rootSession)
     return root?.role === 'orchestrator' ? this.latestNamed(root.name) : null
+  }
+
+  // The session that hears a task's notices now, or a project's with no task (`task` null): the one
+  // nod tells of the work (listener) while that takes messages; else the session that added the task
+  // (adder) while that does, as it knows the work, so a project session that is off, or an
+  // orchestrator's latest session, does not leave it unheard; else the listener, which they wait for,
+  // or none. A person's words (nod tell) have no task, so they wait for the listener alone.
+  hearer(projectId: number | null, task: Task | null, helper: string | null = null): Hearer | null {
+    const told = this.listener(projectId, task, helper)
+    if (takesMessages(told)) return told
+    const added = this.adder(task)
+    return takesMessages(added) ? added : told
+  }
+
+  // The Claude session that added a task (`rootSession`): its row when nod open opened it or it
+  // claimed a role, else what it said at nod add (addRootSocket); null for a shell's, or one added
+  // before nod kept that.
+  adder(task: Task | null): Hearer | null {
+    const key = task?.rootSession ?? null
+    if (key === null) return null
+    const known = this.session(key)
+    if (known !== null) return known
+    const socket = this.rootSocket(key)
+    return socket === undefined ? null : { id: null, sessionKey: key, name: key, socket }
   }
 
   // The helper whose work a task in `projectId` is, by the latest session of its name, on or off:
@@ -1453,7 +1513,7 @@ export function helperTitle(p: Project, name: string): string {
 
 // Whether a session is on, as far as nod can tell: it said where it takes messages, and that socket
 // is there.
-export const takesMessages = (session: Session | null): session is Session =>
+export const takesMessages = <S extends Hearer>(session: S | null): session is S =>
   session !== null && session.socket !== null && existsSync(session.socket)
 
 // A project title that reads as a ref (`p3`) or a number could not be found by its title.

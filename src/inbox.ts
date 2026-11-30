@@ -7,9 +7,9 @@ import type { Screen } from './screens'
 import { DECIDE_TOOL } from './settings'
 import {
   CLOSED_PROJECT,
+  type Hearer,
   noHelper,
   type Project,
-  type Session,
   sessionTitle,
   Todos,
   takesMessages,
@@ -23,7 +23,8 @@ import { allowedLine, clean, firstLine, helperOpens, indent, oneLine, taskLabel 
 // a worker itself, each decision a person answered elsewhere (decisions.ts), and the reviews and
 // failed CI of a finished task's pull request (pr-events.ts). A helper of the
 // project hears the same of the tasks it added or was handed, while it takes messages; an
-// orchestrator, of the tasks in no project it added (Todos.listener). The ledger records each as a
+// orchestrator, of the tasks in no project it added (Todos.listener). While that session takes no
+// messages, the session that added a task hears of it, if it does (Todos.hearer). The ledger records each as a
 // notice with the change itself (ledger.ts); sendNotices sends what is unsent into the session's
 // inbox socket, as another Claude session on this machine does (SendMessage), after each notify and
 // on each tick. What finds no session running, or a send that fails, waits for the next.
@@ -86,6 +87,8 @@ function hearing(todos: Todos, sessionKey: string) {
 // where it takes messages now, or anew after it started again, and what waited for it goes. A
 // socket is one session's (setSocket), so one said here leaves the session nod told there before:
 // one its process ran until /clear or /resume with no hook to say so, whose old ID the socket drops.
+// A session nod knows only as one that added work (Todos.adder) says its socket the same way, and
+// hears what waited for it once that socket is new.
 // Returns what to tell stderr, or null: why such a session still hears nothing (it is not the
 // latest, which alone hears, or nod knows no socket of it), and which latest session lost its socket
 // to this one. `warned` gets each project whose own session it told of, which unheardWork does not
@@ -106,7 +109,10 @@ export async function onCommand(
   const me = hearing(todos, session)
   const said = socket && socket !== me?.session.socket ? socket : null
   const had = said === null ? null : todos.sessionAt(said)
-  if (said !== null && (me !== null || had !== null)) todos.setSocket(session, said)
+  // One nod knows only as the session that added work (Todos.adder) says it the same way.
+  const added = me === null ? todos.rootSocket(session) : undefined
+  if (said !== null) todos.setSocket(session, said)
+  if (said !== null && added !== undefined && added !== said) await sendNotices(ledger, send)
   const told: string[] = []
   const tell = (of: NonNullable<ReturnType<typeof hearing>>, line: string): void => {
     if (of.projectId !== null && of.session.role === 'project') warned.add(of.projectId)
@@ -146,15 +152,18 @@ export { takesMessages }
 // What a Claude session hears as it sets a project's work going (nod add, tell, an answer, resume,
 // restart) or moves a todo with going tasks (nod todo set --project), though it is not the session
 // nod tells of it (Todos.listener: the task's helper while that takes messages, else the project's
-// latest session): a line for stderr for each project of the tasks `ids` whose latest session cannot
-// hear either (there is none, nod knows no socket of it, or its socket file is gone), so the
-// decisions and ends that work brings wait unheard. Each project once, and none of `warned`, which onCommand told of already, and which
-// gets those told here. Nothing for a person's shell (no session), nor for the project's latest
-// session, which onCommand speaks for. --mine shows only the session's own tasks, so the line
-// names plain `nod` and `nod ls` for work another session added. A session nod does not know may be
-// the project's own conversation (a /clear, a claude of its own in its terminal), so it hears of
-// nod session claim too, for the person to say; one nod knows would leave its own place by it.
-// Of the tasks in no project that no session hears of (Todos.listener: no orchestrator added them,
+// latest session), for each project of the tasks `ids` whose latest session cannot hear either
+// (there is none, nod knows no socket of it, or its socket file is gone): a line for stderr that
+// this session, which added the work, hears its decisions and ends meanwhile (Todos.hearer), or,
+// when neither it nor the session that added a task takes messages, that they wait unheard. Each
+// project once, and none of `warned`, which onCommand told of already, and which gets those told
+// here. Nothing for a person's shell (no session), nor for the project's latest session, which
+// onCommand speaks for, nor where another session that added the work hears it. --mine shows only
+// the session's own tasks, so the line names plain `nod` and `nod ls` for work another session
+// added. A session nod does not know may be the project's own conversation (a /clear, a claude of
+// its own in its terminal), so it hears of nod session claim too, for the person to say; one nod
+// knows would leave its own place by it.
+// Of the tasks in no project that no session hears of (Todos.hearer: no orchestrator added them,
 // a shell's for one), one line for all, to a shell too: nod tells their decisions and ends to none.
 export function unheardWork(
   ledger: Ledger,
@@ -163,17 +172,21 @@ export function unheardWork(
   warned = new Set<number>(),
 ): string[] {
   const todos = new Todos(ledger)
+  // Each project's tasks that wait unheard; none where this session hears them all instead.
   const work = new Map<number, Task[]>()
   const loose: number[] = []
   for (const id of ids) {
     const task = ledger.get(id)
     const project = todos.projectOf(task)
-    const hears = todos.listener(project, task)
+    const hears = todos.hearer(project, task)
     if (project === null) {
       if (hears === null && !loose.includes(id)) loose.push(id)
-    } else if (hears?.sessionKey !== session && !takesMessages(hears)) {
-      work.set(project, [...(work.get(project) ?? []), task])
+      continue
     }
+    const owner = todos.listener(project, task)
+    if (owner?.sessionKey === session || takesMessages(owner)) continue
+    if (!takesMessages(hears)) work.set(project, [...(work.get(project) ?? []), task])
+    else if (hears.sessionKey === session && !work.has(project)) work.set(project, [])
   }
   const told: string[] = []
   if (loose.length > 0) {
@@ -192,14 +205,22 @@ export function unheardWork(
         : latest.socket === null
           ? 'it takes no messages now'
           : 'its inbox socket is gone'
-    const mine = tasks.every((t) => todos.isMine(session, t)) ? ' --mine' : ''
+    const opens = `nod open ${p} opens ${latest === null ? 'one' : 'it again'}`
     const claim =
       todos.session(session) === null
         ? `, or, only if the person says this conversation is ${p}'s, nod session claim ${p} here makes it ${p}'s session`
         : ''
+    const deaf = `nod: ${p}'s session hears nothing from nod (${why}), so`
     warned.add(projectId)
+    if (tasks.length === 0) {
+      told.push(
+        `${deaf} this session, which added this work, hears its decisions and ends until ${opens}${claim}`,
+      )
+      continue
+    }
+    const mine = tasks.every((t) => todos.isMine(session, t)) ? ' --mine' : ''
     told.push(
-      `nod: ${p}'s session hears nothing from nod (${why}), so the decisions and ends of this work wait unheard until nod open ${p} opens ${latest === null ? 'one' : 'it again'}${claim}; meanwhile nod${mine} and nod ls${mine} here show them`,
+      `${deaf} the decisions and ends of this work wait unheard until ${opens}${claim}; meanwhile nod${mine} and nod ls${mine} here show them`,
     )
   }
   return told
@@ -285,12 +306,14 @@ export async function tellSessions(home: string): Promise<void> {
   }
 }
 
-// Sends each session its unsent notices, oldest first, all in one message: each project's to its
-// latest session, or a task's to its helper while that takes messages, a person's words for a helper
-// to it (nod tell <helper>), and those of tasks in no
-// project to the orchestrator that added them (Todos.listener), each read as it is sent: what a
-// helper was handed (nod hand) and has not heard yet goes to it. One of a task in no project no orchestrator added, and a decision's opening
-// once it was answered, goes to none. A session not running keeps them. A send
+// Sends each session its unsent notices, oldest first, one message for each project's, or for none:
+// each project's to its latest session, or a task's to its helper while that takes messages, a
+// person's words for a helper to it (nod tell <helper>), and those of tasks in no project to the
+// orchestrator that added them (Todos.listener); while that one takes no messages, a task's go to the
+// session that added it while that does (Todos.hearer), and stay sent: the session opened after
+// does not hear them again. Each is read as it is sent: what a helper was handed (nod hand) and has
+// not heard yet goes to it. One of a task in no project nobody hears (no orchestrator added it), and
+// a decision's opening once it was answered, goes to none. A session not running keeps them. A send
 // that fails keeps them too, and a socket that is gone (the session ended without its SessionEnd
 // hook, `ended`) is forgotten until the session says it again.
 // Notices are marked sent before the send, so the two are unbroken: a hook that nod ends by closing
@@ -312,24 +335,28 @@ export async function sendNotices(
       notice.event === 'decision' &&
       notice.decisionId !== null &&
       ledger.decision(notice.decisionId).answer !== null
-    if (answered || (projectId === null && todos.listener(null, task) === null)) {
+    if (answered || (projectId === null && todos.hearer(null, task) === null)) {
       ledger.claimNotices([notice.id], null)
     } else waiting.push({ notice, projectId, task })
   }
-  const hears = (w: (typeof waiting)[number]): Session | null =>
-    todos.listener(w.projectId, w.task, w.notice.helper)
+  const hears = (w: (typeof waiting)[number]): Hearer | null =>
+    todos.hearer(w.projectId, w.task, w.notice.helper)
   // Session by session, each read as its turn comes, for each notice: the send before may have taken
-  // a while, and a session opened since. A session is of one project or none.
+  // a while, and a session opened since. The session that added work may have added it in more than
+  // one project, so each message is of one project.
   // ponytail: reads who hears each notice once per session sent to; what waits is a few dozen rows.
   for (let [first] = waiting; first !== undefined; [first] = waiting) {
     const { projectId } = first
     const session = hears(first)
-    const mine = waiting.filter((w) => hears(w)?.id === session?.id)
+    const mine = waiting.filter(
+      (w) => w.projectId === projectId && hears(w)?.sessionKey === session?.sessionKey,
+    )
     waiting = waiting.filter((w) => !mine.includes(w))
     const notices = mine.map((w) => w.notice)
     const socket = session?.socket ?? null
     if (session === null || socket === null) continue
     await unbroken(async () => {
+      // One nod knows only as the session that added the work has no row: the notice keeps none.
       const claimed = ledger.claimNotices(
         notices.map((n) => n.id),
         session.id,
@@ -349,7 +376,7 @@ export async function sendNotices(
         ledger.unclaimNotices(claimed.ids, claimed.at)
         const { code } = Object(error) as { code?: unknown }
         if (code !== 'ENOENT' && code !== 'ECONNREFUSED') {
-          const of = projectId === null ? session.name : `p${projectId}`
+          const of = session.id === null || projectId === null ? session.name : `p${projectId}`
           console.error(`nod: could not tell ${of}'s session: ${message(error)}`)
         } else if (ended(socket, env)) {
           todos.setSocket(session.sessionKey, null, socket)

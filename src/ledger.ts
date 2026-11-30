@@ -287,7 +287,8 @@ export type Notice = {
   event: NoticeEvent
   note: string | null
   createdAt: string
-  // The session it went to (the sessions table in todos.ts); null for none.
+  // The session it went to (the sessions table in todos.ts); null for none, or for one nod knows
+  // only as the session that added the task (root_sockets, Todos.hearer).
   sessionId: number | null
   // The name of the project's helper it is for (nod tell <helper>); null for any other.
   helper: string | null
@@ -870,6 +871,10 @@ export const MIGRATIONS = [
   // v40: where a session nod open opened shows (screens.ts), as its SessionStart hook last found it;
   // null for one opened before, or without the hooks.
   `alter table sessions add column screen text`,
+  // v41: where a Claude session nod open did not open, that added work, takes messages, as it said
+  // at nod add and at each nod command since, so that work's notices reach it while nobody else
+  // hears them (Todos.hearer); null once another session said the socket, or a send found it gone.
+  `create table root_sockets (session_key text primary key, socket text)`,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version

@@ -423,8 +423,12 @@ reports its socket at its first nod command (Claude Code exports it to Bash too)
 nothing before. A nod command in a project's session that cannot hear (not the project's latest,
 or no socket) says so on stderr. So does nod add, tell, resume, restart <task> or an answer in any
 other Claude session, for a project whose latest session cannot hear either (none, no socket known,
-or its socket gone): what that work brings waits unheard until nod open opens the project's
-session, and nod --mine and nod ls --mine show it meanwhile. One nod does not know hears too that
+or its socket gone): what that work brings goes meanwhile to the Claude session that added it
+while that one takes messages (one nod open did not open said its socket at nod add and at each
+nod command since), so the line says this session hears it, if it added it; with neither, it waits
+unheard until nod open opens the project's session, and nod --mine and nod ls --mine show it
+meanwhile. Each notice goes once: what one of them heard the other never hears. One nod does not
+know hears too that
 nod session claim p<n> there makes it the project's session, only if the person says it is. /clear
 goes on under an ID nod open did not open: it hears nothing until nod open opens the project's
 session again, or nod session claim p<n> run in it makes it the project's session, its new
@@ -437,7 +441,8 @@ them, so nothing is lost, and a notice not sent yet goes to whichever of the two
 sent. What a project hears of no task (nod tell p<n>) goes to the project's session alone, and what
 nod tell <helper> says to that helper alone, waiting while it is off (or refused, see nod tell).
 An orchestrator hears the same way of the tasks it added in no project: the latest session of its
-name, even while another orchestrator runs. What comes while it is closed waits for it too. No
+name, even while another orchestrator runs. What comes while it is closed waits for it too, unless
+the session that added the task takes messages. No
 session hears of a task in no project that no orchestrator added (a shell's, say): what
 comes for it goes to no session, nod add and the commands that set it going say so on stderr, as
 does nod todo set --project moving its todo out of a project, and nod, nod ls and the web screen
@@ -787,6 +792,9 @@ async function add(args: string[]): Promise<void> {
     todo === null
       ? todos.delegateNew(task, projectId, actor)
       : todos.delegate(todo.id, task, actor, projectId)
+  // A session nod open did not open hears of the work it added, while nobody else does.
+  const socket = process.env.CLAUDE_CODE_MESSAGING_SOCKET
+  if (rootSession !== null && socket) todos.addRootSocket(rootSession, socket)
   warnUnheard([id])
   // A task that comes after others starts here only if they have all succeeded already.
   if (after.length === 0) await startTask(ledger, home, terminals, id)
@@ -858,7 +866,7 @@ function checkCommand([ref, ...cmd]: string[]): void {
 
 // `nod hand`: a task in a project goes to the project's helper of that name, or with none back to
 // the project's own session. What nod has not told of it yet goes there too, at once to one that
-// takes messages (Todos.listener reads it as it sends). It says who hears of it while the one it
+// takes messages (Todos.hearer reads it as it sends). It says who hears of it while the one it
 // went to takes no messages, to a shell too.
 async function hand([ref, helper, ...extra]: string[]): Promise<void> {
   if (ref === undefined || extra.length > 0) throw new Error(USAGE)
@@ -866,10 +874,14 @@ async function hand([ref, helper, ...extra]: string[]): Promise<void> {
   const todos = new Todos(ledger)
   todos.handTask(id, helper ?? null)
   await tellSessions(home)
-  const project = todos.projectOf(ledger.get(id)) ?? 0
+  const task = ledger.get(id)
+  const project = todos.projectOf(task) ?? 0
   const p = `p${project}`
   const mainOn = takesMessages(todos.latestSession(project))
-  const waits = (opens: string): string => `what comes of n${id} waits until nod open ${opens}`
+  const meanwhile = takesMessages(todos.adder(task))
+    ? `the session that added n${id} hears of it`
+    : `what comes of n${id} waits`
+  const waits = (opens: string): string => `${meanwhile} until nod open ${opens}`
   if (helper === undefined) {
     const off = mainOn ? '' : `; it takes no messages now, so ${waits(p)} opens it`
     console.log(`n${id} goes to ${p}'s session${off}`)
