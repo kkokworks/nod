@@ -2910,11 +2910,18 @@ test('with an account rule, a worker starts again as the current account: at onc
 
 test('a turn a usage limit ended does not hold up a restart: the new account continues it', async () => {
   const current = join(home, 'account')
-  const [a, b] = accounts('a', 'b')
+  const [a = '', b = ''] = accounts('a', 'b')
+  // Each start keeps the diff panel of the account it runs as shut (shutDiffPanel).
+  const panel = (folder: string) => JSON.parse(readFileSync(join(folder, '.claude.json'), 'utf8'))
+  for (const folder of [a, b]) writeFileSync(join(folder, '.claude.json'), '{"numStartups":1}')
   setAccountRule(home, { file: current })
   writeFileSync(current, `${a}\n`)
   const id = await add('stall at the limit')
   await until(() => terminals.option(sessionName(id), 'nod_stalled') === 'rate_limit')
+  expect([panel(a), panel(b)]).toEqual([
+    { numStartups: 1, diffSidebarOpen: false },
+    { numStartups: 1 },
+  ])
   expect(await restartDue(ledger, home, terminals)).toEqual([]) // the account is the same: Claude Code waits
 
   writeFileSync(current, `${b}\n`)
@@ -2926,6 +2933,7 @@ test('a turn a usage limit ended does not hold up a restart: the new account con
     [session, b],
   ])
   expect(entries('launch')[1]?.prompt).toContain('API error (rate_limit)')
+  expect(panel(b)).toEqual({ numStartups: 1, diffSidebarOpen: false })
   expect(ledger.attempts(id).map((a) => [a.kind, a.outcome])).toEqual([['start', 'succeeded']])
 }, 30_000)
 

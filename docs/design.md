@@ -3581,6 +3581,23 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
   - 사람의 터미널에서 띄운 실제 `nod open` 세션의 훅. 터미널과 로그인이 필요해 위 `claude -p` 로 미루어 봅니다.
 - **시험 (`src/screens.test.ts`).** 플러그인 명령이 따로 프로세스 그룹을 받는지, 읽는 동안 이 프로세스의 타이머가 도는지, 읽는 도중 `process.exit` 로 끝난 프로세스와 `once` 처리를 둔 채 SIGTERM 으로 끝난 프로세스가 SIGTERM 을 무시하는 명령도 끝내는지(명령이 쥔 FIFO 의 읽는 쪽이 끝남), 차례가 끝났는지(끝, 멈춤, API 오류, 압축, 도구 호출·결과, Stop 훅 중, 끝 뒤의 기록용·로컬 명령·서브 에이전트·bash 모드 행, 잘린 줄)와 긴 꼬리를 넓혀 읽는지, 플러그인 설정 읽기(없는 파일, 순서, 파일의 tmux, 깨진 JSON·이름 두 번·잘못된 모양은 경로와 함께 거절), 변수로 플러그인 고르기(tmux 가 안쪽, 빈 값, `pass`, 없음), 명령이 값을 셸 없이 받는지(`;`·`$(…)`·따옴표·`$&`·`$$` 가 든 값이 그대로 가고 표시 파일이 생기지 않음), 세션에 없던 `pass` 변수는 `nod peek` 쪽 값을 빼고 넘기고 `pass` 밖의 적힌 변수는 주지 않는지, 실패·시간 초과(SIGTERM 을 무시하는 명령)·시작 못 함·없는 플러그인, 살아 있음(소켓 없음, 파일 없음, 끝난 pid, 이름에 pid 없음, 신호를 못 보내는 pid 1), 상태 글, 그리고 따로 만든 NOD_HOME 으로 `nod hook inbox` 가 변수 있을 때·없을 때·설정이 깨졌을 때 적는 것(깨진 설정이면 `nod peek` 이 그 파일을 말하고, SessionEnd 는 아무 말 없음), SessionEnd 와 훅 없는 세션의 첫 nod 명령이 화면 칸을 비워 `nod peek` 이 옛 칸을 읽지 않는지, `nod peek p1`·`nod peek <보조>` 의 출력과 까닭, `nod project` 의 세션·보조 줄.
 
+## diff 패널을 닫힌 채 띄우기 (2026-11-30)
+
+Claude Code 2.1.332 는 넓은 창의 새 세션마다 오른쪽 diff 패널(«No changes this session»)을 저절로 엽니다. 워커 칸과 `nod open` 세션에서 쓸모없이 화면 절반을 가립니다. 끄는 손잡이는 전역 설정 파일의 `diffSidebarOpen` 하나라서, nod 가 Claude Code 를 띄우기 직전에 그 키가 없을 때만 `false` 를 넣습니다(`shutDiffPanel`, `src/account.ts`).
+
+- **실행 파일에서 본 것 (2.1.332).**
+  - 저절로 여는 효과는 대화 탭이고, 전체 화면(`kp()`)이고, thin client 가 아니고, `nei(columns)` 가 참일 때만 엽니다. `nei` 는 `diffSidebarOpen` 이 `false` 면 거짓, `true` 면 110칸(`uPe`) 이상, 없으면 144칸(`dpn`) 이상이면서 git 레포(`f8o()`)일 때 참입니다.
+  - `/diff` 로 diff 탭에 가면 `true`, 대화 탭으로 돌아가거나 패널을 닫으면 `false` 를 전역 설정에 저장합니다.
+  - 실행 파일에서 `diffSidebarOpen` 은 8곳에 나오고, 모두 전역 설정 키 목록·위 패널 코드·diff 플러그인이 전역 설정 값을 넘겨받는 코드입니다. 환경 변수·실행 옵션·settings.json 에서 읽는 곳은 없었습니다.
+  - 전역 설정 파일은 `CLAUDE_CONFIG_DIR || homedir()` 안의 `.claude${xH()}.json` 입니다(`AQt`). `xH()` 는 보통 빈 문자열이고 `CLAUDE_CODE_CUSTOM_OAUTH_URL` 이 있으면 `-custom-oauth` 입니다. 다만 `(CLAUDE_CONFIG_DIR ?? ~/.claude)/.config.json` 이 파일로 있으면(비었어도 쓸 수 있으면) 여러 조건에 따라 그 옛 파일을 대신 씁니다(`rE`).
+  - 파일이 없으면 «Claude configuration file not found at …» 과 함께, 백업이 있으면 «A backup file exists at … cp -f …» 로 복원하는 법을 알립니다.
+- **어느 파일에.** 세션에 넘길 환경(`nod open` 은 셸의 것, 워커는 `keepWorker` 가 띄우는 `next.env`, 곧 `nod account` 규칙의 계정)의 `CLAUDE_CONFIG_DIR`, 없으면 그 환경의 `HOME`, 그것도 없으면 nod 의 홈 폴더에 있는 `.claude.json` 입니다. 옛 `.config.json` 이 있으면 어느 파일을 읽을지 nod 가 따라 계산하지 않고 둘 다 둡니다. 링크면 링크는 두고 그 대상에 씁니다.
+- **어떻게.** 키가 이미 있으면(`true`·`false`·그 밖의 값) 그대로 둡니다. 없으면 원래 글에서 객체를 닫는 마지막 `}` 앞에 `,\n  "diffSidebarOpen": false\n` 만 끼워 넣어, 다른 키의 순서·값·들여쓰기·마지막 줄바꿈이 바이트 그대로 남습니다. 같은 폴더의 임시 파일(`.claude.json.nod-<uuid>`)에 쓰고 원래 파일의 권한(mode)을 붙인 뒤, 읽은 뒤로 원래 파일의 inode·크기·mtime 이 바뀌지 않았을 때만 rename 합니다. 돌고 있는 Claude Code 가 그 사이 이 파일을 썼으면 쓰지 않고, 다음 실행 때 다시 봅니다. 모두 동기 호출이라 읽기부터 rename 까지가 짧습니다.
+- **건드리지 않는 것.** 파일이 없으면 만들지 않습니다. 이 키 하나로 만든 파일이면 Claude Code 가 «not found» 와 백업 복원 안내를 내지 않아, 백업에 남은 MCP 서버 등의 설정을 되살릴 기회를 가리기 때문입니다. 그래서 새 계정은 첫 실행에 패널이 열릴 수 있고, 그 실행이 파일을 만든 뒤의 실행부터 닫힙니다. JSON 이 깨졌거나 객체가 아니면 Claude Code 가 알리고 백업할 것이라 그대로 둡니다. 실패해도 실행은 그대로 하고, stderr 에 경로와 까닭(`EACCES` 등)만 남깁니다. 이 파일에는 MCP 서버의 `env` 같은 비밀값이 있어 내용은 찍지 않고, JSON 해석 오류의 글(내용 조각이 들 수 있음)도 찍지 않습니다. 워커 설정(`workerSettings`)과 사람의 settings.json 은 건드리지 않습니다.
+- **일부러 하지 않은 것.** 신뢰 확인용으로 nod 의 작업 폴더에서 잠깐 띄우는 Claude Code(`trustWork`)에는 넣지 않았습니다. 작업 폴더는 git 레포가 아니라 패널이 열리지 않고, 그 실행이 새 계정의 파일을 만들면 그 뒤의 첫 워커부터 닫힌 채 뜹니다(파일을 만드는지는 재지 않음). Claude Code 가 쓰는 잠금은 따르지 않고 위 inode·크기·mtime 확인으로 갈음합니다. 다시 확인한 뒤 rename 하기까지의 아주 짧은 틈에 Claude Code 가 쓴 것은 덮일 수 있습니다.
+- **재지 못한 것.** 실제 넓은 터미널에서 패널이 닫힌 채 뜨는지는 보지 못했습니다. 워커 샌드박스가 가상 터미널을 막습니다. 동작은 위 실행 파일 코드로 미루어 봅니다. 돌고 있는 Claude Code 가 메모리에 든 옛 설정으로 파일을 다시 써서 nod 가 넣은 키를 지우는지도 재지 않았습니다. 그렇더라도 다음 실행 때 다시 넣습니다.
+- **시험.** `src/account.test.ts` 는 따로 만든 설정 폴더와 HOME 으로, 키 없음 → `false`(다른 키·순서·비밀값·한글·마지막 줄바꿈이 그대로, 권한 0640 유지, 임시 파일 없음), `false`·`true` 유지, 빈 객체·한 줄 객체, 깨진 JSON·빈 파일·배열·`null` 은 그대로, 없는 파일은 만들지 않음, 옛 `.config.json` 이 있으면 둘 다 그대로, `CLAUDE_CONFIG_DIR` 없이 HOME 의 파일, 링크 유지를 봅니다. 끼어드는 쓰기는 임시 파일을 쓴 바로 뒤에 부르는 함수(`wrote`)에서 일으켜, 제자리 덮어쓰기(같은 크기·다른 mtime)와 rename 덮어쓰기(같은 크기·같은 mtime·다른 inode) 모두 쓰지 않는 것, 쓸 수 없는 폴더에서 경로와 까닭만 말하고 비밀값은 찍지 않는 것을 봅니다. `src/cli.test.ts` 는 `nod open` 이, `src/worker.test.ts` 는 워커의 첫 실행과 계정이 바뀐 재시작이 각자의 계정 파일에 키를 넣는 것을 봅니다.
+
 ## 할 일 (G1, 2026-10-20)
 
 nod 장부에 사람이 할 일을 GTD 방식으로 둡니다. 목표와 단계는 이슈 #1, 이 단계는 #2 입니다. 할 일은 작업이 아닙니다. 사람이 할 일이고, G2 부터는 작업에 맡길 수 있습니다. 코드는 `src/todos.ts`(장부)와 `src/todo-cli.ts`(명령)에 따로 둡니다. `ledger.ts` 에는 마이그레이션(v10)을 더하고, 두 모듈이 함께 쓰도록 쿼리 빌더(`queryBuilder`)와 실행 함수(`runQuery`)를 꺼냈습니다.

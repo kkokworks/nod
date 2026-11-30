@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { accountChanged, accountRule, configDir } from './account'
+import { accountChanged, accountRule, configDir, shutDiffPanel } from './account'
 import { headOf, NOD_GIT, rebasing, sharedGitDenies, worktreeStatus } from './branch'
 import {
   ASKED,
@@ -1882,6 +1882,7 @@ export async function keepWorker(
           terminals.screen(name).includes(TRUST_DIALOG)
         watch = () => watchStart(to, said, heard, holding)
       }
+      shutDiffPanel(next.env)
       child = Bun.spawn(next.argv, { env: next.env, stdio: ['inherit', 'inherit', 'inherit'] })
       terminals.setOption(name, CLAUDE_OPTION, String(child.pid))
       exited = child.exited

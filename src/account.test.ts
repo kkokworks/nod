@@ -1,8 +1,27 @@
-import { afterAll, expect, test } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { afterAll, expect, spyOn, test } from 'bun:test'
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { tempDirs } from '../test/tmp'
-import { accountChanged, accountRule, configDir, openedIn, setAccountRule } from './account'
+import {
+  accountChanged,
+  accountRule,
+  configDir,
+  openedIn,
+  setAccountRule,
+  shutDiffPanel,
+} from './account'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -71,4 +90,134 @@ test("a session's folder is the one its transcript's folder is named after, not 
   expect(openedIn(config, 'quoted')).toBe('/a"b')
   keep('-other', 'unsaid', [{ cwd: '/work/app' }, { type: 'user' }])
   expect(openedIn(config, 'unsaid')).toBeNull()
+})
+
+test('before Claude Code starts, nod puts diffSidebarOpen: false in the global config it reads once, leaving the rest byte for byte', () => {
+  const config = tmp.make('nod-diff-config-')
+  const home = tmp.make('nod-diff-home-')
+  const env = { CLAUDE_CONFIG_DIR: config, HOME: home }
+  const file = join(config, '.claude.json')
+  const errors = spyOn(console, 'error').mockImplementation(() => {})
+  const read = () => readFileSync(file, 'utf8')
+  // Keys in an order of their own, nested values, a secret, text past ASCII and a last newline.
+  const kept = `{
+  "numStartups": 3,
+  "mcpServers": {
+    "x": {
+      "env": {
+        "TOKEN": "s3cret"
+      }
+    }
+  },
+  "zeta": "ü 한",
+  "alpha": [1, 2]`
+  writeFileSync(file, `${kept}\n}\n`)
+  chmodSync(file, 0o640)
+  try {
+    shutDiffPanel(env)
+    expect(read()).toBe(`${kept},\n  "diffSidebarOpen": false\n}\n`)
+    expect(Object.keys(JSON.parse(read()))).toEqual([
+      'numStartups',
+      'mcpServers',
+      'zeta',
+      'alpha',
+      'diffSidebarOpen',
+    ])
+    expect(statSync(file).mode & 0o7777).toBe(0o640)
+    expect(readdirSync(config)).toEqual(['.claude.json'])
+    // Once there, false stays, and so does a true the person saved (/diff), as written.
+    const shut = read()
+    shutDiffPanel(env)
+    expect(read()).toBe(shut)
+    const open = '{"diffSidebarOpen":true,"a":1}'
+    writeFileSync(file, open)
+    shutDiffPanel(env)
+    expect(read()).toBe(open)
+    // An empty object, and one on a single line.
+    writeFileSync(file, '{}')
+    shutDiffPanel(env)
+    expect(read()).toBe('{\n  "diffSidebarOpen": false\n}')
+    writeFileSync(file, '{"a":1}')
+    shutDiffPanel(env)
+    expect(JSON.parse(read())).toEqual({ a: 1, diffSidebarOpen: false })
+    // What does not parse, or is no object, Claude Code reports: nod leaves it.
+    for (const left of ['{"numStartups": 3,', '', '[1]', 'null']) {
+      writeFileSync(file, left)
+      shutDiffPanel(env)
+      expect(read()).toBe(left)
+    }
+    // A file that is not there is not made.
+    rmSync(file)
+    shutDiffPanel(env)
+    expect(readdirSync(config)).toEqual([])
+    // An old .config.json can stand in for .claude.json: both are left alone.
+    writeFileSync(file, '{"a":1}')
+    writeFileSync(join(config, '.config.json'), '{"b":2}')
+    shutDiffPanel(env)
+    expect(read()).toBe('{"a":1}')
+    expect(readFileSync(join(config, '.config.json'), 'utf8')).toBe('{"b":2}')
+    rmSync(join(config, '.config.json'))
+
+    // Without CLAUDE_CONFIG_DIR it is .claude.json in the home folder.
+    const atHome = join(home, '.claude.json')
+    writeFileSync(atHome, '{"a":1}')
+    shutDiffPanel({ HOME: home })
+    expect(JSON.parse(readFileSync(atHome, 'utf8'))).toEqual({ a: 1, diffSidebarOpen: false })
+    // A link stays a link, to the file that now has the key.
+    rmSync(atHome)
+    symlinkSync(file, atHome)
+    shutDiffPanel({ HOME: home })
+    expect(lstatSync(atHome).isSymbolicLink()).toBe(true)
+    expect(JSON.parse(read())).toEqual({ a: 1, diffSidebarOpen: false })
+    expect(errors).not.toHaveBeenCalled()
+  } finally {
+    errors.mockRestore()
+  }
+})
+
+test('the diff panel setting goes in only if Claude Code has not written its global config since nod read it, and never stops the start', () => {
+  const config = tmp.make('nod-diff-race-')
+  const env = { CLAUDE_CONFIG_DIR: config }
+  const file = join(config, '.claude.json')
+  const [then, later] = [new Date(2_000_000_000_000), new Date(2_000_000_100_000)]
+  const errors = spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    // Written over in place: the same size, but a new time.
+    writeFileSync(file, '{"a":1}')
+    utimesSync(file, then, then)
+    shutDiffPanel(env, () => {
+      writeFileSync(file, '{"a":2}')
+      utimesSync(file, later, later)
+    })
+    expect(readFileSync(file, 'utf8')).toBe('{"a":2}')
+    expect(readdirSync(config)).toEqual(['.claude.json'])
+    // Renamed over, as Claude Code writes it: the same size and time, but another file.
+    utimesSync(file, then, then)
+    shutDiffPanel(env, () => {
+      const next = join(config, 'next')
+      writeFileSync(next, '{"a":3}')
+      utimesSync(next, then, then)
+      renameSync(next, file)
+    })
+    expect(readFileSync(file, 'utf8')).toBe('{"a":3}')
+    expect(readdirSync(config)).toEqual(['.claude.json'])
+    expect(errors).not.toHaveBeenCalled()
+
+    // A folder nod cannot write in: it says where and why, not what the file holds, and goes on.
+    writeFileSync(file, '{"TOKEN":"s3cret"}')
+    chmodSync(config, 0o500)
+    try {
+      shutDiffPanel(env)
+    } finally {
+      chmodSync(config, 0o700)
+    }
+    expect(readFileSync(file, 'utf8')).toBe('{"TOKEN":"s3cret"}')
+    expect(errors).toHaveBeenCalledTimes(1)
+    const said = String(errors.mock.calls[0]?.[0])
+    expect(said).toContain(`nod: left the diff panel setting in ${file} as it was: `)
+    expect(said).not.toContain('s3cret')
+    expect(readdirSync(config)).toEqual(['.claude.json'])
+  } finally {
+    errors.mockRestore()
+  }
 })
