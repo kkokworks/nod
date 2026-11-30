@@ -1918,16 +1918,46 @@ test("what a person answered goes where its decision went: to the project's sess
     [theirs, A, expect.stringContaining(`decision d${heard} question answered by the person`)],
   ])
 
-  // C heard the next one, as p1's session was off; the person answers it elsewhere: C hears so.
+  // C heard the next ones, as p1's session was off; p1's session opens again, and the person answers
+  // them elsewhere, or in p1's session: C hears so, not p1's session, which never heard them.
   todos.setSocket(A, null)
   const told = ask('And the tag?')
   await sendNotices(ledger, send)
   expect(where()).toEqual([[mine, C, expect.stringContaining(`decision d${told} question`)]])
+  const also = ask('And the notes?')
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[mine, C, expect.stringContaining(`decision d${also} question`)]])
+  await onInbox(ledger, { session_id: A, hook_event_name: 'SessionStart' }, theirs, send)
+  expect(where()).toEqual([])
   ledger.answer(told, 'v2')
   noticeAnswered(ledger, [ledger.decision(told)], null)
+  ledger.answer(also, 'none')
+  noticeAnswered(ledger, [ledger.decision(also)], A)
   await sendNotices(ledger, send)
   expect(where()).toEqual([
-    [mine, C, expect.stringContaining(`decision d${told} question answered by the person`)],
+    [
+      mine,
+      C,
+      expect.stringMatching(
+        new RegExp(
+          `decision d${told} question answered by the person[\\s\\S]*decision d${also} question answered by the person`,
+        ),
+      ),
+    ],
+  ])
+  // C ended: what is answered of one it heard goes to p1's session, which runs, rather than wait.
+  const last = ask('Ship it?')
+  todos.setSocket(A, null)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[mine, C, expect.stringContaining(`decision d${last} question`)]])
+  rmSync(mine)
+  writeFileSync(theirs, '')
+  todos.setSocket(A, theirs)
+  ledger.answer(last, 'yes')
+  noticeAnswered(ledger, [ledger.decision(last)], null)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([
+    [theirs, A, expect.stringContaining(`decision d${last} question answered by the person`)],
   ])
 })
 

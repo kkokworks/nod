@@ -428,12 +428,13 @@ while that one takes messages (one nod open did not open says its socket at nod 
 nod command after), so the line says this session hears it, if it added it; with neither, it waits
 unheard until nod open opens the project's session, and nod --mine and nod ls --mine show it
 meanwhile. Each notice goes once: what one of them heard the other never hears, and a person's
-answer goes where its decision went. One nod does not know hears too that nod session claim p<n>
-there makes it the project's session, only if the person says it is. /clear goes on under an ID
-nod open did not open: it hears nothing until nod open opens the project's session again, or nod
-session claim p<n> run in it makes it the project's session, its new conversation going on. One
-with no hooks cannot say it cleared, so what went to it after, until its next nod command, is
-lost: once nod open opens it again, nod ls --mine and nod --mine show what it missed.
+answer goes where its decision went, while it takes messages. One nod does not know hears too that
+nod session claim p<n> there makes it the project's session, only if the person says it is. /clear
+goes on under an ID nod open did not open: it hears nothing until nod open opens the project's
+session again, or nod session claim p<n> run in it makes it the project's session, its new
+conversation going on. One with no hooks cannot say it cleared, so what went to it after, until its
+next nod command, is lost: once nod open opens it again, nod ls --mine and nod --mine show what it
+missed.
 A helper hears the same way of the project's tasks it added or was handed (nod hand): the latest
 session of its name, while it takes messages. While it does not, the project's session hears of
 them, so nothing is lost, and a notice not sent yet goes to whichever of the two hears when it is

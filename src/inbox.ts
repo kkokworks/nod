@@ -352,14 +352,15 @@ export async function sendNotices(
       ledger.claimNotices([notice.id], null)
     } else waiting.push({ notice, projectId, task })
   }
-  // What a person answered goes where its decision went: to the session nod tells of the work, which
-  // waits for it as before, unless the session that added the task heard the decision instead.
+  // What a person answered goes where its decision went: to the session that added the task while it
+  // takes messages, if that one heard the decision; else to the session nod tells of the work, which
+  // waits for it as before. One nod knows only as the one that added work may never come back.
   const hears = ({ notice, projectId, task }: (typeof waiting)[number]): Hearer | null => {
     const asked = notice.event === 'answered' ? notice.decisionId : null
-    if (asked !== null && ledger.decisionHeardBy(asked) !== (task?.rootSession ?? null)) {
-      return todos.listener(projectId, task)
-    }
-    return todos.hearer(projectId, task, notice.helper)
+    if (asked === null) return todos.hearer(projectId, task, notice.helper)
+    const heard = ledger.decisionHeardBy(asked) === (task?.rootSession ?? null)
+    const added = heard ? todos.adder(task) : null
+    return takesMessages(added) ? added : todos.listener(projectId, task)
   }
   // Session by session, each read as its turn comes, for each notice: the send before may have taken
   // a while, and a session opened since. The session that added work may have added it in more than
