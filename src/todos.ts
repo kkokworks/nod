@@ -178,10 +178,10 @@ export type WatchCheck = { watch: string; at: string; code: number; output: stri
 // stands for it, so sessions of other names run beside it; a helper's name is the same, and the
 // project's title goes before it only in `claude --name` (helperTitle). `socket`: where it takes
 // messages while it runs, as its hooks last said (inbox.ts); null before they said, and once it
-// ended. `screen`: where its terminal shows it, as JSON (screens.ts), as its SessionStart hook last
-// found it; null before one did, and once its socket changed or went with no hook to say it again
-// (setSocket). A `project` or `helper` session has a row in project_sessions, and
-// no other does (addSession, claimSession).
+// ended. `screen`: where its terminal shows it, as JSON (screens.ts), as its SessionStart hook or a
+// nod command run in it last found it; null before one did, and once its socket changed or went
+// with neither to say it again (setSocket). A `project` or `helper` session has a row in
+// project_sessions, and no other does (addSession, claimSession).
 export type Session = {
   id: number
   sessionKey: string
@@ -990,11 +990,12 @@ export class Todos {
   // it has now. A socket is one Claude Code process's, so the session there now takes it from any
   // other that had it: one that ended unheard, or went on under a new ID after /clear, whose old ID
   // the socket drops. Where the session shows (`screen`, JSON, screens.ts) goes with the socket, as
-  // it is that process's terminal: only a SessionStart hook says it (onInbox), in the same write, so
-  // of two terminals opening the session at once the last leaves its socket with its own screen; a session
-  // that ended, or that a Claude Code with no hooks runs now (claude --resume, nod session claim, its
-  // first nod command), shows nowhere nod knows rather than in a terminal that may show something
-  // else by now. The same goes for one nod knows only as the session that added work (rootSockets).
+  // it is that process's terminal: a SessionStart hook (onInbox) or a nod command run in it
+  // (onCommand) says it, in the same write, so of two terminals opening the session at once the
+  // last leaves its socket with its own screen; a session that ended, or that another process runs
+  // now whose nod command found no screen plugin's variable, shows nowhere nod knows rather than in
+  // a terminal that may show something else by now. The same goes for one nod knows only as the
+  // session that added work (rootSockets).
   setSocket(
     sessionKey: string,
     socket: string | null,
@@ -1025,6 +1026,18 @@ export class Todos {
           .where('sessionKey', '!=', sessionKey),
       )
     })()
+  }
+
+  // Where a session shows (`screen`, JSON), for the process at `socket` alone: one that took the
+  // socket since keeps its own (setSocket).
+  setScreen(sessionKey: string, socket: string, screen: string): void {
+    this.run(
+      q
+        .updateTable('sessions')
+        .set({ screen })
+        .where('sessionKey', '=', sessionKey)
+        .where('socket', '=', socket),
+    )
   }
 
   // Where a Claude session nod open did not open takes messages, as it adds work (nod add), or at its

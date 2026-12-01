@@ -65,7 +65,7 @@ import { branchOf, sessionName } from './place'
 import { message, readAtOnce, spawn } from './proc'
 import { pullRequests } from './prs'
 import { MAX_RUNS, runEdit, runLine, runsOf, withRuns } from './runs'
-import { peekSession, type Screen, screenOf, screenPlugins, TMUX_SCREEN } from './screens'
+import { DEFAULT_SCREENS, peekSession, type Screen, screenOf, screenPlugins } from './screens'
 import { heldUp } from './sending'
 import { type Terminals, Tmux } from './tmux'
 import {
@@ -252,9 +252,11 @@ const USAGE = `usage:
   nod peek <task>                  print what the worker's terminal shows right now
   nod peek p<project> | <helper>   the same of the project's latest session, or the helper's of
                                    that name, by the screen plugin of the terminal it opened in
-                                   (<home>/screens.json; tmux's comes with nod), as its hooks
-                                   found it as it started: one opened before, or by claude
-                                   --resume, has none until nod open opens it again. It only reads
+                                   (tmux's, Orca's, WezTerm's and kitty's come with nod; others
+                                   go in <home>/screens.json), as its hooks found it as it
+                                   started, or a nod command run in it since: one opened before,
+                                   or by claude --resume, has none until it runs a nod command,
+                                   or nod open opens it again. It only reads
   nod link <task> <url...>         record where the task's result went (a pull request, a posted
                                    review), so ls and show list it next to the task. Until then
                                    they list the remote branches that hold the task's own
@@ -481,6 +483,7 @@ async function sayInbox(): Promise<void> {
     process.env.CLAUDE_CODE_MESSAGING_SOCKET,
     sendLine,
     warned,
+    screenHere,
   ).catch((error) => `nod: could not record this session's inbox: ${message(error)}`)
   if (unheard !== null) console.error(unheard)
 }
@@ -1166,7 +1169,7 @@ async function inboxHook(): Promise<never> {
   try {
     const event = InboxEvent.parse(JSON.parse(await Bun.stdin.text()))
     const socket = process.env.CLAUDE_CODE_MESSAGING_SOCKET
-    const screen = event.hook_event_name === 'SessionEnd' ? null : hookScreen()
+    const screen = event.hook_event_name === 'SessionEnd' ? null : screenHere()
     await onInbox(new Ledger(home), event, socket, sendLine, screen)
   } catch (error) {
     console.error(`nod: could not record the session's inbox: ${message(error)}`)
@@ -1174,15 +1177,16 @@ async function inboxHook(): Promise<never> {
   process.exit(0)
 }
 
-// Where the session the hook runs in shows: Claude Code gives its hooks its own environment, the
-// terminal's variables among it (measured on 2.1.332). By tmux's plugin alone while
-// <home>/screens.json cannot be read, which goes to stderr, so the socket is still recorded.
-function hookScreen(): Screen {
+// Where the session the hook or nod command runs in shows: Claude Code gives its hooks and its Bash
+// its own environment, the terminal's variables among it (measured on 2.1.332). By the default
+// plugins alone while <home>/screens.json cannot be read, which goes to stderr, so the socket is
+// still recorded.
+function screenHere(): Screen {
   try {
     return screenOf(screenPlugins(home), process.env)
   } catch (error) {
-    console.error(`nod: ${message(error)}; nod looked for tmux's screen alone`)
-    return screenOf([TMUX_SCREEN], process.env)
+    console.error(`nod: ${message(error)}; nod looked for the default screen plugins' alone`)
+    return screenOf(DEFAULT_SCREENS, process.env)
   }
 }
 
@@ -1377,8 +1381,8 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
 }
 
 // What the worker shows right now, for a Claude session that cannot attach a terminal; or the
-// latest session of a project (p<n>) or of a helper, by the screen plugin its hooks found
-// (peekSession).
+// latest session of a project (p<n>) or of a helper, by the screen plugin its hooks or its nod
+// commands found (peekSession).
 async function peek(args: string[]): Promise<void> {
   const todos = new Todos(ledger)
   const project = /^p\d+$/.test(args[0] ?? '')

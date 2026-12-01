@@ -85,9 +85,18 @@ function hearing(todos: Todos, sessionKey: string) {
 // What every nod command run in a Claude session does first (cli.ts), for a session nod knows that
 // its hooks never told nod of: one reopened with claude --resume, opened before nod open gave it
 // hooks, or that claimed a role. Claude Code exports the socket to its Bash too, so the session says
-// where it takes messages now, or anew after it started again, and what waited for it goes. A
-// socket is one session's (setSocket), so one said here leaves the session nod told there before:
-// one its process ran until /clear or /resume with no hook to say so, whose old ID the socket drops.
+// where it takes messages now, or anew after it started again, and what waited for it goes. It
+// gives its Bash the terminal's variables as well, so `screen` (cli.ts: screenOf, as its hook finds
+// it) is where the process at that socket shows: one that opened before nod recorded screens, or
+// with no hook, says it at its next nod command. Only a plugin's: one that found none leaves what
+// this process's hook found. That is the row's screen while its socket stays, and also once the
+// row had none: Claude Code may bind its socket after SessionStart hooks ran, so the hook recorded
+// where it shows with no socket and the first nod command says the socket. A socket the row had
+// was another process's (Claude Code names it after its pid), whose screen may show something
+// else by now, so with a new one the row shows nowhere unless the command found where. A worker's
+// command speaks for no session (sessionFromEnv). A socket is one session's (setSocket), so one
+// said here leaves the session nod told there before: one its process ran until /clear or /resume
+// with no hook to say so, whose old ID the socket drops.
 // A session nod knows only as one that added work (Todos.adder) says its socket the same way, and
 // hears what waited for it once that socket is new; any other session nod does not know writes
 // nothing here unless it takes such a session's socket.
@@ -105,11 +114,16 @@ export async function onCommand(
   socket: string | undefined,
   send = sendLine,
   warned = new Set<number>(),
+  screen: () => Screen = () => ({ looked: [] }),
 ): Promise<string | null> {
   if (session === null) return null
   const todos = new Todos(ledger)
   const me = hearing(todos, session)
   const said = socket && socket !== me?.session.socket ? socket : null
+  const shows = (): string | null => {
+    const found = screen()
+    return 'plugin' in found ? JSON.stringify(found) : null
+  }
   const had = said === null ? null : todos.sessionAt(said)
   // One nod knows only as the session that added work (Todos.adder) says it the same way, also when
   // it added it before nod kept that. Such a session writes only what changes, its own or a socket
@@ -123,7 +137,14 @@ export async function onCommand(
     (me !== null || had !== null || (held !== session && (held !== null || rooted)))
   ) {
     if (rooted) todos.addRootSocket(session, said)
-    else todos.setSocket(session, said)
+    else {
+      const kept = me?.session.socket === null ? me.session.screen : null
+      todos.setSocket(session, said, undefined, me === null ? null : (shows() ?? kept))
+    }
+  } else if (me !== null && socket && socket === me.session.socket) {
+    // Written only when it changes, as every nod command of the session passes here.
+    const found = shows()
+    if (found !== null && found !== me.session.screen) todos.setScreen(session, socket, found)
   }
   if (said !== null && rooted && added !== said) await sendNotices(ledger, send)
   const told: string[] = []
