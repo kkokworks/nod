@@ -488,7 +488,7 @@ async function sayInbox(): Promise<void> {
   if (unheard !== null) console.error(unheard)
 }
 // nod session claim says it once the session has its role, which may change what it hears.
-if (command !== 'session') await sayInbox()
+if (command !== 'session' || rest[0] !== 'claim') await sayInbox()
 const taskRef = (ref: string | undefined): number => new Todos(ledger).taskRef(ref ?? '')
 
 switch (command) {

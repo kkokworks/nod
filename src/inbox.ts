@@ -60,6 +60,9 @@ export async function onInbox(
   const todos = new Todos(ledger)
   if (event.hook_event_name === 'SessionEnd') {
     todos.setSocket(event.session_id, null, socket || undefined)
+    // What its SessionStart hook found with no socket yet goes too: else a process resumed in
+    // another terminal would show there (onCommand keeps a socketless row's screen).
+    todos.setScreen(event.session_id, null, null)
     return
   }
   const shows = screen === null ? null : JSON.stringify(screen)

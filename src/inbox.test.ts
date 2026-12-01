@@ -2155,10 +2155,14 @@ function screenSession(prefix: string) {
     expect({ code: r.exitCode, err: r.stderr.toString() }).toEqual({ code: 0, err: '' })
   }
   // With no socket when Claude Code ran it before it bound one.
-  const hook = async (at: string | null, vars: Record<string, string> = {}): Promise<void> => {
+  const hook = async (
+    at: string | null,
+    vars: Record<string, string> = {},
+    event = 'SessionStart',
+  ): Promise<void> => {
     const proc = Bun.spawn(['bun', cli, 'hook', 'inbox'], {
       env: { ...env, ...vars, ...(at === null ? {} : { CLAUDE_CODE_MESSAGING_SOCKET: at }) },
-      stdin: new Blob([JSON.stringify({ session_id: 'key-a', hook_event_name: 'SessionStart' })]),
+      stdin: new Blob([JSON.stringify({ session_id: 'key-a', hook_event_name: event })]),
       stderr: 'pipe',
     })
     expect(await proc.exited).toBe(0)
@@ -2168,7 +2172,7 @@ function screenSession(prefix: string) {
     const s = todos.session('key-a')
     return { socket: s?.socket ?? null, screen: s?.screen ?? null }
   }
-  return { todos, socket, command, hook, row }
+  return { todos, p, socket, command, hook, row }
 }
 const fakeAt = (pane: string): string => JSON.stringify({ plugin: 'fake', value: pane, env: {} })
 
@@ -2187,10 +2191,20 @@ test('where the hook found the session shows stays as its first nod command says
   expect(row()).toEqual({ socket: null, screen: fakeAt('pane 2') })
   command(again)
   expect(row()).toEqual({ socket: again, screen: fakeAt('pane 2') })
+
+  // Opened again, it ends before any nod command ran in it: what its hook found goes with it, so
+  // the session resumed elsewhere, where none of the variables is set, shows nowhere, not there.
+  const ended = socket('three')
+  await hook(null, { FAKE_PANE: 'pane 3' })
+  await hook(ended, {}, 'SessionEnd')
+  expect(row()).toEqual({ socket: null, screen: null })
+  const resumed = socket('four')
+  command(resumed)
+  expect(row()).toEqual({ socket: resumed, screen: null })
 }, 60_000)
 
 test('a session nod open opened before nod recorded screens, or claude --resume opened with no hook, records where it shows at its next nod command; one that finds none keeps what was found, and a worker’s records nothing', async () => {
-  const { todos, socket, command, hook, row } = screenSession('nod-screen-command-')
+  const { todos, p, socket, command, hook, row } = screenSession('nod-screen-command-')
   // A worker in nod's tmux, even one with the session's own ID and socket.
   const worker = { NOD_TASK: '7', TMUX_PANE: '%9', FAKE_PANE: 'worker' }
 
@@ -2229,4 +2243,8 @@ test('a session nod open opened before nod recorded screens, or claude --resume 
   const claimed = socket('four')
   command(claimed, { FAKE_PANE: 'pane 5' }, 'session', 'claim', 'p1')
   expect(row()).toEqual({ socket: claimed, screen: fakeAt('pane 5') })
+  // And nod session set, as every other nod command.
+  todos.addSession({ role: 'helper', name: 'docs', project: p.id }, 'key-h', '/work/docs')
+  command(claimed, { FAKE_PANE: 'pane 6' }, 'session', 'set', 'docs', '--description', 'Docs')
+  expect(row()).toEqual({ socket: claimed, screen: fakeAt('pane 6') })
 }, 60_000)

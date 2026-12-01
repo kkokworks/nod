@@ -1028,15 +1028,16 @@ export class Todos {
     })()
   }
 
-  // Where a session shows (`screen`, JSON), for the process at `socket` alone: one that took the
-  // socket since keeps its own (setSocket).
-  setScreen(sessionKey: string, socket: string, screen: string): void {
+  // Where a session shows (`screen`, JSON; null for nowhere), for the process at `socket` alone:
+  // one that took the socket since keeps its own (setSocket). A null socket is a row whose
+  // SessionStart hook ran before Claude Code had a socket (onInbox, onCommand).
+  setScreen(sessionKey: string, socket: string | null, screen: string | null): void {
     this.run(
       q
         .updateTable('sessions')
         .set({ screen })
         .where('sessionKey', '=', sessionKey)
-        .where('socket', '=', socket),
+        .where('socket', socket === null ? 'is' : '=', socket),
     )
   }
 
