@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { afterAll, expect, spyOn, test } from 'bun:test'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { FakeTerminals } from '../test/fake-terminals'
 import { inboxServer, inboxTest } from '../test/inbox-server'
@@ -2105,3 +2105,146 @@ test('a helper hears nothing-from-nod warnings only when it cannot hear, and non
   expect(todos.isMine(C, ledger.get(mine))).toBe(true)
   expect(todos.rootPlace(ledger.get(mine))).toMatchObject({ session: { sessionKey: B } })
 })
+
+// Project p1's session key-a, as nod open opened it, in a NOD_HOME of its own whose screens.json
+// lists a terminal of the test's (FAKE_PANE), with nod's SessionStart hook and nod commands run as
+// Claude Code runs them in that session, in a shell where no terminal a default plugin knows runs.
+function screenSession(prefix: string) {
+  const home = tmp.make(prefix)
+  const todos = new Todos(new Ledger(home))
+  const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  todos.addSession(p.id, 'key-a', home)
+  writeFileSync(
+    join(home, 'screens.json'),
+    JSON.stringify([{ name: 'fake', env: 'FAKE_PANE', command: ['echo', '{}'] }]),
+  )
+  const outside = new Set([
+    ...['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'NOD_TASK'],
+    ...[
+      'NOD_ACTOR',
+      'TMUX',
+      'TMUX_PANE',
+      'ORCA_TERMINAL_HANDLE',
+      'WEZTERM_PANE',
+      'KITTY_WINDOW_ID',
+    ],
+    ...['KITTY_LISTEN_ON', 'WEZTERM_UNIX_SOCKET'],
+  ])
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !outside.has(k))),
+    NOD_HOME: home,
+    CLAUDE_CONFIG_DIR: join(home, 'account'),
+  }
+  // Named after this process, which runs, so the session runs while its file is there.
+  const socket = (folder: string): string => {
+    mkdirSync(join(home, folder), { recursive: true })
+    const at = join(home, folder, `${process.pid}.sock`)
+    writeFileSync(at, '')
+    return at
+  }
+  const command = (at: string, vars: Record<string, string> = {}, ...args: string[]): void => {
+    const r = Bun.spawnSync(['bun', cli, ...(args.length === 0 ? ['project', 'p1'] : args)], {
+      env: {
+        ...env,
+        CLAUDECODE: '1',
+        CLAUDE_CODE_SESSION_ID: 'key-a',
+        CLAUDE_CODE_MESSAGING_SOCKET: at,
+        ...vars,
+      },
+    })
+    expect({ code: r.exitCode, err: r.stderr.toString() }).toEqual({ code: 0, err: '' })
+  }
+  // With no socket when Claude Code ran it before it bound one.
+  const hook = async (
+    at: string | null,
+    vars: Record<string, string> = {},
+    event = 'SessionStart',
+  ): Promise<void> => {
+    const proc = Bun.spawn(['bun', cli, 'hook', 'inbox'], {
+      env: { ...env, ...vars, ...(at === null ? {} : { CLAUDE_CODE_MESSAGING_SOCKET: at }) },
+      stdin: new Blob([JSON.stringify({ session_id: 'key-a', hook_event_name: event })]),
+      stderr: 'pipe',
+    })
+    expect(await proc.exited).toBe(0)
+    expect(await new Response(proc.stderr).text()).toBe('')
+  }
+  const row = () => {
+    const s = todos.session('key-a')
+    return { socket: s?.socket ?? null, screen: s?.screen ?? null }
+  }
+  return { todos, p, socket, command, hook, row }
+}
+const fakeAt = (pane: string): string => JSON.stringify({ plugin: 'fake', value: pane, env: {} })
+
+test('where the hook found the session shows stays as its first nod command says the socket the hook ran without, whether or not that command finds it too', async () => {
+  const { socket, command, hook, row } = screenSession('nod-screen-kept-')
+  const at = socket('one')
+  await hook(null, { FAKE_PANE: 'pane 1' })
+  expect(row()).toEqual({ socket: null, screen: fakeAt('pane 1') })
+  command(at, { FAKE_PANE: 'pane 1' })
+  expect(row()).toEqual({ socket: at, screen: fakeAt('pane 1') })
+
+  // Opened again, its hook again before the socket; this time the command finds none of the
+  // variables (a Bash its terminal's variables did not reach).
+  const again = socket('two')
+  await hook(null, { FAKE_PANE: 'pane 2' })
+  expect(row()).toEqual({ socket: null, screen: fakeAt('pane 2') })
+  command(again)
+  expect(row()).toEqual({ socket: again, screen: fakeAt('pane 2') })
+
+  // Opened again, it ends before any nod command ran in it: what its hook found goes with it, so
+  // the session resumed elsewhere, where none of the variables is set, shows nowhere, not there.
+  const ended = socket('three')
+  await hook(null, { FAKE_PANE: 'pane 3' })
+  await hook(ended, {}, 'SessionEnd')
+  expect(row()).toEqual({ socket: null, screen: null })
+  const resumed = socket('four')
+  command(resumed)
+  expect(row()).toEqual({ socket: resumed, screen: null })
+}, 60_000)
+
+test('a session nod open opened before nod recorded screens, or claude --resume opened with no hook, records where it shows at its next nod command; one that finds none keeps what was found, and a worker’s records nothing', async () => {
+  const { todos, p, socket, command, hook, row } = screenSession('nod-screen-command-')
+  // A worker in nod's tmux, even one with the session's own ID and socket.
+  const worker = { NOD_TASK: '7', TMUX_PANE: '%9', FAKE_PANE: 'worker' }
+
+  // Its hook, before nod recorded screens, said the socket alone.
+  const at = socket('one')
+  todos.setSocket('key-a', at)
+  command(at, worker)
+  command(at)
+  expect(row()).toEqual({ socket: at, screen: null })
+  command(at, { FAKE_PANE: 'pane 1' })
+  expect(row()).toEqual({ socket: at, screen: fakeAt('pane 1') })
+
+  // What its hook found stays, whatever a command that finds none or a worker's says.
+  await hook(at, { FAKE_PANE: 'pane 2' })
+  command(at)
+  command(at, worker)
+  expect(row()).toEqual({ socket: at, screen: fakeAt('pane 2') })
+
+  // A hook that found none leaves it to the next command that finds one.
+  await hook(at)
+  expect(JSON.parse(row().screen ?? '')).toMatchObject({
+    looked: expect.arrayContaining(['FAKE_PANE']),
+  })
+  command(at, { FAKE_PANE: 'pane 3' })
+  expect(row()).toEqual({ socket: at, screen: fakeAt('pane 3') })
+
+  // Another process (claude --resume in another terminal, no hook): where it shows, not where the
+  // one before did, which may show something else by now; nowhere when it finds none.
+  const resumed = socket('two')
+  command(resumed, { FAKE_PANE: 'pane 4' })
+  expect(row()).toEqual({ socket: resumed, screen: fakeAt('pane 4') })
+  const bare = socket('three')
+  command(bare)
+  expect(row()).toEqual({ socket: bare, screen: null })
+  // nod session claim says it the same way once the session has its role.
+  const claimed = socket('four')
+  command(claimed, { FAKE_PANE: 'pane 5' }, 'session', 'claim', 'p1')
+  expect(row()).toEqual({ socket: claimed, screen: fakeAt('pane 5') })
+  // And nod session set, as every other nod command.
+  todos.addSession({ role: 'helper', name: 'docs', project: p.id }, 'key-h', '/work/docs')
+  command(claimed, { FAKE_PANE: 'pane 6' }, 'session', 'set', 'docs', '--description', 'Docs')
+  expect(row()).toEqual({ socket: claimed, screen: fakeAt('pane 6') })
+}, 60_000)

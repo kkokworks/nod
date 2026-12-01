@@ -2086,12 +2086,12 @@ test('Projects shows how each project’s session and helpers stand, as nod proj
       title: `docs · helper of p${p.id}`,
       badge: 'read only',
       screen: null,
-      why: `nod recorded no screen of docs's session: it opened before nod recorded screens, or nod knows where it takes messages from no hook that says where it shows (claude --resume, nod session claim); /exit it and nod open ${helper('docs')} in its terminal again records where it shows`,
+      why: `nod recorded no screen of docs's session: it opened before nod recorded screens, or with no hook that says where it shows (claude --resume, nod session claim) and no nod command run in it since found a screen plugin's variable; any nod command run in it records where it shows, as /exit and nod open ${helper('docs')} in its terminal again do (add the plugin of its terminal to ${plugins} if it is not there, README)`,
     })
     const old = row(p.id, 'old')
     await tap(old, 'Screen')
     expect(shown(old).why).toBe(
-      `no Claude Code runs old's session now; nod open ${helper('old')} opens it`,
+      `nod knows of no Claude Code running old's session: nod open ${helper('old')} opens it, or any nod command run in it says where it takes messages if it runs`,
     )
     const none = row(unopened.id, `p${unopened.id}`)
     await tap(none, 'Screen')
@@ -2306,7 +2306,7 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
     })
     await follow(link('Shipping', 'scribe helper'))
     expect(peek(ship.id, 'scribe')?.why).toBe(
-      `no Claude Code runs scribe's session now; nod open 'scribe' --role helper --project p${ship.id} opens it`,
+      `nod knows of no Claude Code running scribe's session: nod open 'scribe' --role helper --project p${ship.id} opens it, or any nod command run in it says where it takes messages if it runs`,
     )
     expect(asked).toEqual([
       { project: ship.id, helper: null },

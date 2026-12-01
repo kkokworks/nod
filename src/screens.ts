@@ -13,10 +13,12 @@ import { clean, helperOpens } from './view'
 // a terminal program's variable that names the pane it runs a process in (`env`, the value going
 // into `{}` in the command's words), any others its command needs to reach the program (`pass`,
 // given to the command as they were: tmux's server socket in TMUX, say), and the command that
-// prints what that pane shows now. The person lists theirs in <home>/screens.json; tmux, which nod
-// runs already, comes before them unless they list one of its name. The first whose variable the
-// session's SessionStart hook has is where it shows (screenOf), so tmux, run in another terminal's
-// pane, is the inner one. It only reads: nothing here types into a terminal.
+// prints what that pane shows now. nod comes with those of tmux, Orca, WezTerm and kitty
+// (DEFAULT_SCREENS); the person adds others in <home>/screens.json, which come after tmux, and one
+// of a default's name stands in for it, in its place. The first whose variable the session's
+// SessionStart hook, or a nod command run in it, has is where it shows (screenOf), so tmux, run in
+// another terminal's pane, is the inner one, and so is a terminal of the file's: it may be another
+// multiplexer. It only reads: nothing here types into a terminal.
 
 const SCREEN_TIMEOUT_MS = 5000
 const Variable = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name')
@@ -39,9 +41,36 @@ export const TMUX_SCREEN: ScreenPlugin = {
   command: ['tmux', 'capture-pane', '-p', '-t', '{}'],
 }
 
+// tmux first, as said above. Orca's command was measured reading a session's screen (README);
+// WezTerm's and kitty's are their documentation's, as neither ran here. wezterm cli goes to the
+// instance WEZTERM_UNIX_SOCKET names, when set, before it looks for a running one, so a pane
+// number is the session's instance's as TMUX makes it the session's tmux server's.
+export const DEFAULT_SCREENS: ScreenPlugin[] = [
+  TMUX_SCREEN,
+  {
+    name: 'orca',
+    env: 'ORCA_TERMINAL_HANDLE',
+    command: ['orca', 'terminal', 'read', '--terminal', '{}', '--screen'],
+  },
+  {
+    name: 'wezterm',
+    env: 'WEZTERM_PANE',
+    pass: ['WEZTERM_UNIX_SOCKET'],
+    command: ['wezterm', 'cli', 'get-text', '--pane-id', '{}'],
+  },
+  {
+    name: 'kitty',
+    env: 'KITTY_WINDOW_ID',
+    pass: ['KITTY_LISTEN_ON'],
+    command: ['kitty', '@', 'get-text', '--match', 'id:{}'],
+  },
+]
+
 export const screensPath = (home: string): string => join(home, 'screens.json')
 
-// The plugins in the order they are looked for. A file that cannot be read throws, with its path.
+// The plugins in the order they are looked for: tmux, the file's others in its order, then the
+// other defaults; each default as the file has it if it names it. A file that cannot be read
+// throws, with its path.
 export function screenPlugins(home: string): ScreenPlugin[] {
   const path = screensPath(home)
   let listed: ScreenPlugin[] = []
@@ -53,12 +82,16 @@ export function screenPlugins(home: string): ScreenPlugin[] {
   const names = listed.map((p) => p.name)
   const twice = names.find((n, i) => names.indexOf(n) !== i)
   if (twice !== undefined) throw new Error(`${path} names the screen plugin ${twice} twice`)
-  return names.includes(TMUX_SCREEN.name) ? listed : [TMUX_SCREEN, ...listed]
+  const defaults = DEFAULT_SCREENS.map((d) => listed.find((p) => p.name === d.name) ?? d)
+  const others = listed.filter((p) => !defaults.includes(p))
+  return [...defaults.slice(0, 1), ...others, ...defaults.slice(1)]
 }
 
-// Where a session shows, as its SessionStart hook found it: the plugin, its variable's value and
-// what it passes on; or, when none of the plugins' variables was set, those looked for. A session
-// with none recorded (null) opened before nod recorded screens, or without nod open's hooks.
+// Where a session shows, as its SessionStart hook or a nod command run in it found it: the plugin,
+// its variable's value and what it passes on; or, when none of the plugins' variables was set where
+// its hook ran, those looked for. A session with none recorded (null) opened before nod recorded
+// screens and ran no nod command since, or without nod open's hooks where its nod commands found
+// none (onCommand).
 const Recorded = z.union([
   z.object({ plugin: z.string(), value: z.string(), env: z.record(z.string(), z.string()) }),
   z.object({ looked: z.array(z.string()) }),
@@ -193,9 +226,10 @@ function screenIn(session: Session): Screen | null {
 
 // `nod peek p<n>` and `nod peek <helper>`, and the web page's Projects: what the terminal of the
 // project's latest session, or of its helper of that name, shows now, by the plugin its
-// SessionStart hook found. Throws why it cannot: there is no such project or session, no Claude
-// Code runs it, the plugins' file cannot be read, nod recorded no screen of it, none of the
-// plugins' variables was set where it opened, or the plugin's command failed.
+// SessionStart hook or a nod command run in it found. Throws why it cannot: there is no such
+// project or session, no Claude Code runs it, the plugins' file cannot be read, nod recorded no
+// screen of it, none of the plugins' variables was set where it opened, or the plugin's command
+// failed.
 export async function peekSession(
   home: string,
   todos: Todos,
@@ -210,21 +244,28 @@ export async function peekSession(
   // What nod open opens it by.
   const opens = helper === null ? ref : helperOpens(helper, projectId)
   if (session === null) throw new Error(`${ref} has no session: nod open ${opens} opens one`)
+  if (session.socket === null) {
+    // One whose hook ran before Claude Code had a socket runs, unknown to nod, until it says one.
+    throw new Error(
+      `nod knows of no Claude Code running ${ref}'s session: nod open ${opens} opens it, or any nod command run in it says where it takes messages if it runs`,
+    )
+  }
   if (!running(session)) {
     throw new Error(`no Claude Code runs ${ref}'s session now; nod open ${opens} opens it`)
   }
-  // First, as a file that could not be read when the session opened left only tmux looked for.
+  // First, as a file that could not be read when the session opened left only the defaults looked
+  // for.
   const plugins = screenPlugins(home)
-  const again = `/exit it and nod open ${opens} in its terminal again`
+  const again = `any nod command run in it records where it shows, as /exit and nod open ${opens} in its terminal again do`
   const screen = parseScreen(session.screen)
   if (screen === null) {
     throw new Error(
-      `nod recorded no screen of ${ref}'s session: it opened before nod recorded screens, or nod knows where it takes messages from no hook that says where it shows (claude --resume, nod session claim); ${again} records where it shows`,
+      `nod recorded no screen of ${ref}'s session: it opened before nod recorded screens, or with no hook that says where it shows (claude --resume, nod session claim) and no nod command run in it since found a screen plugin's variable; ${again} (add the plugin of its terminal to ${screensPath(home)} if it is not there, README)`,
     )
   }
   if ('looked' in screen) {
     throw new Error(
-      `none of the variables the screen plugins looked for as ${ref}'s session opened (${screen.looked.join(', ')}) was set there: add the plugin of that terminal to ${screensPath(home)} if it is not there (README), then ${again}`,
+      `none of the variables the screen plugins looked for as ${ref}'s session opened (${screen.looked.join(', ')}) was set there: add the plugin of that terminal to ${screensPath(home)} if it is not there (README); then ${again}`,
     )
   }
   try {
