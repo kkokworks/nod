@@ -105,21 +105,25 @@ test('the end of a long transcript is read back until a turn row says, past what
   expect(lastTurnOver(file)).toBeNull()
 })
 
-test('the screen plugins are tmux, Orca, WezTerm and kitty, each as screens.json has it if it names it, then its others in its order; a file that cannot be read is refused with its path', () => {
+test('the screen plugins are tmux, the others of screens.json in its order, then Orca, WezTerm and kitty, each default as the file has it if it names it; a file that cannot be read is refused with its path', () => {
   const home = tmp.make('nod-screens-')
   const file = join(home, 'screens.json')
   expect(screenPlugins(home)).toEqual(DEFAULT_SCREENS)
   expect(DEFAULT_SCREENS.map((p) => [p.name, p.env, p.pass ?? []])).toEqual([
     ['tmux', 'TMUX_PANE', ['TMUX']],
     ['orca', 'ORCA_TERMINAL_HANDLE', []],
-    ['wezterm', 'WEZTERM_PANE', []],
+    ['wezterm', 'WEZTERM_PANE', ['WEZTERM_UNIX_SOCKET']],
     ['kitty', 'KITTY_WINDOW_ID', ['KITTY_LISTEN_ON']],
   ])
   const orca = { name: 'orca', env: 'ORCA_TERMINAL_HANDLE', command: ['orca', '{}'] }
   const foot = { name: 'foot', env: 'FOOT_PANE', pass: ['FOOT_SERVER'], command: ['f', '{}'] }
   const zed = { name: 'zed', env: 'ZED_PANE', command: ['z', '{}'] }
   writeFileSync(file, JSON.stringify([zed, orca, foot]))
-  expect(screenPlugins(home)).toEqual([TMUX_SCREEN, orca, ...DEFAULT_SCREENS.slice(2), zed, foot])
+  expect(screenPlugins(home)).toEqual([TMUX_SCREEN, zed, foot, orca, ...DEFAULT_SCREENS.slice(2)])
+  // Another multiplexer, run in a terminal nod knows, is the inner one, as tmux is.
+  expect(screenOf(screenPlugins(home), { WEZTERM_PANE: '4', ZED_PANE: 'z1' })).toMatchObject({
+    plugin: 'zed',
+  })
   // Its own tmux, too, stands first, inner to any other terminal's.
   const tmux = { name: 'tmux', env: 'TMUX_PANE', command: ['tmux', 'capture-pane', '-pt', '{}'] }
   writeFileSync(file, JSON.stringify([orca, tmux]))
@@ -410,7 +414,11 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
 
   refused('p1 has no session: nod open p1 opens one', 'peek', 'p1')
   todos.addSession(p.id, 'key-a', home)
-  refused("no Claude Code runs p1's session now; nod open p1 opens it", 'peek', 'p1')
+  refused(
+    "nod knows of no Claude Code running p1's session: nod open p1 opens it, or any nod command run in it says where it takes messages if it runs",
+    'peek',
+    'p1',
+  )
   writeFileSync(socket, '')
   todos.setSocket('key-a', socket)
   refused(
@@ -423,7 +431,7 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
   expect(await hook('key-a', socket, {})).toBe('')
   expect(todos.latestSession(p.id)?.socket).toBe(socket)
   refused(
-    `none of the variables the screen plugins looked for as p1's session opened (TMUX_PANE, ORCA_TERMINAL_HANDLE, WEZTERM_PANE, KITTY_WINDOW_ID, FAKE_PANE) was set there: add the plugin of that terminal to ${plugins} if it is not there (README); then any nod command run in it records where it shows, as /exit and nod open p1 in its terminal again do`,
+    `none of the variables the screen plugins looked for as p1's session opened (TMUX_PANE, FAKE_PANE, ORCA_TERMINAL_HANDLE, WEZTERM_PANE, KITTY_WINDOW_ID) was set there: add the plugin of that terminal to ${plugins} if it is not there (README); then any nod command run in it records where it shows, as /exit and nod open p1 in its terminal again do`,
     'peek',
     'p1',
   )
@@ -506,8 +514,16 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
   expect(await hook('key-a', socket, {}, 'SessionEnd')).toBe('')
   writeFileSync(plugins, JSON.stringify([fake]))
   expect(todos.latestSession(p.id)).toMatchObject({ socket: null, screen: null })
-  refused("no Claude Code runs p1's session now; nod open p1 opens it", 'peek', 'p1')
+  refused(
+    "nod knows of no Claude Code running p1's session: nod open p1 opens it, or any nod command run in it says where it takes messages if it runs",
+    'peek',
+    'p1',
+  )
   expect(shown()[0]).toBe('  session off')
+  // One that crashed leaves its socket recorded, whose file is gone.
+  todos.setSocket('key-a', join(home, 'crashed', `${process.pid}.sock`))
+  refused("no Claude Code runs p1's session now; nod open p1 opens it", 'peek', 'p1')
+  todos.setSocket('key-a', null)
 
   // The same session again in a Claude Code with no hooks (claude --resume), in another terminal:
   // its first nod command says where it takes messages and where that terminal shows it, not the

@@ -2128,7 +2128,7 @@ function screenSession(prefix: string) {
       'WEZTERM_PANE',
       'KITTY_WINDOW_ID',
     ],
-    'KITTY_LISTEN_ON',
+    ...['KITTY_LISTEN_ON', 'WEZTERM_UNIX_SOCKET'],
   ])
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !outside.has(k))),

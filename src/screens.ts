@@ -14,10 +14,11 @@ import { clean, helperOpens } from './view'
 // into `{}` in the command's words), any others its command needs to reach the program (`pass`,
 // given to the command as they were: tmux's server socket in TMUX, say), and the command that
 // prints what that pane shows now. nod comes with those of tmux, Orca, WezTerm and kitty
-// (DEFAULT_SCREENS); the person adds others in <home>/screens.json, which come after them, and one
+// (DEFAULT_SCREENS); the person adds others in <home>/screens.json, which come after tmux, and one
 // of a default's name stands in for it, in its place. The first whose variable the session's
 // SessionStart hook, or a nod command run in it, has is where it shows (screenOf), so tmux, run in
-// another terminal's pane, is the inner one. It only reads: nothing here types into a terminal.
+// another terminal's pane, is the inner one, and so is a terminal of the file's: it may be another
+// multiplexer. It only reads: nothing here types into a terminal.
 
 const SCREEN_TIMEOUT_MS = 5000
 const Variable = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name')
@@ -41,7 +42,9 @@ export const TMUX_SCREEN: ScreenPlugin = {
 }
 
 // tmux first, as said above. Orca's command was measured reading a session's screen (README);
-// WezTerm's and kitty's are their documentation's, as neither ran here.
+// WezTerm's and kitty's are their documentation's, as neither ran here. wezterm cli goes to the
+// instance WEZTERM_UNIX_SOCKET names, when set, before it looks for a running one, so a pane
+// number is the session's instance's as TMUX makes it the session's tmux server's.
 export const DEFAULT_SCREENS: ScreenPlugin[] = [
   TMUX_SCREEN,
   {
@@ -52,6 +55,7 @@ export const DEFAULT_SCREENS: ScreenPlugin[] = [
   {
     name: 'wezterm',
     env: 'WEZTERM_PANE',
+    pass: ['WEZTERM_UNIX_SOCKET'],
     command: ['wezterm', 'cli', 'get-text', '--pane-id', '{}'],
   },
   {
@@ -64,8 +68,9 @@ export const DEFAULT_SCREENS: ScreenPlugin[] = [
 
 export const screensPath = (home: string): string => join(home, 'screens.json')
 
-// The plugins in the order they are looked for: the defaults, each as the file has it if it names
-// it, then the file's others in its order. A file that cannot be read throws, with its path.
+// The plugins in the order they are looked for: tmux, the file's others in its order, then the
+// other defaults; each default as the file has it if it names it. A file that cannot be read
+// throws, with its path.
 export function screenPlugins(home: string): ScreenPlugin[] {
   const path = screensPath(home)
   let listed: ScreenPlugin[] = []
@@ -78,7 +83,8 @@ export function screenPlugins(home: string): ScreenPlugin[] {
   const twice = names.find((n, i) => names.indexOf(n) !== i)
   if (twice !== undefined) throw new Error(`${path} names the screen plugin ${twice} twice`)
   const defaults = DEFAULT_SCREENS.map((d) => listed.find((p) => p.name === d.name) ?? d)
-  return [...defaults, ...listed.filter((p) => !defaults.includes(p))]
+  const others = listed.filter((p) => !defaults.includes(p))
+  return [...defaults.slice(0, 1), ...others, ...defaults.slice(1)]
 }
 
 // Where a session shows, as its SessionStart hook or a nod command run in it found it: the plugin,
@@ -238,6 +244,12 @@ export async function peekSession(
   // What nod open opens it by.
   const opens = helper === null ? ref : helperOpens(helper, projectId)
   if (session === null) throw new Error(`${ref} has no session: nod open ${opens} opens one`)
+  if (session.socket === null) {
+    // One whose hook ran before Claude Code had a socket runs, unknown to nod, until it says one.
+    throw new Error(
+      `nod knows of no Claude Code running ${ref}'s session: nod open ${opens} opens it, or any nod command run in it says where it takes messages if it runs`,
+    )
+  }
   if (!running(session)) {
     throw new Error(`no Claude Code runs ${ref}'s session now; nod open ${opens} opens it`)
   }
