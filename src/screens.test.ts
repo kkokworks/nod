@@ -227,12 +227,14 @@ test('a plugin’s command runs in a process group of its own, while this proces
   writeFileSync(gate, '')
   expect(await read).toBe('read\n')
   // A process that exits mid-read takes the command with it: its write end of `hold` closes, and
-  // the reader of it ends. `ready` says the command is past opening it.
+  // the reader of it ends. `ready` says the command is past opening it. It execs sleep rather than
+  // forking it: a child forked as the group's SIGKILL comes can miss it (macOS, 5 to 8 runs in 30)
+  // and hold `hold` for its 30 seconds.
   const [hold, ready] = [join(dir, 'hold'), join(dir, 'ready')]
   for (const fifo of [hold, ready]) expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
   const reader = Bun.spawn(['cat', hold], { stdout: 'ignore' })
   const script = join(dir, 'exits.ts')
-  const command = ['sh', '-c', 'exec 3>"$0"; echo ready > "$1"; sleep 30', hold, ready]
+  const command = ['sh', '-c', 'exec 3>"$0"; echo ready > "$1"; exec sleep 30', hold, ready]
   writeFileSync(
     script,
     `import { readScreen } from ${JSON.stringify(resolve(import.meta.dir, 'screens.ts'))}
@@ -243,8 +245,7 @@ process.exit(0)
   )
   expect(await Bun.spawn(['bun', script]).exited).toBe(0)
   expect(await reader.exited).toBe(0)
-  // A Bun process it starts can take seconds where other work runs.
-}, 20_000)
+})
 
 test('a plugin’s command that ignores SIGTERM ends as a SIGTERM ends this process, which has a handler of its own as the web page’s server does', async () => {
   const dir = tmp.make('nod-screen-term-')
@@ -255,7 +256,8 @@ test('a plugin’s command that ignores SIGTERM ends as a SIGTERM ends this proc
   const command = [
     'sh',
     '-c',
-    'trap "" TERM; exec 3>"$0"; echo ready > "$1"; sleep 30',
+    // sleep keeps SIGTERM ignored, and is exec'd as above.
+    'trap "" TERM; exec 3>"$0"; echo ready > "$1"; exec sleep 30',
     hold,
     ready,
   ]
@@ -275,7 +277,7 @@ console.log('reading')
   server.kill('SIGTERM')
   await server.exited
   expect(await reader.exited).toBe(0)
-}, 20_000)
+})
 
 // A session as nod open records it, with a socket named as Claude Code names its own.
 const session = (socket: string | null, screen: object | null = null): Session => ({

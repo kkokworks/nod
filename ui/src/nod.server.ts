@@ -76,8 +76,9 @@ export type SessionLine = {
 export type Overview = {
   decisions: OpenDecision[]
   // Tasks by the project of the todo they do, with the project's sessions. What needs the person
-  // comes first, in a group and between groups; the tasks in no project come last, and a project
-  // with no task here shows only while a session of it runs, after those with tasks.
+  // comes first, in a group and between groups; the tasks in no project come after the others with
+  // tasks. A project with no task here is in only while a session of it runs, after every group
+  // with tasks, for the sidebar (the home page leaves it out).
   groups: { project: Project | null; tasks: TaskRow[]; sessions: SessionLine[] }[]
   // What gc collected, which `nod ls` lists only with --all.
   collected: Shown<TaskRow>

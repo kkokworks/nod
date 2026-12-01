@@ -92,6 +92,7 @@ const todos = await import('./routes/todos_.$id')
 const { TodoRow, UndoBar } = await import('./todo-parts')
 const { Search } = await import('./search')
 const projects = await import('./routes/projects')
+const start = await import('./routes/index')
 const focus = await import('./routes/focus')
 const settings = await import('./routes/settings')
 const settingsPages = [
@@ -2319,6 +2320,68 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
     if (configBefore === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = configBefore
     writeFileSync(plugins, '[]')
+  }
+})
+
+test('the home page lists the groups with tasks alone: a project whose sessions alone run is the sidebar’s, and with only such there are no tasks', async () => {
+  const watching = {
+    project: { id: 9001, title: 'Watching from afar' },
+    tasks: [],
+    sessions: [{ kind: 'helper', name: 'farwatcher', turn: 'on', screen: null }],
+  }
+  const shipping = {
+    project: { id: 9002, title: 'Shipping soon' },
+    tasks: [
+      {
+        id: 9003,
+        status: 'running',
+        title: 'ship it',
+        note: '',
+        issue: null,
+        todoId: null,
+        retroId: null,
+        projectId: 9002,
+      },
+    ],
+    sessions: [],
+  }
+  let groups: unknown[] = [watching]
+  // The real sidebar beside the real home page, the ledger's stats with these groups.
+  const top = R.createRootRoute({
+    loader: () => ({ ...sidebarData(), decisions: [], groups }),
+    component: shell.Route.options.component,
+  } as never) as unknown as AnyRoute
+  const app = R.createRouter({
+    routeTree: top.addChildren([
+      R.createRoute({
+        getParentRoute: () => top,
+        path: '/',
+        component: start.Route.options.component,
+      } as never),
+    ]),
+    history: R.createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  const box = document.body.appendChild(document.createElement('div'))
+  const own = createRoot(box)
+  const sections = () => [...box.querySelectorAll('.main .section')].map((s) => s.textContent)
+  const side = () =>
+    [...box.querySelectorAll('.sidebar details.side-group summary')].map((s) => s.textContent)
+  try {
+    await act(async () => own.render(<R.RouterProvider router={app as never} />))
+    await settle()
+    expect(sections()).toEqual(['Tasks0', 'Stats'])
+    expect(box.querySelector('.main')?.textContent).toContain(
+      'No tasks. Hand work over with nod add.',
+    )
+    expect(side()).toEqual(['Watching from afar'])
+    groups = [shipping, watching]
+    await act(() => app.invalidate())
+    await settle()
+    expect(sections()).toEqual(['Shipping soon1', 'Stats'])
+    expect(side()).toEqual(['Shipping soon', 'Watching from afar'])
+  } finally {
+    act(() => own.unmount())
+    box.remove()
   }
 })
 
