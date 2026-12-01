@@ -81,9 +81,19 @@ export function describeRule(rule: AccountRule): string {
 // Where Claude Code keeps the transcript of session `sessionId` in the config dir `config`; null for
 // nowhere. It keeps one folder per working directory in projects/, named by a rule of its own
 // (2.1.309: each character but a letter or digit turned into `-`, and a hash past 200 characters),
-// so nod looks for the session's ID, which is in no other folder, in all of them.
-export function transcriptPath(config: string | null, sessionId: string): string | null {
+// so nod looks for the session's ID, which is in no other folder, in all of them. Given `cwd`, where
+// the session was opened, it looks in the folder of that name first: the web page looks for each
+// session that runs every few seconds, and going through every folder took ~0.7 ms (645 folders).
+export function transcriptPath(
+  config: string | null,
+  sessionId: string,
+  cwd?: string,
+): string | null {
   const projects = join(config ?? join(homedir(), '.claude'), 'projects')
+  if (cwd !== undefined) {
+    const named = join(projects, folderName(cwd), `${sessionId}.jsonl`)
+    if (existsSync(named)) return named
+  }
   if (!existsSync(projects)) return null
   const folder = readdirSync(projects).find((f) =>
     existsSync(join(projects, f, `${sessionId}.jsonl`)),
@@ -111,9 +121,12 @@ export function openedIn(config: string | null, sessionId: string): string | nul
 // in `cwd`, transcripts (transcriptPath says the rule) and temp files (claude-tmp.ts) alike. Any
 // hash past 200 characters matches.
 export function namedAfter(folder: string, cwd: string): boolean {
-  const name = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+  const name = folderName(cwd)
   return name === folder || (name.length > 200 && folder.startsWith(name.slice(0, 200)))
 }
+
+// The name before any hash (namedAfter).
+const folderName = (cwd: string): string => cwd.replace(/[^a-zA-Z0-9]/g, '-')
 
 // Claude Code (2.1.332) opens its diff panel on its own in a new session, in a full-screen terminal
 // of a git repo at least 144 columns wide, unless its global config says `diffSidebarOpen`: false
