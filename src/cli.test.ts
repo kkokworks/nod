@@ -17,6 +17,7 @@ import { projectFolder, tempFolder } from '../test/projects'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
 import { workspaceOf } from './place'
+import { DEFAULT_SCREENS } from './screens'
 import { BOARD, openMcp, openSettings } from './settings'
 import { OPEN_ROLES, Todos } from './todos'
 
@@ -24,6 +25,9 @@ const tmp = tempDirs()
 afterAll(tmp.removeAll)
 
 const cli = resolve(import.meta.dir, 'cli.ts')
+// The default screen plugins' variables, which the terminal these tests run in may set: a session
+// a nod command records would show there.
+const TERMINAL_VARS = DEFAULT_SCREENS.flatMap((d) => [d.env, ...(d.pass ?? [])])
 
 test('the decision list with --issue keeps to those issues, so roots split the work', () => {
   const home = tmp.make('nod-issue-')
@@ -713,6 +717,7 @@ test('nod session claim gives the Claude session it runs in a role and a name, i
     CLAUDE_CODE_MESSAGING_SOCKET: _____,
     ...shell
   } = process.env
+  for (const key of TERMINAL_VARS) delete shell[key]
   const run = (cwd: string, env: Record<string, string>, ...args: string[]) => {
     const r = Bun.spawnSync(['bun', cli, 'session', 'claim', ...args], {
       cwd,
@@ -814,6 +819,7 @@ test("nod session claim <name> --role helper --project makes the Claude session 
     CLAUDE_CODE_MESSAGING_SOCKET: _____,
     ...shell
   } = process.env
+  for (const key of TERMINAL_VARS) delete shell[key]
   const env = {
     ...shell,
     NOD_HOME: home,
@@ -944,6 +950,7 @@ test("nod session claim <project> makes the Claude session it runs in the projec
     CLAUDE_CODE_MESSAGING_SOCKET: _____,
     ...shell
   } = process.env
+  for (const key of TERMINAL_VARS) delete shell[key]
   const env = {
     ...shell,
     NOD_HOME: home,
