@@ -1,11 +1,18 @@
-import { createFileRoute, useLocation } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { createFileRoute, useLocation, useNavigate } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
+import type { SessionLine } from '../nod.server'
 import { keep } from '../parts'
 import { changeProject, getProjects, getSessionScreen, newProject } from '../todo-fns'
 import { Section, TodoRow, useChange } from '../todo-parts'
-import type { ProjectsPage, ScreenRead, SessionLine } from '../todos.server'
+import type { ProjectsPage, ScreenRead } from '../todos.server'
+
+// `session`: the name of a session of the project the hash picks (p<n> for its own, as nod peek
+// takes it), whose screen opens as the page does: the sidebar's session lines link here.
+type Search = { session?: string }
 
 export const Route = createFileRoute('/projects')({
+  validateSearch: (s: Record<string, unknown>): Search =>
+    typeof s.session === 'string' ? { session: s.session } : {},
   loader: (ctx) => keep(ctx, () => getProjects()),
   component: ProjectsView,
 })
@@ -91,11 +98,15 @@ function ProjectCard({ p, today }: { p: ProjectsPage['projects'][number]; today:
 }
 
 // A session of the project as nod project shows it, and its screen as nod peek reads it, which
-// opens below the row and reads again only when asked (Refresh).
+// opens below the row and reads again only when asked (Refresh), or as the sidebar's line of it
+// leads here.
 function SessionRow({ project, s }: { project: number; s: SessionLine }) {
   const [read, setRead] = useState<ScreenRead | null>(null)
   const [shown, setShown] = useState(false)
   const [busy, setBusy] = useState(false)
+  const navigate = useNavigate()
+  const linked = Route.useSearch({ select: (q) => q.session === s.name })
+  const picked = useLocation({ select: (l) => l.hash === `p${project}` }) && linked
   // The latest read asked for: one answered after a later one does not take its place.
   const asked = useRef(0)
   const load = async () => {
@@ -112,6 +123,12 @@ function SessionRow({ project, s }: { project: number; s: SessionLine }) {
     setRead(got)
     setBusy(false)
   }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read once each time a link picks it, not as load is made anew
+  useEffect(() => {
+    if (!picked) return
+    setShown(true)
+    void load()
+  }, [picked])
   const kind = s.kind === 'project' ? 'project session' : 'helper'
   return (
     <div className="todo-row session-row">
@@ -128,6 +145,10 @@ function SessionRow({ project, s }: { project: number; s: SessionLine }) {
             onClick={() => {
               setShown(!shown)
               if (!shown) void load()
+              // Hidden, the link no longer opens it, so the sidebar's line of it opens it again.
+              else if (linked) {
+                void navigate({ to: '/projects', search: {}, hash: `p${project}`, replace: true })
+              }
             }}
           >
             {shown ? 'Hide screen' : 'Screen'}

@@ -100,7 +100,13 @@ const settingsPages = [
   [await import('./routes/settings.orchestrators'), '/orchestrators'],
   [await import('./routes/settings.relays'), '/relays'],
 ] as const
-const { home, ledger, orchestrators, relays } = await import('./nod.server')
+const {
+  home,
+  ledger,
+  orchestrators,
+  overview: sidebarData,
+  relays,
+} = await import('./nod.server')
 const { projectsPage, sessionScreen } = await import('./todos.server')
 const { Failed, localTime, NotFound } = await import('./parts')
 const { RETRY_MS, TERMINAL } = await import('./terminal')
@@ -2105,6 +2111,212 @@ test('Projects shows how each project’s session and helpers stand, as nod proj
       { project: unopened.id, helper: null },
     ])
   } finally {
+    if (configBefore === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = configBefore
+    writeFileSync(plugins, '[]')
+  }
+})
+
+test('the sidebar shows each project’s session and helpers above its tasks, set in and unnumbered, in Projects’ words; a line opens its screen on Projects; a project with no task shows while a session of it runs', async () => {
+  const todos = new Todos(ledger)
+  const dir = tmp.make('nod-ui-side-')
+  // Terminals of their own, whose panes show what the files of those names hold.
+  const panes = join(dir, 'panes')
+  mkdirSync(panes)
+  writeFileSync(join(panes, 'pane-ship'), 'shipping screen\n')
+  writeFileSync(join(panes, 'pane-watch'), 'watching screen\n')
+  const printer = join(dir, 'fake-term')
+  writeFileSync(printer, `#!/bin/sh\ncat "${panes}/$1"\n`, { mode: 0o755 })
+  const plugins = join(home, 'screens.json')
+  writeFileSync(
+    plugins,
+    JSON.stringify([{ name: 'fake', env: 'FAKE_PANE', command: [printer, '{}'] }]),
+  )
+  // The Claude account nod open's sessions are in, with no transcript of them.
+  const configBefore = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = join(dir, 'account')
+  // Running as this process does, at a socket of its own, in the terminal of that pane.
+  const on = (key: string, pane: string) => {
+    mkdirSync(join(dir, key))
+    const socket = join(dir, key, `${process.pid}.sock`)
+    writeFileSync(socket, '')
+    todos.setSocket(key, socket, undefined, JSON.stringify({ plugin: 'fake', value: pane, env: {} }))
+  }
+  const brief = {
+    brief: 'x',
+    repo: null,
+    branch: null,
+    checkCmd: null,
+    model: null,
+    after: [],
+    issue: null,
+  }
+  // The real sidebar beside the real Projects page, each loaded from the ledger, and a screen read
+  // as the server reads it.
+  const top = R.createRootRoute({
+    loader: () => sidebarData(),
+    component: shell.Route.options.component,
+  } as never) as unknown as AnyRoute
+  const app = R.createRouter({
+    routeTree: top.addChildren([
+      R.createRoute({
+        getParentRoute: () => top,
+        path: '/projects',
+        validateSearch: projects.Route.options.validateSearch,
+        loader: () => projectsPage(),
+        component: projects.Route.options.component,
+      } as never),
+    ]),
+    history: R.createMemoryHistory({ initialEntries: ['/'] }),
+    defaultNotFoundComponent: () => <p className="here">page</p>,
+  })
+  const box = document.body.appendChild(document.createElement('div'))
+  const own = createRoot(box)
+  try {
+    const [ship, watch, ended, fresh] = ['Shipping', 'Watching', 'Wound down', 'Fresh'].map(
+      (title) => todos.addProject({ title, outcome: null }, 'human'),
+    )
+    if (!ship || !watch || !ended || !fresh) throw new Error('no project')
+    todos.delegateNew(brief, ship.id, 'human')
+    todos.delegateNew(brief, fresh.id, 'human')
+    todos.addSession(ship.id, 'side-ship', dir)
+    on('side-ship', 'pane-ship')
+    todos.addSession({ role: 'helper', name: 'scribe', project: ship.id }, 'side-scribe', dir)
+    // No session of its own, and no task: its helper alone runs.
+    todos.addSession({ role: 'helper', name: 'watcher', project: watch.id }, 'side-watch', dir)
+    on('side-watch', 'pane-watch')
+    // No task, and its session ended.
+    todos.addSession(ended.id, 'side-ended', dir)
+
+    let reading: Promise<unknown> = Promise.resolve()
+    const asked: unknown[] = []
+    answer = (data) => {
+      asked.push(data)
+      reading = sessionScreen(data as never)
+      return reading
+    }
+    await act(async () => own.render(<R.RouterProvider router={app as never} />))
+    await settle()
+
+    const groups = () => [...box.querySelectorAll('.sidebar details.side-group')]
+    const group = (title: string) =>
+      groups().find((g) => g.querySelector('summary')?.textContent === title)
+    const lines = (title: string) =>
+      [...(group(title)?.querySelectorAll('a.side-item') ?? [])].map((a) => ({
+        session: a.classList.contains('side-session'),
+        text: a.querySelector('.side-text')?.textContent,
+        numbered: a.querySelector('.side-id') !== null,
+        dot: a.querySelector('.dot') !== null,
+        state: a.querySelector('.chip')?.textContent ?? null,
+        lit: a.querySelector('.chip.running') !== null,
+      }))
+    const session = (text: string, state: string) => ({
+      session: true,
+      text,
+      numbered: false,
+      dot: false,
+      state,
+      lit: state.startsWith('on'),
+    })
+    const task = { session: false, numbered: true, dot: true, state: null, lit: false }
+    // Above the project's tasks; none for a project whose session nod open never opened.
+    expect(lines('Shipping')).toEqual([
+      session('project session', 'on'),
+      session('scribe helper', 'off'),
+      { ...task, text: expect.stringContaining(' x') },
+    ])
+    expect(lines('Fresh')).toEqual([{ ...task, text: expect.stringContaining(' x') }])
+    expect(lines('Watching')).toEqual([session('watcher helper', 'on')])
+    expect(group('Wound down')).toBeUndefined()
+    // After the groups with tasks.
+    const titles = groups().map((g) => g.querySelector('summary')?.textContent)
+    expect(titles.indexOf('Watching')).toBeGreaterThan(titles.indexOf('Shipping'))
+    expect(titles.indexOf('Watching')).toBeGreaterThan(titles.indexOf('Fresh'))
+    expect(asked).toEqual([])
+
+    const link = (title: string, text: string) => {
+      const a = [...(group(title)?.querySelectorAll('a.side-session') ?? [])].find(
+        (l) => l.querySelector('.side-text')?.textContent === text,
+      )
+      if (a === undefined) throw new Error(`no ${text} in ${title}`)
+      return a as HTMLAnchorElement
+    }
+    const follow = async (a: HTMLAnchorElement) => {
+      act(() => a.click())
+      await settle()
+      await act(() => reading)
+      await settle()
+    }
+    const where = () => {
+      const { pathname, search, hash } = app.state.location
+      return { pathname, search, hash }
+    }
+    const peek = (project: number, name: string) => {
+      const row = [...(box.querySelector(`#p${project}`)?.querySelectorAll('.session-row') ?? [])].find(
+        (r) => r.querySelector('.todo-title')?.textContent === name,
+      )
+      const w = row?.querySelector('.window.peek')
+      return w === undefined || w === null
+        ? null
+        : {
+            title: w.querySelector('.window-title')?.textContent,
+            screen: w.querySelector('pre.screen')?.textContent ?? null,
+            why: w.querySelector('.banner')?.textContent ?? null,
+          }
+    }
+    const lit = (a: HTMLAnchorElement) => a.classList.contains('active')
+
+    // The project's own session: to its project on Projects, its screen open.
+    const shipLink = link('Shipping', 'project session')
+    expect(shipLink.getAttribute('href')).toBe(`/projects?session=p${ship.id}#p${ship.id}`)
+    await follow(shipLink)
+    expect(where()).toEqual({
+      pathname: '/projects',
+      search: { session: `p${ship.id}` },
+      hash: `p${ship.id}`,
+    })
+    expect(box.querySelector(`#p${ship.id}`)?.classList.contains('picked')).toBe(true)
+    expect(peek(ship.id, `p${ship.id}`)).toEqual({
+      title: `p${ship.id} · project session`,
+      screen: 'shipping screen',
+      why: null,
+    })
+    expect(peek(ship.id, 'scribe')).toBeNull()
+    expect(lit(link('Shipping', 'project session'))).toBe(true)
+    // Hidden, the address no longer opens it, and the line opens it again.
+    const hide = [...box.querySelectorAll(`#p${ship.id} .session-row button`)].find(
+      (b) => b.textContent === 'Hide screen',
+    )
+    act(() => (hide as HTMLButtonElement | undefined)?.click())
+    await settle()
+    expect(peek(ship.id, `p${ship.id}`)).toBeNull()
+    expect(where()).toEqual({ pathname: '/projects', search: {}, hash: `p${ship.id}` })
+    expect(lit(link('Shipping', 'project session'))).toBe(false)
+    writeFileSync(join(panes, 'pane-ship'), 'shipping, later\n')
+    await follow(link('Shipping', 'project session'))
+    expect(peek(ship.id, `p${ship.id}`)?.screen).toBe('shipping, later')
+
+    // A helper, from a project with no task, and one that is off, with why it has no screen.
+    await follow(link('Watching', 'watcher helper'))
+    expect(where().hash).toBe(`p${watch.id}`)
+    expect(peek(watch.id, 'watcher')).toEqual({
+      title: `watcher · helper of p${watch.id}`,
+      screen: 'watching screen',
+      why: null,
+    })
+    await follow(link('Shipping', 'scribe helper'))
+    expect(peek(ship.id, 'scribe')?.why).toBe(
+      `no Claude Code runs scribe's session now; nod open 'scribe' --role helper --project p${ship.id} opens it`,
+    )
+    expect(asked).toEqual([
+      { project: ship.id, helper: null },
+      { project: ship.id, helper: null },
+      { project: watch.id, helper: 'watcher' },
+      { project: ship.id, helper: 'scribe' },
+    ])
+  } finally {
+    act(() => own.unmount())
+    box.remove()
     if (configBefore === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = configBefore
     writeFileSync(plugins, '[]')

@@ -1083,6 +1083,20 @@ export class Todos {
     )
   }
 
+  // The projects with a session, their own or a helper, that said where it takes messages and did
+  // not end since: those a Claude Code may run now (running tells), as the web page's sidebar looks.
+  projectsWithSockets(): number[] {
+    return this.run(
+      q
+        .selectFrom('sessions')
+        .innerJoin('projectSessions', 'projectSessions.sessionId', 'sessions.id')
+        .select('projectSessions.projectId')
+        .distinct()
+        .where('sessions.socket', 'is not', null)
+        .orderBy('projectSessions.projectId'),
+    ).map((r) => r.projectId)
+  }
+
   // The project a session (by its row) is of, its own or as a helper; null for one of no project.
   private sessionProject(id: number): number | null {
     const row = this.first(

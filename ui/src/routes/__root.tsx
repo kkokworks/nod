@@ -12,7 +12,7 @@ import { type ReactNode, type Ref, useEffect, useRef } from 'react'
 import { BUILD } from '../build'
 import { FindBar } from '../find'
 import { bindKeys, ignoreOnPage, KEYS } from '../keys'
-import { type Overview, overview } from '../nod.server'
+import { type Overview, overview, type SessionLine } from '../nod.server'
 import { SHOW_STORED, Splitter } from '../panes'
 import { Failed, keep, keepShown, TaskId, TaskItem, useStale } from '../parts'
 import { Search } from '../search'
@@ -220,6 +220,28 @@ function NavIcon({ name }: { name: keyof typeof ICONS }) {
   )
 }
 
+// A session of the project, above its tasks and apart from them: set in, with no number and no
+// dot, its state as the Projects page shows it. It leads there with its screen open. A project
+// whose session nod open never opened has no line: the Projects page says how to open one.
+function SessionItem({ project, s }: { project: number; s: SessionLine }) {
+  if (s.turn === 'none') return null
+  return (
+    <Link
+      to="/projects"
+      search={{ session: s.name }}
+      hash={`p${project}`}
+      className="side-item side-session"
+      activeProps={{ className: 'active' }}
+    >
+      <span className="side-text">
+        {s.kind === 'project' ? 'project session' : s.name}
+        {s.kind === 'helper' && <small className="muted"> helper</small>}
+      </span>
+      <span className={s.turn.startsWith('on') ? 'chip running' : 'chip'}>{s.turn}</span>
+    </Link>
+  )
+}
+
 // What the sidebar lists while its data fails to load.
 const NOTHING: Pick<Overview, 'decisions' | 'groups' | 'collected' | 'inbox'> = {
   decisions: [],
@@ -315,6 +337,8 @@ function Sidebar({ data }: { data: Overview | null }) {
       {groups.map((g) => (
         <details key={g.project?.id ?? 0} className="side-group" open>
           <summary className="side-label">{g.project?.title ?? 'No project'}</summary>
+          {g.project !== null &&
+            g.sessions.map((s) => <SessionItem key={s.name} project={g.project?.id ?? 0} s={s} />)}
           {g.tasks.map((t) => (
             <TaskItem key={t.id} t={t} />
           ))}

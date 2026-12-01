@@ -3,7 +3,7 @@
 import { type CalendarEvent, readEvents } from '../../src/calendar'
 import { localDay, REPEATS } from '../../src/days'
 import { message } from '../../src/proc'
-import { peekSession, type SessionStand, sessionStand } from '../../src/screens'
+import { peekSession } from '../../src/screens'
 import {
   cleared,
   oneOf,
@@ -21,7 +21,16 @@ import {
 import type { Trust } from '../../src/trust'
 import { changeText } from '../../src/view'
 import type { DoneShown, RawEdit, RawProjectEdit, SessionRef } from './input'
-import { ACTOR, collected, home, ledger, type Shown, type TaskRow } from './nod.server'
+import {
+  ACTOR,
+  collected,
+  home,
+  ledger,
+  type SessionLine,
+  type Shown,
+  sessionLines,
+  type TaskRow,
+} from './nod.server'
 
 // Reading the calendar launches an app, and the pages reload every few seconds.
 const CALENDAR_TTL_MS = 5 * 60_000
@@ -78,15 +87,6 @@ export type FocusPage = {
   next: TodoItem[]
   // Next actions that start after today, the soonest first.
   upcoming: TodoItem[]
-}
-
-// A session nod open opened for a project: its own (named p<n>, as nod peek takes it) or a helper,
-// standing as nod project shows it (sessionStand); `none` for a project with no session of its own.
-export type SessionLine = {
-  kind: 'project' | 'helper'
-  name: string
-  turn: SessionStand['turn'] | 'none'
-  screen: string | null
 }
 
 export type ProjectsPage = {
@@ -210,23 +210,9 @@ export function projectsPage(): ProjectsPage {
           day: null,
         })
         .map(item),
-      sessions: sessionLines(p.id),
+      sessions: sessionLines(todos, p.id),
     })),
   }
-}
-
-// The project's own session first, then its helpers by name.
-function sessionLines(projectId: number): SessionLine[] {
-  const own = todos.latestSession(projectId)
-  const project: SessionLine = {
-    kind: 'project',
-    name: `p${projectId}`,
-    ...(own === null ? { turn: 'none', screen: null } : sessionStand(own)),
-  }
-  const helpers = todos
-    .helperSessions(projectId)
-    .map((s): SessionLine => ({ kind: 'helper', name: s.name, ...sessionStand(s) }))
-  return [project, ...helpers]
 }
 
 // `nod peek p<n>` or `nod peek <helper>` of the project, which runs the screen plugin's command in
