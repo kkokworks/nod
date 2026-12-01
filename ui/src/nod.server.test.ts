@@ -186,10 +186,14 @@ test("the sidebar's groups carry each project's sessions, and a project with no 
     issue: null,
   }
   try {
-    const [busy, alone, ended, unopened] = ['Busy', 'Alone', 'Ended', 'Unopened'].map((title) =>
-      todos.addProject({ title, outcome: null }, 'human'),
-    )
-    if (!busy || !alone || !ended || !unopened) throw new Error('no project')
+    const [busy, alone, ended, crashed, unopened] = [
+      'Busy',
+      'Alone',
+      'Ended',
+      'Crashed',
+      'Unopened',
+    ].map((title) => todos.addProject({ title, outcome: null }, 'human'))
+    if (!busy || !alone || !ended || !crashed || !unopened) throw new Error('no project')
     todos.delegateNew(brief, busy.id, 'human')
     todos.delegateNew(brief, unopened.id, 'human')
     ledger.add(brief)
@@ -202,6 +206,12 @@ test("the sidebar's groups carry each project's sessions, and a project with no 
     todos.addSession(ended.id, 'server-ended', dir)
     on('server-ended')
     todos.setSocket('server-ended', null)
+    // Its Claude Code crashed, leaving its socket's file named after a process that ended.
+    todos.addSession(crashed.id, 'server-crashed', dir)
+    const gone = Bun.spawnSync(['true']).pid
+    mkdirSync(join(dir, 'server-crashed'))
+    writeFileSync(join(dir, 'server-crashed', `${gone}.sock`), '')
+    todos.setSocket('server-crashed', join(dir, 'server-crashed', `${gone}.sock`))
 
     const groups = () => overview().groups
     const of = (id: number) => groups().find((g) => g.project?.id === id)
@@ -221,6 +231,7 @@ test("the sidebar's groups carry each project's sessions, and a project with no 
       ],
     })
     expect(of(ended.id)).toBeUndefined()
+    expect(of(crashed.id)).toBeUndefined()
     // After every group with tasks, the one of no project too.
     const ids = groups().map((g) => g.project?.id ?? null)
     expect(ids.indexOf(alone.id)).toBe(ids.length - 1)

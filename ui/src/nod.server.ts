@@ -13,7 +13,7 @@ import {
 } from '../../src/ledger'
 import { sessionName } from '../../src/place'
 import { runLine } from '../../src/runs'
-import { type SessionStand, sessionStand } from '../../src/screens'
+import { running, type SessionStand, sessionStand } from '../../src/screens'
 import { Tmux } from '../../src/tmux'
 import {
   type Found,
@@ -116,9 +116,11 @@ export function overview(): Overview {
   const live = terminals.sessions()
   const rows = tasks.filter((t) => t.collectedAt === null).map((t) => row(todos, t, live))
   const grouped = Map.groupBy(rows, (t) => t.projectId)
-  // Only those that may run are looked at, not every project (docs/design.md, 「웹 화면 왼쪽 목록의
-  // 세션」).
-  for (const id of todos.projectsWithSockets()) if (!grouped.has(id)) grouped.set(id, [])
+  // Only those with a session that runs are looked at, not every project, nor each whose crashed
+  // Claude Code left its socket (docs/design.md, 「웹 화면 왼쪽 목록의 세션」).
+  for (const s of todos.socketSessions().filter(running)) {
+    if (!grouped.has(s.projectId)) grouped.set(s.projectId, [])
+  }
   // Math.min of no task is Infinity: a group of sessions alone goes after those with tasks, and two
   // of them (NaN) by their projects.
   const first = (g: { tasks: TaskRow[] }) => Math.min(...g.tasks.map(rank))
