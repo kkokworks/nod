@@ -159,7 +159,7 @@ export function sessionStand(
   if (!running(session)) return { turn: 'off', screen: null }
   let over: boolean | null = null
   try {
-    const path = transcriptPath(config, session.sessionKey)
+    const path = transcriptPath(config, session.sessionKey, session.cwd)
     over = path === null ? null : lastTurnOver(path)
   } catch (error) {
     console.error(

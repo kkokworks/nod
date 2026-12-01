@@ -13,6 +13,7 @@ import {
 } from '../../src/ledger'
 import { sessionName } from '../../src/place'
 import { runLine } from '../../src/runs'
+import { running, type SessionStand, sessionStand } from '../../src/screens'
 import { Tmux } from '../../src/tmux'
 import {
   type Found,
@@ -63,11 +64,22 @@ export type Shown<T> = { items: T[]; total: number }
 // The sidebar's collected tasks; the rest are on the Done page.
 const SIDE_COLLECTED = 20
 
+// A session nod open opened for a project: its own (named p<n>, as nod peek takes it) or a helper,
+// standing as nod project shows it (sessionStand); `none` for a project with no session of its own.
+export type SessionLine = {
+  kind: 'project' | 'helper'
+  name: string
+  turn: SessionStand['turn'] | 'none'
+  screen: string | null
+}
+
 export type Overview = {
   decisions: OpenDecision[]
-  // Tasks by the project of the todo they do. What needs the person comes first, in a group and
-  // between groups; the tasks in no project come last.
-  groups: { project: Project | null; tasks: TaskRow[] }[]
+  // Tasks by the project of the todo they do, with the project's sessions. What needs the person
+  // comes first, in a group and between groups; the tasks in no project come after the others with
+  // tasks. A project with no task here is in only while a session of it runs, after every group
+  // with tasks, for the sidebar (the home page leaves it out).
+  groups: { project: Project | null; tasks: TaskRow[]; sessions: SessionLine[] }[]
   // What gc collected, which `nod ls` lists only with --all.
   collected: Shown<TaskRow>
   stats: Stats
@@ -103,19 +115,30 @@ export function overview(): Overview {
   const tasks = ledger.list()
   const live = terminals.sessions()
   const rows = tasks.filter((t) => t.collectedAt === null).map((t) => row(todos, t, live))
+  const grouped = Map.groupBy(rows, (t) => t.projectId)
+  // Only those with a session that runs are looked at, not every project, nor each whose crashed
+  // Claude Code left its socket (docs/design.md, 「웹 화면 왼쪽 목록의 세션」).
+  for (const s of todos.socketSessions().filter(running)) {
+    if (!grouped.has(s.projectId)) grouped.set(s.projectId, [])
+  }
+  // Math.min of no task is Infinity: a group of sessions alone goes after those with tasks, and two
+  // of them (NaN) by their projects.
+  const first = (g: { tasks: TaskRow[] }) => Math.min(...g.tasks.map(rank))
   return {
     decisions: ledger.openDecisions().map((d) => {
       const t = ledger.get(d.taskId)
       return { ...d, brief: t.brief, issue: t.issue, todoId: t.todoId, retroId: t.retroId }
     }),
-    groups: [...Map.groupBy(rows, (t) => t.projectId)]
+    groups: [...grouped]
       .map(([id, ts]) => ({
         project: id === null ? null : todos.project(id),
         tasks: ts.sort((a, b) => rank(a) - rank(b)),
+        sessions: id === null ? [] : sessionLines(todos, id),
       }))
+      .filter((g) => g.tasks.length > 0 || g.sessions.some((s) => s.turn.startsWith('on')))
       .sort(
         (a, b) =>
-          Math.min(...a.tasks.map(rank)) - Math.min(...b.tasks.map(rank)) ||
+          first(a) - first(b) ||
           Number(a.project === null) - Number(b.project === null) ||
           (a.project?.id ?? 0) - (b.project?.id ?? 0),
       ),
@@ -129,6 +152,21 @@ export function overview(): Overview {
     }).length,
     build: BUILD,
   }
+}
+
+// The project's own session first, then its helpers by name: on the Projects page, and in the
+// sidebar under the project.
+export function sessionLines(todos: Todos, projectId: number): SessionLine[] {
+  const own = todos.latestSession(projectId)
+  const project: SessionLine = {
+    kind: 'project',
+    name: `p${projectId}`,
+    ...(own === null ? { turn: 'none', screen: null } : sessionStand(own)),
+  }
+  const helpers = todos
+    .helperSessions(projectId)
+    .map((s): SessionLine => ({ kind: 'helper', name: s.name, ...sessionStand(s) }))
+  return [project, ...helpers]
 }
 
 // The sidebar's search, as `nod search` finds.

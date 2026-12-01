@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
@@ -227,12 +227,14 @@ test('a plugin’s command runs in a process group of its own, while this proces
   writeFileSync(gate, '')
   expect(await read).toBe('read\n')
   // A process that exits mid-read takes the command with it: its write end of `hold` closes, and
-  // the reader of it ends. `ready` says the command is past opening it.
+  // the reader of it ends. `ready` says the command is past opening it and starting what it started,
+  // which the kill ends too: a child forked as the group's SIGKILL comes can miss it (macOS; how
+  // often went with the load) and hold `hold` for its 30 seconds.
   const [hold, ready] = [join(dir, 'hold'), join(dir, 'ready')]
   for (const fifo of [hold, ready]) expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
   const reader = Bun.spawn(['cat', hold], { stdout: 'ignore' })
   const script = join(dir, 'exits.ts')
-  const command = ['sh', '-c', 'exec 3>"$0"; echo ready > "$1"; sleep 30', hold, ready]
+  const command = ['sh', '-c', 'exec 3>"$0"; sleep 30 & echo ready > "$1"; wait', hold, ready]
   writeFileSync(
     script,
     `import { readScreen } from ${JSON.stringify(resolve(import.meta.dir, 'screens.ts'))}
@@ -254,7 +256,8 @@ test('a plugin’s command that ignores SIGTERM ends as a SIGTERM ends this proc
   const command = [
     'sh',
     '-c',
-    'trap "" TERM; exec 3>"$0"; echo ready > "$1"; sleep 30',
+    // sleep keeps SIGTERM ignored, and starts before `ready` as above.
+    'trap "" TERM; exec 3>"$0"; sleep 30 & echo ready > "$1"; wait',
     hold,
     ready,
   ]
@@ -326,6 +329,16 @@ test('a running session is busy or idle by the end of its transcript in the acco
   expect(sessionState(session(socket, screen), account)).toBe('on, busy · screen orca')
   said(PROMPT, REPLY, STOP_HOOKS, END, ...AFTER)
   expect(sessionState(session(socket), account)).toBe('on, idle')
+  // In the folder named after where it opened, found without going through the others: an account
+  // whose folders cannot be listed has it too. Not there, the others are gone through.
+  const projects = join(account, 'projects')
+  chmodSync(projects, 0o311)
+  try {
+    expect(sessionState(session(socket), account)).toBe('on, idle')
+  } finally {
+    chmodSync(projects, 0o755)
+  }
+  expect(sessionState({ ...session(socket), cwd: '/elsewhere' }, account)).toBe('on, idle')
   said(...AFTER)
   expect(sessionState(session(socket), account)).toBe('on')
 })

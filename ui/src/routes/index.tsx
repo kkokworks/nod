@@ -14,7 +14,9 @@ function Home() {
   const data = root.useLoaderData()
   // Not shown then: the root shows its failure in place of the pages.
   if ('failed' in data) return null
-  const { decisions, groups, stats } = data
+  const { decisions, stats } = data
+  // A project with no task here is in the sidebar for its sessions alone.
+  const groups = data.groups.filter((g) => g.tasks.length > 0)
   const finished = stats.tasks.succeeded
   return (
     <div className="page">

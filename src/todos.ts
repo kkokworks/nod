@@ -1083,6 +1083,21 @@ export class Todos {
     )
   }
 
+  // The sessions of projects, their own or helpers, that said where they take messages and did not
+  // end since, each with its project: those a Claude Code may run (running tells), as the web
+  // page's sidebar looks.
+  socketSessions(): (Session & { projectId: number })[] {
+    return this.run(
+      q
+        .selectFrom('sessions')
+        .innerJoin('projectSessions', 'projectSessions.sessionId', 'sessions.id')
+        .selectAll('sessions')
+        .select('projectSessions.projectId')
+        .where('sessions.socket', 'is not', null)
+        .orderBy('projectSessions.projectId'),
+    )
+  }
+
   // The project a session (by its row) is of, its own or as a helper; null for one of no project.
   private sessionProject(id: number): number | null {
     const row = this.first(

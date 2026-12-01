@@ -1,4 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Todos } from '../../src/todos'
 import { tempDirs } from '../../test/tmp'
 
@@ -9,7 +11,7 @@ afterAll(tmp.removeAll)
 // empty home, which other test files then do not see.
 const before = process.env.NOD_HOME
 process.env.NOD_HOME = tmp.make('nod-ui-server-')
-const { detail, ledger, rules } = await import('./nod.server')
+const { detail, ledger, overview, rules } = await import('./nod.server')
 const { editTodo, todoPage } = await import('./todos.server')
 if (before === undefined) delete process.env.NOD_HOME
 else process.env.NOD_HOME = before
@@ -158,4 +160,87 @@ test('the task page names as its root the project session whose task it is, with
     command: `cd '/work/release' && claude --resume ${A}`,
     addedFrom: null,
   })
+})
+
+test("the sidebar's groups carry each project's sessions, and a project with no task in it shows while a session of it runs", () => {
+  const todos = new Todos(ledger)
+  const dir = tmp.make('nod-ui-server-side-')
+  // The Claude account nod open's sessions are in: none of them has a transcript there.
+  const config = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = join(dir, 'account')
+  // Running as this process does, at a socket of its own.
+  const on = (key: string) => {
+    mkdirSync(join(dir, key))
+    const socket = join(dir, key, `${process.pid}.sock`)
+    writeFileSync(socket, '')
+    todos.setSocket(key, socket)
+    return socket
+  }
+  const brief = {
+    brief: 'x',
+    repo: null,
+    branch: null,
+    checkCmd: null,
+    model: null,
+    after: [],
+    issue: null,
+  }
+  try {
+    const [busy, alone, ended, crashed, unopened] = [
+      'Busy',
+      'Alone',
+      'Ended',
+      'Crashed',
+      'Unopened',
+    ].map((title) => todos.addProject({ title, outcome: null }, 'human'))
+    if (!busy || !alone || !ended || !crashed || !unopened) throw new Error('no project')
+    todos.delegateNew(brief, busy.id, 'human')
+    todos.delegateNew(brief, unopened.id, 'human')
+    ledger.add(brief)
+    todos.addSession(busy.id, 'server-busy', dir)
+    on('server-busy')
+    todos.addSession({ role: 'helper', name: 'notekeeper', project: busy.id }, 'server-notes', dir)
+    todos.addSession({ role: 'helper', name: 'sentry', project: alone.id }, 'server-sentry', dir)
+    const sentry = on('server-sentry')
+    // Its session said where it takes messages, then ended: no Claude Code runs it.
+    todos.addSession(ended.id, 'server-ended', dir)
+    on('server-ended')
+    todos.setSocket('server-ended', null)
+    // Its Claude Code crashed, leaving its socket's file named after a process that ended.
+    todos.addSession(crashed.id, 'server-crashed', dir)
+    const gone = Bun.spawnSync(['true']).pid
+    mkdirSync(join(dir, 'server-crashed'))
+    writeFileSync(join(dir, 'server-crashed', `${gone}.sock`), '')
+    todos.setSocket('server-crashed', join(dir, 'server-crashed', `${gone}.sock`))
+
+    const groups = () => overview().groups
+    const of = (id: number) => groups().find((g) => g.project?.id === id)
+    expect(of(busy.id)?.sessions).toEqual([
+      { kind: 'project', name: `p${busy.id}`, turn: 'on', screen: null },
+      { kind: 'helper', name: 'notekeeper', turn: 'off', screen: null },
+    ])
+    expect(of(unopened.id)?.sessions).toEqual([
+      { kind: 'project', name: `p${unopened.id}`, turn: 'none', screen: null },
+    ])
+    expect(of(alone.id)).toEqual({
+      project: alone,
+      tasks: [],
+      sessions: [
+        { kind: 'project', name: `p${alone.id}`, turn: 'none', screen: null },
+        { kind: 'helper', name: 'sentry', turn: 'on', screen: null },
+      ],
+    })
+    expect(of(ended.id)).toBeUndefined()
+    expect(of(crashed.id)).toBeUndefined()
+    // After every group with tasks, the one of no project too.
+    const ids = groups().map((g) => g.project?.id ?? null)
+    expect(ids.indexOf(alone.id)).toBe(ids.length - 1)
+    expect(ids).toContain(null)
+    // The helper's Claude Code exits, its socket with it: the project goes too.
+    rmSync(sentry)
+    expect(of(alone.id)).toBeUndefined()
+  } finally {
+    if (config === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = config
+  }
 })
