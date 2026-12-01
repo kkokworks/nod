@@ -83,7 +83,8 @@ export function describeRule(rule: AccountRule): string {
 // (2.1.309: each character but a letter or digit turned into `-`, and a hash past 200 characters),
 // so nod looks for the session's ID, which is in no other folder, in all of them. Given `cwd`, where
 // the session was opened, it looks in the folder of that name first: the web page looks for each
-// session that runs every few seconds, and going through every folder took ~0.7 ms (645 folders).
+// session that runs every few seconds, and going through every folder took 0.5 to 0.7 ms (655
+// folders, docs/design.md).
 export function transcriptPath(
   config: string | null,
   sessionId: string,

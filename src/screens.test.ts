@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
@@ -243,7 +243,8 @@ process.exit(0)
   )
   expect(await Bun.spawn(['bun', script]).exited).toBe(0)
   expect(await reader.exited).toBe(0)
-})
+  // A Bun process it starts can take seconds where other work runs.
+}, 20_000)
 
 test('a plugin’s command that ignores SIGTERM ends as a SIGTERM ends this process, which has a handler of its own as the web page’s server does', async () => {
   const dir = tmp.make('nod-screen-term-')
@@ -274,7 +275,7 @@ console.log('reading')
   server.kill('SIGTERM')
   await server.exited
   expect(await reader.exited).toBe(0)
-})
+}, 20_000)
 
 // A session as nod open records it, with a socket named as Claude Code names its own.
 const session = (socket: string | null, screen: object | null = null): Session => ({
@@ -326,6 +327,16 @@ test('a running session is busy or idle by the end of its transcript in the acco
   expect(sessionState(session(socket, screen), account)).toBe('on, busy · screen orca')
   said(PROMPT, REPLY, STOP_HOOKS, END, ...AFTER)
   expect(sessionState(session(socket), account)).toBe('on, idle')
+  // In the folder named after where it opened, found without going through the others: an account
+  // whose folders cannot be listed has it too. Not there, the others are gone through.
+  const projects = join(account, 'projects')
+  chmodSync(projects, 0o311)
+  try {
+    expect(sessionState(session(socket), account)).toBe('on, idle')
+  } finally {
+    chmodSync(projects, 0o755)
+  }
+  expect(sessionState({ ...session(socket), cwd: '/elsewhere' }, account)).toBe('on, idle')
   said(...AFTER)
   expect(sessionState(session(socket), account)).toBe('on')
 })

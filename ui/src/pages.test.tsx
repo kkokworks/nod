@@ -100,13 +100,7 @@ const settingsPages = [
   [await import('./routes/settings.orchestrators'), '/orchestrators'],
   [await import('./routes/settings.relays'), '/relays'],
 ] as const
-const {
-  home,
-  ledger,
-  orchestrators,
-  overview: sidebarData,
-  relays,
-} = await import('./nod.server')
+const { home, ledger, orchestrators, overview: sidebarData, relays } = await import('./nod.server')
 const { projectsPage, sessionScreen } = await import('./todos.server')
 const { Failed, localTime, NotFound } = await import('./parts')
 const { RETRY_MS, TERMINAL } = await import('./terminal')
@@ -2140,7 +2134,12 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
     mkdirSync(join(dir, key))
     const socket = join(dir, key, `${process.pid}.sock`)
     writeFileSync(socket, '')
-    todos.setSocket(key, socket, undefined, JSON.stringify({ plugin: 'fake', value: pane, env: {} }))
+    todos.setSocket(
+      key,
+      socket,
+      undefined,
+      JSON.stringify({ plugin: 'fake', value: pane, env: {} }),
+    )
   }
   const brief = {
     brief: 'x',
@@ -2252,9 +2251,9 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
       return { pathname, search, hash }
     }
     const peek = (project: number, name: string) => {
-      const row = [...(box.querySelector(`#p${project}`)?.querySelectorAll('.session-row') ?? [])].find(
-        (r) => r.querySelector('.todo-title')?.textContent === name,
-      )
+      const row = [
+        ...(box.querySelector(`#p${project}`)?.querySelectorAll('.session-row') ?? []),
+      ].find((r) => r.querySelector('.todo-title')?.textContent === name)
       const w = row?.querySelector('.window.peek')
       return w === undefined || w === null
         ? null
