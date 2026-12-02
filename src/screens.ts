@@ -418,20 +418,27 @@ export function cannotSend(home: string, plugin: string): string | null {
 
 // A rule as wide as the terminal, as Claude Code draws them (dialogOn's).
 const RULE = /^─{10,}\s*$/
+// The rule above the prompt may end in a label, then one more ─: the session's name (--name,
+// /rename), its tags (fast mode, effort) or both, whatever their letters (2.1.331-334's binaries).
+// The rule under it gets none.
+const LABELED = /^─{10,} .+ ─\s*$/
 
 // Whether Claude Code's prompt is the last thing `screen` shows, ready for words: its first line,
-// which starts with ❯, right under the last rule but one, the last rule under it, and under that
-// only Claude Code's footer, whose lines it indents (2.1.33x draws its prompt between two rules as
-// wide as the terminal, dialog.test.ts). Not a shell, a pager or another program, where what nod
-// types would run as it is: neither under the last screen of a Claude Code that ended or stopped
-// there, as a shell's prompt starts its line; nor bash mode (!) or memory mode (#), where Claude Code
-// would run it or keep it; nor a dialog, under which Claude Code draws no prompt (sending.ts).
-// ponytail: by how Claude Code draws it; one drawn otherwise reads as none, and the page says so.
+// which starts with ❯, right under the rule above it (RULE or LABELED), the last rule (RULE) under
+// it, and under that only Claude Code's footer, whose lines it indents (2.1.33x draws its prompt
+// between two rules as wide as the terminal, dialog.test.ts). Not a shell, a pager or another
+// program, where what nod types would run as it is: neither under the last screen of a Claude Code
+// that ended or stopped there, as a shell's prompt starts its line; nor bash mode (!) or memory mode
+// (#), where Claude Code would run it or keep it; nor a dialog, under which Claude Code draws no
+// prompt (sending.ts).
+// ponytail: by how Claude Code draws it; one drawn otherwise reads as none, and the page says so:
+// also a rule whose label starts it (↑ or ↓ N more, of a draft taller than the prompt; History).
 export function promptOn(screen: string): boolean {
   const lines = screen.split('\n')
-  const rules = lines.flatMap((line, i) => (RULE.test(line) ? [i] : []))
-  const [top, bottom] = rules.slice(-2)
-  if (top === undefined || bottom === undefined) return false
+  const bottom = lines.findLastIndex((line) => RULE.test(line))
+  if (bottom === -1) return false
+  const top = lines.slice(0, bottom).findLastIndex((line) => RULE.test(line) || LABELED.test(line))
+  if (top === -1) return false
   const footer = lines.slice(bottom + 1).every((line) => line.trim() === '' || /^\s/.test(line))
   return footer && /^❯(\s|$)/.test(lines[top + 1] ?? '')
 }

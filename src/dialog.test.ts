@@ -92,6 +92,8 @@ async function waiting(run: () => Promise<unknown>): Promise<void> {
   }
 }
 
+// The rule a session's name ends (screens.test.ts).
+const NAMED = `${'─'.repeat(113)} demo ─`
 const ONE = "sed -n '1,140p' src/a.ts"
 const TWO = "sed -n '30,125p' src/a.ts"
 
@@ -114,6 +116,9 @@ test('nod reads the dialog on the screen: what it asks and who asks, and compare
     agents(ONE).replace(/ ⚠.*\n/, ''),
     agents(ONE).replace(' ❯ 1. Yes\n   2.', '   1. Yes\n ❯ 2.'),
     `${agents(TWO)}\n${agents(ONE)}\n\n Esc to cancel · Tab to amend\n\n\n`,
+    // A session with a name draws a rule with it above the dialog, or under it (2.1.334's binary).
+    `${NAMED}\n${agents(ONE)}`,
+    `${agents(ONE)}\n${NAMED}`,
   ]) {
     expect([screen, dialogOn(screen)?.asks]).toEqual([screen, one?.asks])
     expect(dialogOn(screen)).toMatchObject({ more: false, whole: true })

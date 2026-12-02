@@ -77,6 +77,12 @@ const AFTER = [
 // dialog.test.ts draws it).
 const RULE = '─'.repeat(60)
 const IDLE = `● Done.\n\n${RULE}\n❯ \n${RULE}\n  ? for shortcuts\n`
+// The rule above the prompt of a session with a name, or tags: the label at its end, then one ─
+// (2.1.331-334's binaries).
+const labeled = (label: string, width = 60): string =>
+  `${'─'.repeat(width - label.length - 3)} ${label} ─`
+// A named session's prompt, as nod peek showed one that nod open opened (Orca, 318 columns).
+const NAMED = `● Done.\n\n${labeled('demo', 318)}\n❯\n${'─'.repeat(318)}\n  ⏵⏵ auto mode on\n  ctx 12%\n\n`
 
 test('a turn is over once Claude Code wrote its end, the person stopped it or a compaction came last, and goes on at any other row', () => {
   const over = (...lines: string[]) => turnOver([...lines, ''])
@@ -715,18 +721,36 @@ test('the session page types into the terminal of a session that runs, once its 
   for (const nothing of ['', '  \n ', '\x1b\x07']) {
     await expect(send(nothing)).rejects.toThrow('nothing to send')
   }
+  // A session nod open opened has a name, at the end of the rule above its prompt.
+  writeFileSync(screen, NAMED)
+  await send('go on')
+  expect(took()).toBe('[pane-1][go on] stdin=go on\n[pane-1][Enter] stdin=go on\n')
+  rmSync(sent)
 
   // A dialog the keys and the Enter could answer: a permission prompt, or one nod closes for its
-  // workers.
+  // workers. In a named session its rule shows above it, or under it.
   const refused =
     "p1's session shows a dialog, which the keys and the Enter could answer, so nod sent nothing: answer it in its terminal, then send again"
-  writeFileSync(screen, dialog('rm -rf build'))
-  await expect(send('yes')).rejects.toThrow(refused)
-  writeFileSync(
-    screen,
-    'text\n We recommend compacting earlier\n ❯ Keep\n ↑/↓ choose · ←/→ change size · enter confirm · esc not now\n\n',
-  )
-  await expect(send('yes')).rejects.toThrow(refused)
+  for (const shown of [
+    dialog('rm -rf build'),
+    `${labeled('demo')}\n${dialog('rm -rf build')}`,
+    `${dialog('rm -rf build')}\n${labeled('demo')}\n`,
+    // One whose only rule is the named one.
+    `${labeled('demo')}\n${dialog('rm -rf build').split('\n').slice(3).join('\n')}`,
+  ]) {
+    writeFileSync(screen, shown)
+    await expect(send('yes')).rejects.toThrow(refused)
+  }
+  const compacting =
+    ' We recommend compacting earlier\n ❯ Keep\n ↑/↓ choose · ←/→ change size · enter confirm · esc not now\n'
+  for (const shown of [
+    `text\n${compacting}\n`,
+    `text\n${labeled('demo')}\n${compacting}\n`,
+    `text\n${compacting}${labeled('demo')}\n`,
+  ]) {
+    writeFileSync(screen, shown)
+    await expect(send('yes')).rejects.toThrow(refused)
+  }
   expect(took()).toBeNull()
   // A screen it cannot read is no screen without a dialog.
   rmSync(screen)
@@ -815,12 +839,19 @@ test('the session page types into the terminal of a session that runs, once its 
   expect(took()).toBeNull()
 })
 
-test('Claude Code’s prompt shows when its first line is right under the last rule but one, with the last under it; a shell, its modes, a dialog and other programs do not', () => {
+test('Claude Code’s prompt shows when its first line is right under the last rule but one, which may end in the session’s name, with the last under it; a shell, its modes, a dialog and other programs do not', () => {
   const box = (line: string) => `╭${'─'.repeat(40)}╮\n│ ${line.padEnd(39)}│\n╰${'─'.repeat(40)}╯`
   for (const shown of [
     IDLE,
     // A draft of several lines, a turn going on above it, and the prompt as it was drawn before.
     `✻ Thinking… (esc to interrupt)\n\n${RULE}\n❯ first line\n  second line\n${RULE}\n  ⏵⏵ auto mode on\n  ctx 12%\n\n\n`,
+    // A session with a name at the end of the rule above: any letters, a helper's, with tags.
+    NAMED,
+    IDLE.replace(RULE, labeled('릴리스 준비')),
+    IDLE.replace(RULE, labeled('Release · docs')),
+    IDLE.replace(RULE, labeled('a ─ b')),
+    IDLE.replace(RULE, labeled('fast mode  demo')),
+    IDLE.replace(RULE, labeled('fast mode')),
   ]) {
     expect([shown, promptOn(shown)]).toEqual([shown, true])
   }
@@ -844,6 +875,21 @@ test('Claude Code’s prompt shows when its first line is right under the last r
     // A dialog, under which no prompt is drawn.
     dialog('rm -rf build'),
     `${IDLE}${dialog('rm -rf build')}`,
+    // A named session's last screen with a shell under it, and above a dialog it draws its rule.
+    `${NAMED}user@host ~ % `,
+    `${NAMED}~/work\n❯ `,
+    `${labeled('demo')}\n${dialog('rm -rf build')}`,
+    `${NAMED}${labeled('demo')}\n${dialog('rm -rf build')}`,
+    // Under a dialog, even one with a name that knownDialog reads as a prompt there.
+    `${IDLE} We recommend compacting earlier\n ❯ Keep\n ↑/↓ choose · ←/→ change size · enter confirm · esc not now\n${labeled('❯ demo')}`,
+    // Labels Claude Code does not draw so, or that nod does not take: one on the rule under the
+    // prompt, one at the start of the rule (a draft taller than the prompt, History), one that
+    // leaves too short a rule.
+    `${RULE}\n❯ \n${labeled('demo')}\n  ? for shortcuts\n`,
+    IDLE.replace(RULE, `─── ↑ 3 more ${'─'.repeat(40)} demo ─`),
+    IDLE.replace(RULE, `─── History 2/5 ${'─'.repeat(44)}`),
+    IDLE.replace(RULE, `${'─'.repeat(9)} demo ─`),
+    IDLE.replace(RULE, `${'─'.repeat(20)} demo`),
   ]) {
     expect([shown, promptOn(shown)]).toEqual([shown, false])
   }
