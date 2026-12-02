@@ -105,12 +105,21 @@ tmuxTest(
 )
 
 tmuxTest(
-  'the tmux screen plugin types into no pane there is not, and says which of its commands failed',
+  'the tmux screen plugin types into no pane there is not, leaves no text in the server, and says which of its commands failed',
   async () => {
     tmux.start('other', home, ['/bin/sleep', '30'], {})
     const at = { ...shownAt('other'), value: '%999' }
     await expect(typeInto([TMUX_SCREEN], at, 'lost')).rejects.toThrow(
-      `the screen plugin tmux's send command ["tmux","paste-buffer","-p","-r","-d","-b","nod-send-%999","-t","%999"] (2 of 3, after those before it ran) exited 1:`,
+      `the screen plugin tmux's send command ["tmux","list-panes","-t","%999","-F",""] (1 of 4) exited 1:`,
     )
+    const buffers = Bun.spawnSync([
+      'tmux',
+      '-L',
+      `nod-${homeId(home)}`,
+      'list-buffers',
+      '-F',
+      '#{buffer_name}',
+    ])
+    expect(buffers.stdout.toString()).not.toContain('nod-send-')
   },
 )

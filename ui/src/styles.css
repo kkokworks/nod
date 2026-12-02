@@ -1089,9 +1089,9 @@ details summary {
   background: var(--term-bg);
 }
 
-/* A project's or helper's screen (sessions.$project.tsx), which nod only reads: the page's own
-   colours and a dashed edge, not the dark window with lights of a worker's terminal, which takes
-   keys. */
+/* A project's or helper's screen (sessions.$project.tsx), which nod reads and types whole messages
+   into: the page's own colours and a dashed edge, not the dark window with lights of a worker's
+   terminal, which takes each key. */
 .window.peek {
   margin: 0.5rem 0 0.25rem;
   background: var(--bg);

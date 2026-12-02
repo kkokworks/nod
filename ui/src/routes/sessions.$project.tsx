@@ -105,13 +105,15 @@ function Peek({
       clearTimeout(timer)
     }
   }, [project, helper, shown, sent])
+  // nod sends only what it can check against the screen first (sendSession).
+  const sends = typing === null && read !== null && 'screen' in read
   return (
     // Not a worker's terminal, which takes keys as they are pressed: one the person opened, into
     // which the box types a whole message.
     <div className="window peek">
       <div className="window-bar">
         <span className="window-title">{title}</span>
-        <span className="peek-mode">{typing === null ? 'types as you' : 'read only'}</span>
+        <span className="peek-mode">{sends ? 'types as you' : 'read only'}</span>
         <span>reads every {PEEK_MS / 1000}s</span>
       </div>
       {read !== null && 'error' in read ? (
@@ -123,11 +125,12 @@ function Peek({
         project={project}
         helper={helper}
         typing={typing}
+        sends={sends}
         sent={() => setSent((n) => n + 1)}
       />
       <div className="peek-note">
         {typing === null
-          ? 'Not a worker: it runs in a terminal of yours. What you send is typed there as you, then Enter; while it works, Claude Code queues it. nod sends nothing while the screen shows a dialog it knows (a permission prompt, say), but one that opens as it sends, or one it does not know, would take the keys and the Enter. A draft left in that prompt goes with it.'
+          ? 'Not a worker: it runs in a terminal of yours. What you send is typed there as you, then Enter; while it works, Claude Code queues it. nod sends only while the screen shows Claude Code’s prompt and no dialog it knows (a permission prompt, say), but a dialog that opens as it sends, or one it does not know, would take the keys and the Enter. A draft left in that prompt goes with it.'
           : 'Not a worker: it runs in a terminal of yours. nod only reads its screen; type there.'}
       </div>
     </div>
@@ -139,16 +142,20 @@ function Peek({
 // Enter the input method takes, to end a syllable (Korean), sends nothing: it comes mid-composition
 // (isComposing), or, in WebKit, just after the composition ended with keyCode 229 (find.tsx). What
 // was written stays until it went in, and goes once it did; it cannot change while it is on its way.
-// `typing`: why nod cannot type into this session, when it cannot.
+// `typing`: why nod cannot type into this session, when it cannot. `sends`: whether it sends now,
+// which it does not while the screen cannot be read (the window says why) and the box keeps what is
+// written meanwhile.
 function SendBox({
   project,
   helper,
   typing,
+  sends,
   sent,
 }: {
   project: number
   helper: string | null
   typing: string | null
+  sends: boolean
   sent: () => void
 }) {
   const [text, setText] = useState('')
@@ -156,7 +163,7 @@ function SendBox({
   const [error, setError] = useState<string | null>(null)
   const send = async () => {
     // An Enter pressed again while one is on its way waits.
-    if (busy || typing !== null || text.trim() === '') return
+    if (busy || !sends || text.trim() === '') return
     setBusy(true)
     setError(null)
     let got: Sent
@@ -198,7 +205,7 @@ function SendBox({
       />
       <div className="composer-actions">
         <span className="muted small">↵ to send · ⇧↵ new line</span>
-        <button type="submit" disabled={busy || typing !== null || text.trim() === ''}>
+        <button type="submit" disabled={busy || !sends || text.trim() === ''}>
           Send
         </button>
       </div>

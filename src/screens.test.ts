@@ -7,6 +7,8 @@ import { Ledger } from './ledger'
 import {
   cannotSend,
   DEFAULT_SCREENS,
+  inTurn,
+  promptOn,
   readScreen,
   running,
   type ScreenPlugin,
@@ -64,6 +66,11 @@ const AFTER = [
   row({ type: 'user', message: { content: '<command-name>/exit</command-name>' } }),
   row({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text' }] } }),
 ]
+
+// Claude Code's screen at its prompt, between two rules as wide as the terminal (2.1.33x, as
+// dialog.test.ts draws it).
+const RULE = '─'.repeat(60)
+const IDLE = `● Done.\n\n${RULE}\n❯ \n${RULE}\n  ? for shortcuts\n`
 
 test('a turn is over once Claude Code wrote its end, the person stopped it or a compaction came last, and goes on at any other row', () => {
   const over = (...lines: string[]) => turnOver([...lines, ''])
@@ -587,7 +594,10 @@ test('each default plugin has send commands; a line of a default’s name takes 
   const ownSend = { ...otherRead, send: [['tmux', '-L', 'other', 'send-keys', '-t', '{}', 'x']] }
   writeFileSync(file, JSON.stringify([ownSend]))
   expect(screenPlugins(home)[0]).toEqual(ownSend)
-  for (const send of [[], [[]], ['tmux'], 'tmux', [['tmux', 1]]]) {
+  // None, given: a default's terminal nod reads but does not type into.
+  writeFileSync(file, JSON.stringify([{ ...readOnly, send: [] }]))
+  expect(screenPlugins(home).find((p) => p.name === 'orca')?.send).toEqual([])
+  for (const send of [[[]], ['tmux'], 'tmux', [['tmux', 1]]]) {
     writeFileSync(file, JSON.stringify([{ ...readOnly, send }]))
     expect(() => screenPlugins(home)).toThrow(file)
   }
@@ -671,7 +681,7 @@ test('the session page types into the terminal of a session that runs, once its 
   }
   const plugins = join(home, 'screens.json')
   writeFileSync(plugins, JSON.stringify([fake]))
-  writeFileSync(screen, '❯ \n')
+  writeFileSync(screen, IDLE)
   const socket = join(home, `${process.pid}.sock`)
   writeFileSync(socket, '')
   todos.addSession(p.id, 'key-a', home)
@@ -709,16 +719,23 @@ test('the session page types into the terminal of a session that runs, once its 
   // A screen it cannot read is no screen without a dialog.
   rmSync(screen)
   await expect(send('yes')).rejects.toThrow(
-    `could not read the screen of p1's session to see that no dialog there would take the keys, so nod sent nothing: the screen plugin fake's command ["cat","${screen}"] exited 1:`,
+    `could not read the screen of p1's session to see that Claude Code's prompt takes the keys there, so nod sent nothing: the screen plugin fake's command ["cat","${screen}"] exited 1:`,
   )
-  writeFileSync(screen, '❯ \n')
+  // No Claude Code prompt at its foot: the keys would go to whatever has them.
+  const noPrompt = `nod sees no Claude Code prompt at the foot of p1's screen (another program in its terminal, bash or memory mode, or a screen nod does not know), where the keys would go as they are, so nod sent nothing: type there`
+  for (const other of ['❯ \n', IDLE.replace('❯ ', '! ')]) {
+    writeFileSync(screen, other)
+    await expect(send('yes')).rejects.toThrow(noPrompt)
+  }
+  expect(took()).toBeNull()
+  writeFileSync(screen, IDLE)
   // A send command that fails.
   writeFileSync(
     plugins,
     JSON.stringify([{ ...fake, send: [['sh', '-c', 'echo no pane >&2; exit 2', '{}']] }]),
   )
   await expect(send('yes')).rejects.toThrow(
-    `could not send to p1's session: the screen plugin fake's send command ["sh","-c","echo no pane >&2; exit 2","pane-1"] exited 2: no pane`,
+    `could not send to p1's session: the screen plugin fake's send command ["sh","-c","echo no pane >&2; exit 2","pane-1"] exited 2: no pane. Look at its screen before sending again: the text may be there`,
   )
   // A plugin with no send commands: the page knows before it sends.
   const { send: _, ...readOnly } = fake
@@ -744,3 +761,120 @@ test('the session page types into the terminal of a session that runs, once its 
   )
   expect(took()).toBeNull()
 })
+
+test('Claude Code’s prompt shows when its first line is right under the last rule but one, with the last under it; a shell, its modes, a dialog and other programs do not', () => {
+  const box = (line: string) => `╭${'─'.repeat(40)}╮\n│ ${line.padEnd(39)}│\n╰${'─'.repeat(40)}╯`
+  for (const shown of [
+    IDLE,
+    // A draft of several lines, a turn going on above it, and the prompt as it was drawn before.
+    `✻ Thinking… (esc to interrupt)\n\n${RULE}\n❯ first line\n  second line\n${RULE}\n  ⏵⏵ auto mode on\n`,
+    `${RULE}\n> \n${RULE}\n`,
+    `${box('> ')}\n  ? for shortcuts`,
+  ]) {
+    expect([shown, promptOn(shown)]).toEqual([shown, true])
+  }
+  for (const shown of [
+    '',
+    '❯ ',
+    'user@host ~ % ',
+    // A shell's prompt of two lines, with a rule of its own above it.
+    `╭─ ~/work ${'─'.repeat(30)} 12:00 ─╮\n╰─ ❯ `,
+    // Bash and memory mode.
+    IDLE.replace('❯ ', '! ls'),
+    IDLE.replace('❯ ', '# note'),
+    // A dialog, under which no prompt is drawn.
+    dialog('rm -rf build'),
+    `${IDLE}${dialog('rm -rf build')}`,
+  ]) {
+    expect([shown, promptOn(shown)]).toEqual([shown, false])
+  }
+})
+
+test('sends to one pane go one at a time, in the order they came, whatever came of the one before', async () => {
+  const order: string[] = []
+  const gates: (() => void)[] = []
+  // A send that says it began, and ends once let go: the test lets each go, so the order is its own.
+  const send =
+    (name: string, fails = false) =>
+    () =>
+      new Promise<string>((done, fail) => {
+        order.push(`${name} began`)
+        gates.push(() => {
+          order.push(`${name} ended`)
+          if (fails) fail(new Error(`${name} failed`))
+          else done(name)
+        })
+      })
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  }
+  const a = inTurn('pane-1', send('a', true))
+  const b = inTurn('pane-1', send('b'))
+  const other = inTurn('pane-2', send('other'))
+  await flush()
+  // b waits for a; another pane's does not.
+  expect(order).toEqual(['a began', 'other began'])
+  gates.shift()?.()
+  await expect(a).rejects.toThrow('a failed')
+  await flush()
+  expect(order).toEqual(['a began', 'other began', 'a ended', 'b began'])
+  gates.shift()?.()
+  gates.shift()?.()
+  expect(await b).toBe('b')
+  expect(await other).toBe('other')
+  // None left waiting: the next goes at once.
+  const c = inTurn('pane-1', send('c'))
+  await flush()
+  expect(order.at(-1)).toBe('c began')
+  gates.shift()?.()
+  expect(await c).toBe('c')
+})
+
+// Whether ps runs here: a sandbox may keep it from starting (macOS's is setuid: «Operation not
+// permitted» in a nod worker's), and then nod cannot tell a stopped Claude Code (stopped).
+function psRuns(): boolean {
+  try {
+    return Bun.spawnSync(['ps', '-o', 'stat=', '-p', String(process.pid)]).exitCode === 0
+  } catch {
+    return false
+  }
+}
+if (!psRuns()) console.warn('skipping the test of a stopped Claude Code: ps cannot run here')
+
+test.skipIf(!psRuns())(
+  'the session page sends nothing to a Claude Code stopped by Ctrl+Z, whose last screen, prompt and all, stays above its shell’s',
+  async () => {
+    const home = tmp.make('nod-send-stopped-')
+    const todos = new Todos(new Ledger(home))
+    const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+    const [screen, sent] = [join(home, 'screen'), join(home, 'sent')]
+    writeFileSync(screen, IDLE)
+    const fake = {
+      name: 'fake',
+      env: 'FAKE_PANE',
+      command: ['cat', screen],
+      send: [['sh', '-c', 'cat > "$0"', sent]],
+    }
+    writeFileSync(join(home, 'screens.json'), JSON.stringify([fake]))
+    // The Claude Code: a process of the test's, its socket named after it.
+    const claude = Bun.spawn(['sleep', '30'])
+    const socket = join(home, `${claude.pid}.sock`)
+    writeFileSync(socket, '')
+    todos.addSession(p.id, 'key-a', home)
+    const at = JSON.stringify({ plugin: 'fake', value: 'pane-1', env: {} })
+    todos.setSocket('key-a', socket, undefined, at)
+    const send = () => sendSession(home, todos, p.id, null, 'yes')
+    try {
+      process.kill(claude.pid, 'SIGSTOP')
+      await expect(send()).rejects.toThrow(
+        "the Claude Code of p1's session is stopped (Ctrl+Z), so its terminal's keys go to the shell: nod sent nothing. fg there brings it back",
+      )
+      expect(existsSync(sent)).toBe(false)
+      process.kill(claude.pid, 'SIGCONT')
+      await send()
+      expect(readFileSync(sent, 'utf8')).toBe('yes')
+    } finally {
+      claude.kill('SIGKILL')
+    }
+  },
+)

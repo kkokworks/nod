@@ -33,7 +33,8 @@ const Plugin = z
     env: Variable,
     pass: z.array(Variable).optional(),
     command: Command,
-    send: z.array(Command).min(1).optional(),
+    // None (`[]`) keeps a default's terminal from being typed into.
+    send: z.array(Command).optional(),
   })
   .strict()
 export type ScreenPlugin = z.infer<typeof Plugin>
@@ -43,12 +44,16 @@ export type ScreenPlugin = z.infer<typeof Plugin>
 // buffer of the pane's name, not as a word: tmux takes a word that ends in `;` as the end of a
 // command, and drops that `;` (3.6a, measured). Pasted as a bracketed paste where the program asked
 // for one, with its newlines as they are (-r), as nod's workers get theirs (tmux.ts), then Enter.
+// The pane first (list-panes fails for one there is not, as display-message does not): a paste to one
+// that is gone fails after the buffer is loaded, and leaves the text in the person's server.
+// ponytail: a pane gone between the check and the paste still leaves it.
 export const TMUX_SCREEN: ScreenPlugin = {
   name: 'tmux',
   env: 'TMUX_PANE',
   pass: ['TMUX'],
   command: ['tmux', 'capture-pane', '-p', '-t', '{}'],
   send: [
+    ['tmux', 'list-panes', '-t', '{}', '-F', ''],
     ['tmux', 'load-buffer', '-b', 'nod-send-{}', '-'],
     ['tmux', 'paste-buffer', '-p', '-r', '-d', '-b', 'nod-send-{}', '-t', '{}'],
     ['tmux', 'send-keys', '-t', '{}', 'Enter'],
@@ -331,7 +336,7 @@ function sessionAt(
   todos: Todos,
   projectId: number,
   helper: string | null,
-): { ref: string; plugins: ScreenPlugin[]; at: At } {
+): { ref: string; plugins: ScreenPlugin[]; at: At; session: Session } {
   todos.project(projectId)
   const session =
     helper === null ? todos.latestSession(projectId) : todos.helperNamed(helper, projectId)
@@ -364,7 +369,7 @@ function sessionAt(
       `none of the variables the screen plugins looked for as ${ref}'s session opened (${screen.looked.join(', ')}) was set there: add the plugin of that terminal to ${screensPath(home)} if it is not there (README); then ${again}`,
     )
   }
-  return { ref, plugins, at: screen }
+  return { ref, plugins, at: screen, session }
 }
 
 // `nod peek p<n>` and `nod peek <helper>`, and the web page's session page: what the terminal of
@@ -387,15 +392,69 @@ export async function peekSession(
 const noSend = (home: string, plugin: string): string =>
   `the screen plugin ${plugin} has no send commands, so nod cannot type into its terminal: add them to ${screensPath(home)} (README), or type there`
 
+const sends = (plugin: ScreenPlugin): boolean => (plugin.send ?? []).length > 0
+
 // Why the web page cannot type into a session that shows by the plugin of that name: it has no send
 // commands. Null when it has, and when nod cannot tell (no such plugin now, a file that cannot be
 // read), as reading the screen says that.
 export function cannotSend(home: string, plugin: string): string | null {
   try {
     const found = screenPlugins(home).find((p) => p.name === plugin)
-    return found !== undefined && found.send === undefined ? noSend(home, plugin) : null
+    return found !== undefined && !sends(found) ? noSend(home, plugin) : null
   } catch {
     return null
+  }
+}
+
+// A line of a rule as wide as the terminal, or of a box around a prompt, as Claude Code draws them.
+const RULE = /^[\s─━╭╮╰╯]*─{10,}[\s─━╭╮╰╯]*$/
+// What a box puts beside a prompt's lines.
+const SIDES = /^[\s│┃]+|[\s│┃]+$/g
+
+// Whether Claude Code's prompt is the last thing `screen` shows, ready for words: its first line,
+// which starts with ❯ (> before), right under the last rule but one, and the last rule under it
+// (2.1.33x draws it between two rules as wide as the terminal, dialog.test.ts; it drew it in a
+// rounded box before). Not a shell, a pager, another program or another pane, where what nod types
+// would run as it is; nor bash mode (!) or memory mode (#), where Claude Code would run it or keep
+// it; nor a dialog, under which Claude Code draws no prompt (sending.ts).
+// ponytail: by how Claude Code draws it; one drawn otherwise reads as none, and the page says so.
+export function promptOn(screen: string): boolean {
+  const lines = screen.split('\n')
+  const rules = lines.flatMap((line, i) => (RULE.test(line) ? [i] : []))
+  const [top, bottom] = rules.slice(-2)
+  if (top === undefined || bottom === undefined) return false
+  return /^[❯>](\s|$)/.test((lines[top + 1] ?? '').replace(SIDES, ''))
+}
+
+// Whether the process `pid` is stopped, as one that Ctrl+Z suspended is: its state, as ps shows it,
+// starts with T (macOS, Linux). Not for null, or one ps cannot tell of.
+async function stopped(pid: number | null): Promise<boolean> {
+  if (pid === null) return false
+  try {
+    const ps = await runGroup(['ps', '-o', 'stat=', '-p', String(pid)], {
+      env: process.env,
+      timeoutMs: SCREEN_TIMEOUT_MS,
+    })
+    return ps.code === 0 && ps.stdout.trim().startsWith('T')
+  } catch {
+    return false
+  }
+}
+
+// The sends going on, by the pane they type into: one waits for the one before it, so two pages that
+// send to a session at once neither interleave their keys nor share tmux's buffer of the pane, and
+// what a send read of the screen is what it types into.
+const typing = new Map<string, Promise<unknown>>()
+
+// Runs `send` once those before it for `key` are done, whatever came of them.
+export async function inTurn<T>(key: string, send: () => Promise<T>): Promise<T> {
+  const mine = (typing.get(key) ?? Promise.resolve()).then(send, send)
+  const done = mine.catch(() => {})
+  typing.set(key, done)
+  try {
+    return await mine
+  } finally {
+    if (typing.get(key) === done) typing.delete(key)
   }
 }
 
@@ -405,12 +464,15 @@ export function cannotSend(home: string, plugin: string): string | null {
 // 무렵 보낸 메시지」). Control characters but newline and tab go first, as from what nod pastes to
 // a worker (pasted in tmux.ts): an escape in it could end a bracketed paste early and type the rest
 // as keys; then the blank ends. Lines stay one message, pasted together. First it reads the screen,
-// and sends nothing while a dialog shows that the keys and the Enter could answer: one that asks
-// for a permission (dialogOn), or that nod closes for its workers (knownDialog).
-// ponytail: a dialog that opens between that read and the keys, or that nod does not know, takes
-// them; the page says so. A draft left in the terminal's prompt goes with the text.
-// Throws why it did not send: sessionAt's, an empty text, a plugin with no send commands, a screen
-// it could not read, a dialog, or a send command that failed.
+// and sends nothing unless Claude Code's prompt shows there (promptOn), nor while a dialog shows
+// that the keys and the Enter could answer: one that asks for a permission (dialogOn), or that nod
+// closes for its workers (knownDialog). One send at a time to a pane (inTurn).
+// ponytail: a dialog that opens between that read and the keys, or that nod does not know drawn
+// over the prompt, takes them; the page says so. A draft left in the terminal's prompt goes with
+// the text.
+// Throws why it did not send: sessionAt's, an empty text, a plugin with no send commands, a stopped
+// Claude Code (stopped), a screen it could not read, no prompt or a dialog, or a send command that
+// failed.
 export async function sendSession(
   home: string,
   todos: Todos,
@@ -420,25 +482,40 @@ export async function sendSession(
 ): Promise<void> {
   const typed = pasted(text).trim()
   if (typed === '') throw new Error('nothing to send')
-  const { ref, plugins, at } = sessionAt(home, todos, projectId, helper)
+  const { ref, plugins, at, session } = sessionAt(home, todos, projectId, helper)
   const plugin = plugins.find((p) => p.name === at.plugin)
-  if (plugin !== undefined && plugin.send === undefined) throw new Error(noSend(home, plugin.name))
-  let screen: string
-  try {
-    screen = await readScreen(plugins, at)
-  } catch (error) {
+  if (plugin !== undefined && !sends(plugin)) throw new Error(noSend(home, plugin.name))
+  // Its last screen stays above the shell's, prompt and all.
+  if (await stopped(socketPid(session.socket ?? ''))) {
     throw new Error(
-      `could not read the screen of ${ref}'s session to see that no dialog there would take the keys, so nod sent nothing: ${message(error)}`,
+      `the Claude Code of ${ref}'s session is stopped (Ctrl+Z), so its terminal's keys go to the shell: nod sent nothing. fg there brings it back`,
     )
   }
-  if (dialogOn(screen) !== null || knownDialog(screen)) {
-    throw new Error(
-      `${ref}'s session shows a dialog, which the keys and the Enter could answer, so nod sent nothing: answer it in its terminal, then send again`,
-    )
-  }
-  try {
-    await typeInto(plugins, at, typed)
-  } catch (error) {
-    throw new Error(`could not send to ${ref}'s session: ${message(error)}`)
-  }
+  await inTurn(JSON.stringify(at), async () => {
+    let screen: string
+    try {
+      screen = await readScreen(plugins, at)
+    } catch (error) {
+      throw new Error(
+        `could not read the screen of ${ref}'s session to see that Claude Code's prompt takes the keys there, so nod sent nothing: ${message(error)}`,
+      )
+    }
+    if (dialogOn(screen) !== null || knownDialog(screen)) {
+      throw new Error(
+        `${ref}'s session shows a dialog, which the keys and the Enter could answer, so nod sent nothing: answer it in its terminal, then send again`,
+      )
+    }
+    if (!promptOn(screen)) {
+      throw new Error(
+        `nod sees no Claude Code prompt at the foot of ${ref}'s screen (another program in its terminal, bash or memory mode, or a screen nod does not know), where the keys would go as they are, so nod sent nothing: type there`,
+      )
+    }
+    try {
+      await typeInto(plugins, at, typed)
+    } catch (error) {
+      throw new Error(
+        `could not send to ${ref}'s session: ${message(error)}. Look at its screen before sending again: the text may be there`,
+      )
+    }
+  })
 }

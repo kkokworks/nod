@@ -2140,7 +2140,8 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
       head: ['docs', 'helper', 'on, busy'],
       crumb: `/projects#p${p.id}`,
       title: `docs · helper of p${p.id}`,
-      badge: 'types as you',
+      // Nothing it can check before it sends: it sends nothing.
+      badge: 'read only',
       screen: null,
       why: `nod recorded no screen of docs's session: it opened before nod recorded screens, or with no hook that says where it shows (claude --resume, nod session claim) and no nod command run in it since found a screen plugin's variable; any nod command run in it records where it shows, as /exit and nod open ${helper('docs')} in its terminal again do (add the plugin of its terminal to ${plugins} if it is not there, README)`,
     })
@@ -2188,6 +2189,10 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
 test('a session’s page types what is written into its terminal: Enter sends it whole, its lines too, and Shift+Enter and the Enter that ends a syllable send nothing; once sent the box empties and the screen is read at once; what did not go in stays with why', async () => {
   const { p, panes, plugins, restore } = peekedLedger()
   const typed = join(panes, 'pane-1.typed')
+  // Claude Code at its prompt, between two rules as wide as the terminal.
+  const rule = '─'.repeat(40)
+  const idle = `● Done.\n\n${rule}\n❯ \n${rule}\n  ? for shortcuts\n`
+  writeFileSync(join(panes, 'pane-1'), idle)
   try {
     // The server reads a screen and types in processes of their own; the test waits for each.
     let reading: Promise<unknown> = Promise.resolve()
@@ -2228,6 +2233,7 @@ test('a session’s page types what is written into its terminal: Enter sends it
     type(box(), 'fix the test;\n$(rm -rf x) now')
     // The Enter that ends a syllable: mid-composition, and in WebKit just after it ends.
     enter({ keyCode: 229, isComposing: true })
+    enter({ isComposing: true })
     enter({ keyCode: 229 })
     await settle()
     expect(posted).toEqual([])
@@ -2266,7 +2272,31 @@ test('a session’s page types what is written into its terminal: Enter sends it
       ],
     })
     expect(readFileSync(typed, 'utf8')).toBe('fix the test;\n$(rm -rf x) now\n')
-    writeFileSync(join(panes, 'pane-1'), 'first screen\n\n')
+
+    // No Claude Code prompt: a shell has the terminal, whose keys would run as a command.
+    writeFileSync(join(panes, 'pane-1'), 'user@host ~ % ')
+    await click('Send')
+    await done()
+    expect(sendShown().why[0]).toContain(
+      `nod sees no Claude Code prompt at the foot of p${p.id}'s screen`,
+    )
+    expect(sendShown().text).toBe('yes')
+    expect(readFileSync(typed, 'utf8')).toBe('fix the test;\n$(rm -rf x) now\n')
+    writeFileSync(join(panes, 'pane-1'), idle)
+
+    // While its screen cannot be read, the window says why and nothing goes.
+    rmSync(join(panes, 'pane-1'))
+    await go('/find')
+    await go(`/sessions/${p.id}`)
+    await done()
+    expect(sessionShown().why).toContain('could not read the screen')
+    expect(sessionShown().badge).toBe('read only')
+    type(box(), 'later')
+    enter()
+    await settle()
+    expect(posted).toHaveLength(3)
+    expect(sendShown()).toEqual({ text: 'later', disabled: false, why: [] })
+    writeFileSync(join(panes, 'pane-1'), idle)
 
     // A plugin with no send commands: the box takes nothing, says why, and the window is read only.
     const { printer } = peekedLedger()
@@ -2274,25 +2304,25 @@ test('a session’s page types what is written into its terminal: Enter sends it
       plugins,
       JSON.stringify([{ name: 'fake', env: 'FAKE_PANE', command: [printer, '{}'] }]),
     )
-    await reload()
+    await go('/find')
+    await go(`/sessions/${p.id}`)
     await done()
-    expect(sessionShown().badge).toBe('read only')
+    expect(sessionShown()).toMatchObject({ badge: 'read only', why: null })
     expect(sendShown()).toEqual({
-      text: 'yes',
+      text: '',
       disabled: true,
       why: [
         `the screen plugin fake has no send commands, so nod cannot type into its terminal: add them to ${plugins} (README), or type there`,
       ],
     })
-    enter()
-    await settle()
-    expect(posted).toHaveLength(2)
+    expect(posted).toHaveLength(3)
     expect(document.querySelector('.session-page .peek-note')?.textContent).toBe(
       'Not a worker: it runs in a terminal of yours. nod only reads its screen; type there.',
     )
   } finally {
     await go('/find')
     rmSync(typed, { force: true })
+    writeFileSync(join(panes, 'pane-1'), 'first screen\n\n')
     restore()
   }
 })
