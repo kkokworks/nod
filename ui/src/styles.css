@@ -1089,8 +1089,9 @@ details summary {
   background: var(--term-bg);
 }
 
-/* A project's or helper's screen (projects.tsx), which nod only reads: the page's own colours and a
-   dashed edge, not the dark window with lights of a worker's terminal, which takes keys. */
+/* A project's or helper's screen (sessions.$project.{-$helper}.tsx), which nod only reads: the page's
+   own colours and a dashed edge, not the dark window with lights of a worker's terminal, which takes
+   keys. */
 .window.peek {
   margin: 0.5rem 0 0.25rem;
   background: var(--bg);
@@ -1104,9 +1105,22 @@ details summary {
   color: var(--muted);
 }
 
+/* Down to about the foot of the window, below the session's line. */
 .window.peek .screen {
   color: var(--fg);
-  max-height: 28rem;
+  max-height: max(14rem, calc(100dvh - 16rem));
+}
+
+/* As wide as the main pane, as a terminal's screen can be. */
+.page.session-page {
+  max-width: none;
+}
+
+/* The session's line as a heading, in the size of its row on Projects. */
+h1.session-head {
+  margin: 0 0 0.75rem;
+  font-size: 14px;
+  font-weight: normal;
 }
 
 .peek > .banner {
@@ -1378,7 +1392,8 @@ details summary {
   flex-shrink: 0;
 }
 
-.todo-actions button {
+.todo-actions button,
+.todo-actions a {
   padding: 0.15rem 0.6rem;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1389,7 +1404,12 @@ details summary {
   cursor: pointer;
 }
 
-.todo-actions button:hover {
+.todo-actions a {
+  text-decoration: none;
+}
+
+.todo-actions button:hover,
+.todo-actions a:hover {
   background: var(--hover);
 }
 

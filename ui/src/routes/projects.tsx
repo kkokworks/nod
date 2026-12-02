@@ -1,18 +1,12 @@
-import { createFileRoute, useLocation, useNavigate } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { createFileRoute, Link, useLocation } from '@tanstack/react-router'
+import { useState } from 'react'
 import type { SessionLine } from '../nod.server'
-import { keep } from '../parts'
-import { changeProject, getProjects, getSessionScreen, newProject } from '../todo-fns'
+import { keep, SessionTags, sessionLink } from '../parts'
+import { changeProject, getProjects, newProject } from '../todo-fns'
 import { Section, TodoRow, useChange } from '../todo-parts'
-import type { ProjectsPage, ScreenRead } from '../todos.server'
-
-// `session`: the name of a session of the project the hash picks (p<n> for its own, as nod peek
-// takes it), whose screen opens as the page does: the sidebar's session lines link here.
-type Search = { session?: string }
+import type { ProjectsPage } from '../todos.server'
 
 export const Route = createFileRoute('/projects')({
-  validateSearch: (s: Record<string, unknown>): Search =>
-    typeof s.session === 'string' ? { session: s.session } : {},
   loader: (ctx) => keep(ctx, () => getProjects()),
   component: ProjectsView,
 })
@@ -97,89 +91,17 @@ function ProjectCard({ p, today }: { p: ProjectsPage['projects'][number]; today:
   )
 }
 
-// A session of the project as nod project shows it, and its screen as nod peek reads it, which
-// opens below the row and reads again only when asked (Refresh), or as the sidebar's line of it
-// leads here.
+// A session of the project as nod project shows it, with a link to its page, which shows its screen
+// or why it cannot.
 function SessionRow({ project, s }: { project: number; s: SessionLine }) {
-  const [read, setRead] = useState<ScreenRead | null>(null)
-  const [shown, setShown] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const navigate = useNavigate()
-  const linked = Route.useSearch({ select: (q) => q.session === s.name })
-  const picked = useLocation({ select: (l) => l.hash === `p${project}` }) && linked
-  // The latest read asked for: one answered after a later one does not take its place.
-  const asked = useRef(0)
-  const load = async () => {
-    const n = ++asked.current
-    setBusy(true)
-    let got: ScreenRead
-    try {
-      const helper = s.kind === 'helper' ? s.name : null
-      got = await getSessionScreen({ data: { project, helper } })
-    } catch (e) {
-      got = { error: e instanceof Error ? e.message : String(e) }
-    }
-    if (n !== asked.current) return
-    setRead(got)
-    setBusy(false)
-  }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: read once each time a link picks it, not as load is made anew
-  useEffect(() => {
-    if (!picked) return
-    setShown(true)
-    void load()
-  }, [picked])
-  const kind = s.kind === 'project' ? 'project session' : 'helper'
   return (
     <div className="todo-row session-row">
       <div className="todo-tags">
-        <span className="todo-title">{s.name}</span>
-        <span>{kind}</span>
-        <span className={s.turn.startsWith('on') ? 'chip running' : 'chip'}>
-          {s.turn === 'none' ? 'no session' : s.turn}
-        </span>
-        {s.screen !== null && <span className="tag">screen {s.screen}</span>}
+        <SessionTags s={s} />
         <span className="todo-actions">
-          <button
-            type="button"
-            onClick={() => {
-              setShown(!shown)
-              if (!shown) void load()
-              // Hidden, the link no longer opens it, so the sidebar's line of it opens it again.
-              else if (linked) {
-                void navigate({ to: '/projects', search: {}, hash: `p${project}`, replace: true })
-              }
-            }}
-          >
-            {shown ? 'Hide screen' : 'Screen'}
-          </button>
+          <Link {...sessionLink(project, s)}>Screen</Link>
         </span>
       </div>
-      {shown && (
-        // Not a worker's terminal, which takes keys: one the person opened, which nod only reads.
-        <div className="window peek">
-          <div className="window-bar">
-            <span className="window-title">
-              {s.name} · {kind}
-              {s.kind === 'helper' && ` of p${project}`}
-            </span>
-            <span className="read-only">read only</span>
-            <span className="todo-actions">
-              <button type="button" disabled={busy} onClick={() => void load()}>
-                {busy ? 'Reading…' : 'Refresh'}
-              </button>
-            </span>
-          </div>
-          {read !== null && 'error' in read ? (
-            <div className="banner">{read.error}</div>
-          ) : (
-            <pre className="screen">{read?.screen}</pre>
-          )}
-          <div className="peek-note">
-            Not a worker: it runs in a terminal of yours. nod only reads its screen; type there.
-          </div>
-        </div>
-      )}
     </div>
   )
 }

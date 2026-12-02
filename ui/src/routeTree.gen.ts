@@ -23,6 +23,7 @@ import { Route as SettingsRelaysRouteImport } from './routes/settings.relays'
 import { Route as SettingsRulesRouteImport } from './routes/settings.rules'
 import { Route as TasksIdRouteImport } from './routes/tasks.$id'
 import { Route as TodosIdRouteImport } from './routes/todos_.$id'
+import { Route as SessionsProjectChar123HelperChar125RouteImport } from './routes/sessions.$project.{-$helper}'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -94,6 +95,12 @@ const TodosIdRoute = TodosIdRouteImport.update({
   path: '/todos/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SessionsProjectChar123HelperChar125Route =
+  SessionsProjectChar123HelperChar125RouteImport.update({
+    id: '/sessions/$project/{-$helper}',
+    path: '/sessions/$project/{-$helper}',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -110,6 +117,7 @@ export interface FileRoutesByFullPath {
   '/tasks/$id': typeof TasksIdRoute
   '/todos/$id': typeof TodosIdRoute
   '/settings/': typeof SettingsIndexRoute
+  '/sessions/$project/{-$helper}': typeof SessionsProjectChar123HelperChar125Route
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -125,6 +133,7 @@ export interface FileRoutesByTo {
   '/tasks/$id': typeof TasksIdRoute
   '/todos/$id': typeof TodosIdRoute
   '/settings': typeof SettingsIndexRoute
+  '/sessions/$project/{-$helper}': typeof SessionsProjectChar123HelperChar125Route
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -142,6 +151,7 @@ export interface FileRoutesById {
   '/tasks/$id': typeof TasksIdRoute
   '/todos_/$id': typeof TodosIdRoute
   '/settings/': typeof SettingsIndexRoute
+  '/sessions/$project/{-$helper}': typeof SessionsProjectChar123HelperChar125Route
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -160,6 +170,7 @@ export interface FileRouteTypes {
     | '/tasks/$id'
     | '/todos/$id'
     | '/settings/'
+    | '/sessions/$project/{-$helper}'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -175,6 +186,7 @@ export interface FileRouteTypes {
     | '/tasks/$id'
     | '/todos/$id'
     | '/settings'
+    | '/sessions/$project/{-$helper}'
   id:
     | '__root__'
     | '/'
@@ -191,6 +203,7 @@ export interface FileRouteTypes {
     | '/tasks/$id'
     | '/todos_/$id'
     | '/settings/'
+    | '/sessions/$project/{-$helper}'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -204,6 +217,7 @@ export interface RootRouteChildren {
   WaitingRoute: typeof WaitingRoute
   TasksIdRoute: typeof TasksIdRoute
   TodosIdRoute: typeof TodosIdRoute
+  SessionsProjectChar123HelperChar125Route: typeof SessionsProjectChar123HelperChar125Route
 }
 
 declare module '@tanstack/react-router' {
@@ -306,6 +320,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TodosIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sessions/$project/{-$helper}': {
+      id: '/sessions/$project/{-$helper}'
+      path: '/sessions/$project/{-$helper}'
+      fullPath: '/sessions/$project/{-$helper}'
+      preLoaderRoute: typeof SessionsProjectChar123HelperChar125RouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -338,6 +359,8 @@ const rootRouteChildren: RootRouteChildren = {
   WaitingRoute: WaitingRoute,
   TasksIdRoute: TasksIdRoute,
   TodosIdRoute: TodosIdRoute,
+  SessionsProjectChar123HelperChar125Route:
+    SessionsProjectChar123HelperChar125Route,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

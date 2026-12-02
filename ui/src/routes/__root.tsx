@@ -14,7 +14,7 @@ import { FindBar } from '../find'
 import { bindKeys, ignoreOnPage, KEYS } from '../keys'
 import { type Overview, overview, type SessionLine } from '../nod.server'
 import { SHOW_STORED, Splitter } from '../panes'
-import { Failed, keep, keepShown, TaskId, TaskItem, useStale } from '../parts'
+import { Failed, keep, keepShown, sessionLink, TaskId, TaskItem, useStale } from '../parts'
 import { Search } from '../search'
 import css from '../styles.css?url'
 import { focusRow, STATUS_ICONS, UndoBar } from '../todo-parts'
@@ -221,17 +221,17 @@ function NavIcon({ name }: { name: keyof typeof ICONS }) {
 }
 
 // A session of the project, above its tasks and apart from them: set in, with no number and no
-// dot, its state as the Projects page shows it. It leads there with its screen open. A project
-// whose session nod open never opened has no line: the Projects page says how to open one.
+// dot, its state as the Projects page shows it. It leads to its screen, as a task's line does. A
+// project whose session nod open never opened has no line: the Projects page says how to open one.
 function SessionItem({ project, s }: { project: number; s: SessionLine }) {
   if (s.turn === 'none') return null
   return (
     <Link
-      to="/projects"
-      search={{ session: s.name }}
-      hash={`p${project}`}
+      {...sessionLink(project, s)}
       className="side-item side-session"
       activeProps={{ className: 'active' }}
+      // Not lit on the page of one of the project's helpers, whose address starts with its own.
+      activeOptions={{ exact: true }}
     >
       <span className="side-text">
         {s.kind === 'project' ? 'project session' : s.name}

@@ -13,13 +13,9 @@ export const RETRY_MS = 5000
 export function Screen({ id, screen }: { id: number; screen: string }) {
   const box = useRef<HTMLDivElement>(null)
   const [live, setLive] = useState(false)
-  // A page out of sight lets go: a hidden app window or a tab behind others. Attached, it holds off
-  // what waits for a person to leave a worker (gc, the tick, landing, an account's restart).
-  const shown = useSyncExternalStore(
-    onVisibility,
-    () => document.visibilityState === 'visible',
-    () => false,
-  )
+  // A page out of sight lets go. Attached, it holds off what waits for a person to leave a worker
+  // (gc, the tick, landing, an account's restart).
+  const shown = useShown()
   const [attempt, setAttempt] = useState(0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: each attempt attaches anew
   useEffect(() => {
@@ -97,6 +93,14 @@ export const TERMINAL = {
     brightWhite: '#eaeaea',
   },
 } satisfies ITerminalOptions
+
+// Whether the page is in sight: not a hidden app window or a tab behind others.
+export const useShown = (): boolean =>
+  useSyncExternalStore(
+    onVisibility,
+    () => document.visibilityState === 'visible',
+    () => false,
+  )
 
 function onVisibility(changed: () => void): () => void {
   document.addEventListener('visibilitychange', changed)

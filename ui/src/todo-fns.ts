@@ -22,6 +22,7 @@ import {
   focusPage,
   lists,
   projectsPage,
+  sessionPage,
   sessionScreen,
   todoPage,
 } from './todos.server'
@@ -40,8 +41,12 @@ export const getFocus = createServerFn({ method: 'GET' }).handler(() => focusPag
 
 export const getProjects = createServerFn({ method: 'GET' }).handler(() => projectsPage())
 
-// The screen of a project's session or helper (Projects): a project number and a helper's name
-// only, never what to run.
+// A project's session or helper, by a project number and a helper's name (null for the project's
+// own): how it stands, for its page, and the screen its page shows. Never what to run.
+export const getSession = createServerFn({ method: 'GET' })
+  .validator((r: SessionRef) => sessionRef(r))
+  .handler(({ data }) => sessionPage(data))
+
 export const getSessionScreen = createServerFn({ method: 'GET' })
   .validator((r: SessionRef) => sessionRef(r))
   .handler(({ data }) => sessionScreen(data))
