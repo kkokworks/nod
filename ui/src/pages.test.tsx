@@ -107,6 +107,7 @@ const settingsPages = [
 ] as const
 const { home, ledger, orchestrators, overview: sidebarData, relays } = await import('./nod.server')
 const { projectsPage, sessionPage, sessionScreen } = await import('./todos.server')
+const { sessionRef } = await import('./input')
 const { Failed, localTime, NotFound } = await import('./parts')
 const { RETRY_MS, TERMINAL } = await import('./terminal')
 const { SHOW_STORED } = await import('./panes')
@@ -2077,10 +2078,11 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
     // The server reads a screen in a process of its own; the test waits for that read.
     let reading: Promise<unknown> = Promise.resolve()
     const asked: unknown[] = []
+    // Through the server functions' validator, as the server takes them.
     answer = (data, fn) => {
-      if (fn === getSession) return sessionPage(data as never)
+      if (fn === getSession) return sessionPage(sessionRef(data))
       asked.push(data)
-      reading = sessionScreen(data as never)
+      reading = sessionScreen(sessionRef(data))
       return reading
     }
     const open = async (href: string) => {
