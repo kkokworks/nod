@@ -10,7 +10,7 @@ import { type ComponentProps, createContext, type ReactNode, useContext } from '
 import ReactMarkdown, { type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Decision } from '../../src/ledger'
-import type { TaskRow } from './nod.server'
+import type { SessionLine, TaskRow } from './nod.server'
 
 // Briefs, reports and questions are Markdown that workers and people wrote. react-markdown leaves
 // raw HTML out and drops unsafe link protocols by default, so this text cannot run in the page.
@@ -99,6 +99,33 @@ export function TaskItem({ t }: { t: TaskRow }) {
         <TaskId id={t.id} todoId={t.todoId} retroId={t.retroId} /> {t.title}
       </span>
     </Link>
+  )
+}
+
+// The page of a project's session or helper, which shows its screen: the sidebar's line of it and
+// its row on Projects lead there.
+export const sessionLink = (project: number, s: SessionLine) =>
+  ({
+    to: '/sessions/$project',
+    params: { project: String(project) },
+    search: s.kind === 'helper' ? { helper: s.name } : {},
+  }) as const
+
+export const sessionKind = (s: SessionLine): string =>
+  s.kind === 'project' ? 'project session' : 'helper'
+
+// How a project's session or helper stands, as nod project shows it: its name, kind, state and the
+// screen plugin of its terminal. On its row on Projects and atop its page.
+export function SessionTags({ s }: { s: SessionLine }) {
+  return (
+    <>
+      <span className="todo-title">{s.name}</span>
+      <span>{sessionKind(s)}</span>
+      <span className={s.turn.startsWith('on') ? 'chip running' : 'chip'}>
+        {s.turn === 'none' ? 'no session' : s.turn}
+      </span>
+      {s.screen !== null && <span className="tag">screen {s.screen}</span>}
+    </>
   )
 }
 

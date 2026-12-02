@@ -102,6 +102,10 @@ export type ProjectsPage = {
 // What a session's terminal shows now, or why nod cannot read it, in nod peek's words.
 export type ScreenRead = { screen: string } | { error: string }
 
+// A project's session or helper on a page of its own: its project, and how it stands as Projects
+// lists it.
+export type SessionPage = { project: Project; line: SessionLine }
+
 const item = (t: Todo): TodoItem => ({
   ...t,
   project: t.projectId === null ? null : todos.project(t.projectId).title,
@@ -213,6 +217,16 @@ export function projectsPage(): ProjectsPage {
       sessions: sessionLines(todos, p.id),
     })),
   }
+}
+
+// The line sessionLines gives the project's own session, or its helper of that name; null when there
+// is no such project, or no such helper of it.
+export function sessionPage({ project, helper }: SessionRef): SessionPage | null {
+  if (todos.find(`p${project}`).length === 0) return null
+  const line = sessionLines(todos, project).find((s) =>
+    helper === null ? s.kind === 'project' : s.kind === 'helper' && s.name === helper,
+  )
+  return line === undefined ? null : { project: todos.project(project), line }
 }
 
 // `nod peek p<n>` or `nod peek <helper>` of the project, which runs the screen plugin's command in

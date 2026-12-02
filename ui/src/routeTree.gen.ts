@@ -17,6 +17,7 @@ import { Route as ProjectsRouteImport } from './routes/projects'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SomedayRouteImport } from './routes/someday'
 import { Route as WaitingRouteImport } from './routes/waiting'
+import { Route as SessionsProjectRouteImport } from './routes/sessions.$project'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsOrchestratorsRouteImport } from './routes/settings.orchestrators'
 import { Route as SettingsRelaysRouteImport } from './routes/settings.relays'
@@ -64,6 +65,11 @@ const WaitingRoute = WaitingRouteImport.update({
   path: '/waiting',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SessionsProjectRoute = SessionsProjectRouteImport.update({
+  id: '/sessions/$project',
+  path: '/sessions/$project',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -104,6 +110,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRouteWithChildren
   '/someday': typeof SomedayRoute
   '/waiting': typeof WaitingRoute
+  '/sessions/$project': typeof SessionsProjectRoute
   '/settings/orchestrators': typeof SettingsOrchestratorsRoute
   '/settings/relays': typeof SettingsRelaysRoute
   '/settings/rules': typeof SettingsRulesRoute
@@ -119,6 +126,7 @@ export interface FileRoutesByTo {
   '/projects': typeof ProjectsRoute
   '/someday': typeof SomedayRoute
   '/waiting': typeof WaitingRoute
+  '/sessions/$project': typeof SessionsProjectRoute
   '/settings/orchestrators': typeof SettingsOrchestratorsRoute
   '/settings/relays': typeof SettingsRelaysRoute
   '/settings/rules': typeof SettingsRulesRoute
@@ -136,6 +144,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteWithChildren
   '/someday': typeof SomedayRoute
   '/waiting': typeof WaitingRoute
+  '/sessions/$project': typeof SessionsProjectRoute
   '/settings/orchestrators': typeof SettingsOrchestratorsRoute
   '/settings/relays': typeof SettingsRelaysRoute
   '/settings/rules': typeof SettingsRulesRoute
@@ -154,6 +163,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/someday'
     | '/waiting'
+    | '/sessions/$project'
     | '/settings/orchestrators'
     | '/settings/relays'
     | '/settings/rules'
@@ -169,6 +179,7 @@ export interface FileRouteTypes {
     | '/projects'
     | '/someday'
     | '/waiting'
+    | '/sessions/$project'
     | '/settings/orchestrators'
     | '/settings/relays'
     | '/settings/rules'
@@ -185,6 +196,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/someday'
     | '/waiting'
+    | '/sessions/$project'
     | '/settings/orchestrators'
     | '/settings/relays'
     | '/settings/rules'
@@ -202,6 +214,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRouteWithChildren
   SomedayRoute: typeof SomedayRoute
   WaitingRoute: typeof WaitingRoute
+  SessionsProjectRoute: typeof SessionsProjectRoute
   TasksIdRoute: typeof TasksIdRoute
   TodosIdRoute: typeof TodosIdRoute
 }
@@ -262,6 +275,13 @@ declare module '@tanstack/react-router' {
       path: '/waiting'
       fullPath: '/waiting'
       preLoaderRoute: typeof WaitingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sessions/$project': {
+      id: '/sessions/$project'
+      path: '/sessions/$project'
+      fullPath: '/sessions/$project'
+      preLoaderRoute: typeof SessionsProjectRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings/': {
@@ -336,6 +356,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRouteWithChildren,
   SomedayRoute: SomedayRoute,
   WaitingRoute: WaitingRoute,
+  SessionsProjectRoute: SessionsProjectRoute,
   TasksIdRoute: TasksIdRoute,
   TodosIdRoute: TodosIdRoute,
 }
