@@ -205,7 +205,9 @@ async function runPlugin(
   } catch (error) {
     throw new Error(`${shown} could not start: ${message(error)}`)
   }
-  if (run.timedOut) throw new Error(`${shown} did not end in ${timeoutMs} ms`)
+  if (run.timedOut) {
+    throw Object.assign(new Error(`${shown} did not end in ${timeoutMs} ms`), { timedOut: true })
+  }
   if (run.code !== 0) {
     const why = run.stderr.trim() || 'nothing on stderr'
     throw new Error(`${shown} exited ${run.code}: ${why}`)
@@ -234,9 +236,10 @@ export async function readScreen(
 // Types `text` into the pane `at` and presses Enter, by the send commands of the plugin of its name
 // among `plugins`, one after another, each with the value in its words, the text in place of each
 // `{text}` and on its stdin (runPlugin). Throws why it could not: no such plugin now, one with no
-// send commands, or runPlugin's of the first that failed, which says those before it ran: the text
-// may be in the prompt with no Enter after it. Its errors show the commands with `{text}` as it is,
-// as the text is the person's and may be long. What is sent is the caller's (sendSession).
+// send commands, or runPlugin's of the first that failed, which says those before it ran, and then
+// that the text may be in the prompt, as it may when the one that failed ran out of time with its
+// work done. Its errors show the commands with `{text}` as it is, as the text is the person's and
+// may be long. What is sent is the caller's (sendSession).
 export async function typeInto(
   plugins: ScreenPlugin[],
   at: At,
@@ -252,7 +255,14 @@ export async function typeInto(
         ? ''
         : ` (${i + 1} of ${send.length}${i === 0 ? '' : ', after those before it ran'})`
     const shown = `the screen plugin ${plugin.name}'s send command ${JSON.stringify(filled(words, at.value))}${which}`
-    await runPlugin(plugin, at, filled(words, at.value, text), shown, timeoutMs, text)
+    try {
+      await runPlugin(plugin, at, filled(words, at.value, text), shown, timeoutMs, text)
+    } catch (error) {
+      if (i === 0 && (error as { timedOut?: boolean }).timedOut !== true) throw error
+      throw new Error(
+        `${message(error)}; the text may be in its prompt: look at its screen before sending again`,
+      )
+    }
   }
 }
 
@@ -406,39 +416,50 @@ export function cannotSend(home: string, plugin: string): string | null {
   }
 }
 
-// A line of a rule as wide as the terminal, or of a box around a prompt, as Claude Code draws them.
-const RULE = /^[\s─━╭╮╰╯]*─{10,}[\s─━╭╮╰╯]*$/
-// What a box puts beside a prompt's lines.
-const SIDES = /^[\s│┃]+|[\s│┃]+$/g
+// A rule as wide as the terminal, as Claude Code draws them (dialogOn's).
+const RULE = /^─{10,}\s*$/
 
 // Whether Claude Code's prompt is the last thing `screen` shows, ready for words: its first line,
-// which starts with ❯ (> before), right under the last rule but one, and the last rule under it
-// (2.1.33x draws it between two rules as wide as the terminal, dialog.test.ts; it drew it in a
-// rounded box before). Not a shell, a pager, another program or another pane, where what nod types
-// would run as it is; nor bash mode (!) or memory mode (#), where Claude Code would run it or keep
-// it; nor a dialog, under which Claude Code draws no prompt (sending.ts).
+// which starts with ❯, right under the last rule but one, the last rule under it, and under that
+// only Claude Code's footer, whose lines it indents (2.1.33x draws its prompt between two rules as
+// wide as the terminal, dialog.test.ts). Not a shell, a pager or another program, where what nod
+// types would run as it is: neither under the last screen of a Claude Code that ended or stopped
+// there, as a shell's prompt starts its line; nor bash mode (!) or memory mode (#), where Claude Code
+// would run it or keep it; nor a dialog, under which Claude Code draws no prompt (sending.ts).
 // ponytail: by how Claude Code draws it; one drawn otherwise reads as none, and the page says so.
 export function promptOn(screen: string): boolean {
   const lines = screen.split('\n')
   const rules = lines.flatMap((line, i) => (RULE.test(line) ? [i] : []))
   const [top, bottom] = rules.slice(-2)
   if (top === undefined || bottom === undefined) return false
-  return /^[❯>](\s|$)/.test((lines[top + 1] ?? '').replace(SIDES, ''))
+  const footer = lines.slice(bottom + 1).every((line) => line.trim() === '' || /^\s/.test(line))
+  return footer && /^❯(\s|$)/.test(lines[top + 1] ?? '')
 }
 
-// Whether the process `pid` is stopped, as one that Ctrl+Z suspended is: its state, as ps shows it,
-// starts with T (macOS, Linux). Not for null, or one ps cannot tell of.
+// The command that prints the state of the process whose pid goes after its words: ps's starts with
+// T for a stopped one (macOS, Linux). In the open so a test can stand in for it where ps cannot run
+// (a sandbox: macOS's is setuid).
+export const PROCESS_STATE = { command: ['ps', '-o', 'stat=', '-p'] }
+
+// Whether the process `pid` is stopped, as one that Ctrl+Z suspended is. Throws when it cannot tell:
+// a pid of none, or a command that cannot start, fails or hangs (no ps there, or one that knows of no
+// such process, as one that ended since).
 async function stopped(pid: number | null): Promise<boolean> {
-  if (pid === null) return false
+  if (pid === null) throw new Error('its socket names no process')
+  const argv = [...PROCESS_STATE.command, String(pid)]
+  let run: Awaited<ReturnType<typeof runGroup>>
   try {
-    const ps = await runGroup(['ps', '-o', 'stat=', '-p', String(pid)], {
-      env: process.env,
-      timeoutMs: SCREEN_TIMEOUT_MS,
-    })
-    return ps.code === 0 && ps.stdout.trim().startsWith('T')
-  } catch {
-    return false
+    run = await runGroup(argv, { env: process.env, timeoutMs: SCREEN_TIMEOUT_MS })
+  } catch (error) {
+    throw new Error(`${argv.join(' ')} could not start: ${message(error)}`)
   }
+  if (run.timedOut) throw new Error(`${argv.join(' ')} did not end in ${SCREEN_TIMEOUT_MS} ms`)
+  if (run.code !== 0) {
+    throw new Error(
+      `${argv.join(' ')} exited ${run.code}: ${run.stderr.trim() || 'nothing on stderr'}`,
+    )
+  }
+  return run.stdout.trim().startsWith('T')
 }
 
 // The sends going on, by the pane they type into: one waits for the one before it, so two pages that
@@ -471,8 +492,8 @@ export async function inTurn<T>(key: string, send: () => Promise<T>): Promise<T>
 // over the prompt, takes them; the page says so. A draft left in the terminal's prompt goes with
 // the text.
 // Throws why it did not send: sessionAt's, an empty text, a plugin with no send commands, a stopped
-// Claude Code (stopped), a screen it could not read, no prompt or a dialog, or a send command that
-// failed.
+// Claude Code or one it cannot tell is not (stopped), a screen it could not read, no prompt or a
+// dialog, or a send command that failed.
 export async function sendSession(
   home: string,
   todos: Todos,
@@ -485,13 +506,21 @@ export async function sendSession(
   const { ref, plugins, at, session } = sessionAt(home, todos, projectId, helper)
   const plugin = plugins.find((p) => p.name === at.plugin)
   if (plugin !== undefined && !sends(plugin)) throw new Error(noSend(home, plugin.name))
-  // Its last screen stays above the shell's, prompt and all.
-  if (await stopped(socketPid(session.socket ?? ''))) {
-    throw new Error(
-      `the Claude Code of ${ref}'s session is stopped (Ctrl+Z), so its terminal's keys go to the shell: nod sent nothing. fg there brings it back`,
-    )
-  }
   await inTurn(JSON.stringify(at), async () => {
+    // Its terminal's keys go to its shell then, under its last screen. Not knowing, it sends nothing.
+    let stops: boolean
+    try {
+      stops = await stopped(socketPid(session.socket ?? ''))
+    } catch (error) {
+      throw new Error(
+        `nod could not tell whether the Claude Code of ${ref}'s session is stopped (Ctrl+Z), when its terminal's keys go to the shell, so nod sent nothing: ${message(error)}`,
+      )
+    }
+    if (stops) {
+      throw new Error(
+        `the Claude Code of ${ref}'s session is stopped (Ctrl+Z), so its terminal's keys go to the shell: nod sent nothing. fg there brings it back`,
+      )
+    }
     let screen: string
     try {
       screen = await readScreen(plugins, at)
@@ -513,9 +542,7 @@ export async function sendSession(
     try {
       await typeInto(plugins, at, typed)
     } catch (error) {
-      throw new Error(
-        `could not send to ${ref}'s session: ${message(error)}. Look at its screen before sending again: the text may be there`,
-      )
+      throw new Error(`could not send to ${ref}'s session: ${message(error)}`)
     }
   })
 }

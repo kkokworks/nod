@@ -109,6 +109,10 @@ const settingsPages = [
 const { home, ledger, orchestrators, overview: sidebarData, relays } = await import('./nod.server')
 const { projectsPage, sessionPage, sessionScreen, sessionSend } = await import('./todos.server')
 const { sessionMessage, sessionRef } = await import('./input')
+// What tells a stopped Claude Code says each one here runs: ps may not run where the tests do (a
+// sandbox), and src/screens.test.ts tests ps.
+const { PROCESS_STATE } = await import('../../src/screens')
+PROCESS_STATE.command = ['echo', 'S']
 const { Failed, localTime, NotFound } = await import('./parts')
 const { RETRY_MS, TERMINAL } = await import('./terminal')
 const { SHOW_STORED } = await import('./panes')

@@ -8,6 +8,7 @@ import {
   cannotSend,
   DEFAULT_SCREENS,
   inTurn,
+  PROCESS_STATE,
   promptOn,
   readScreen,
   running,
@@ -24,6 +25,11 @@ import { fileTail, lastTurnOver, turnOver } from './transcript'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
+
+// What tells a stopped Claude Code (stopped in screens.ts) says each one here runs, as no test but
+// the one of ps runs one: ps may not run where the tests do (a sandbox).
+const PS = [...PROCESS_STATE.command]
+PROCESS_STATE.command = ['echo', 'S']
 
 const cli = resolve(import.meta.dir, 'cli.ts')
 
@@ -642,12 +648,18 @@ test('a plugin’s send commands run in order, each with the text inside its wor
   ])
   const failed = typeInto(failing, at, text)
   await expect(failed).rejects.toThrow(
-    `the screen plugin p's send command ["sh","-c","echo boom >&2; exit 3","{text}"] (2 of 3, after those before it ran) exited 3: boom`,
+    `the screen plugin p's send command ["sh","-c","echo boom >&2; exit 3","{text}"] (2 of 3, after those before it ran) exited 3: boom; the text may be in its prompt: look at its screen before sending again`,
   )
   expect(await failed.catch((e: Error) => e.message.includes('say "hi"'))).toBe(false)
   expect(readFileSync(`${script}.log`, 'utf8')).toBe(`[one] stdin=${text}\n`)
-  await expect(typeInto(sends([['sh', '-c', 'exit 4']]), at, text)).rejects.toThrow(
+  // The first that fails typed nothing, unless it ran out of time with its work done.
+  const first = typeInto(sends([['sh', '-c', 'exit 4']]), at, text)
+  await expect(first).rejects.toThrow(
     `the screen plugin p's send command ["sh","-c","exit 4"] exited 4: nothing on stderr`,
+  )
+  await expect(first).rejects.not.toThrow('may be in its prompt')
+  await expect(typeInto(sends([['sleep', '10']]), at, text, 200)).rejects.toThrow(
+    `the screen plugin p's send command ["sleep","10"] did not end in 200 ms; the text may be in its prompt: look at its screen before sending again`,
   )
   await expect(typeInto([{ name: 'p', env: 'PANE', command: ['true'] }], at, text)).rejects.toThrow(
     'the screen plugin p has no send commands',
@@ -735,8 +747,10 @@ test('the session page types into the terminal of a session that runs, once its 
     JSON.stringify([{ ...fake, send: [['sh', '-c', 'echo no pane >&2; exit 2', '{}']] }]),
   )
   await expect(send('yes')).rejects.toThrow(
-    `could not send to p1's session: the screen plugin fake's send command ["sh","-c","echo no pane >&2; exit 2","pane-1"] exited 2: no pane. Look at its screen before sending again: the text may be there`,
+    `could not send to p1's session: the screen plugin fake's send command ["sh","-c","echo no pane >&2; exit 2","pane-1"] exited 2: no pane`,
   )
+  // It typed nothing, so it does not say the text may be there.
+  await expect(send('yes')).rejects.not.toThrow('may be in its prompt')
   // A plugin with no send commands: the page knows before it sends.
   const { send: _, ...readOnly } = fake
   writeFileSync(plugins, JSON.stringify([readOnly]))
@@ -750,6 +764,45 @@ test('the session page types into the terminal of a session that runs, once its 
   await expect(send('yes')).rejects.toThrow(`${plugins}: JSON Parse error`)
   writeFileSync(plugins, JSON.stringify([fake]))
   expect(cannotSend(home, 'fake')).toBeNull()
+
+  // A Claude Code stopped by Ctrl+Z, or one nod cannot tell is not: its last screen, prompt and all,
+  // may be above its shell's.
+  writeFileSync(plugins, JSON.stringify([fake]))
+  const tell = (command: string[]) => {
+    PROCESS_STATE.command = command
+  }
+  try {
+    tell(['echo', 'T'])
+    await expect(send('yes')).rejects.toThrow(
+      "the Claude Code of p1's session is stopped (Ctrl+Z), so its terminal's keys go to the shell: nod sent nothing. fg there brings it back",
+    )
+    tell(['sh', '-c', 'echo no such process >&2; exit 1', 'ps'])
+    await expect(send('yes')).rejects.toThrow(
+      `nod could not tell whether the Claude Code of p1's session is stopped (Ctrl+Z), when its terminal's keys go to the shell, so nod sent nothing: sh -c echo no such process >&2; exit 1 ps ${process.pid} exited 1: no such process`,
+    )
+    tell([join(home, 'no-ps')])
+    await expect(send('yes')).rejects.toThrow('could not start')
+    tell(['echo', 'S'])
+    // A socket whose name holds no pid, of no Claude Code nod knows.
+    const named = join(home, 'named.sock')
+    writeFileSync(named, '')
+    todos.setSocket(
+      'key-a',
+      named,
+      undefined,
+      JSON.stringify({ plugin: 'fake', value: 'pane-1', env: {} }),
+    )
+    await expect(send('yes')).rejects.toThrow('its socket names no process')
+    todos.setSocket(
+      'key-a',
+      socket,
+      undefined,
+      JSON.stringify({ plugin: 'fake', value: 'pane-1', env: {} }),
+    )
+  } finally {
+    tell(['echo', 'S'])
+  }
+  expect(took()).toBeNull()
 
   // Where nod cannot tell its terminal, or no Claude Code runs it: as nod peek says.
   todos.setSocket('key-a', socket, undefined, null)
@@ -767,9 +820,7 @@ test('Claude Code’s prompt shows when its first line is right under the last r
   for (const shown of [
     IDLE,
     // A draft of several lines, a turn going on above it, and the prompt as it was drawn before.
-    `✻ Thinking… (esc to interrupt)\n\n${RULE}\n❯ first line\n  second line\n${RULE}\n  ⏵⏵ auto mode on\n`,
-    `${RULE}\n> \n${RULE}\n`,
-    `${box('> ')}\n  ? for shortcuts`,
+    `✻ Thinking… (esc to interrupt)\n\n${RULE}\n❯ first line\n  second line\n${RULE}\n  ⏵⏵ auto mode on\n  ctx 12%\n\n\n`,
   ]) {
     expect([shown, promptOn(shown)]).toEqual([shown, true])
   }
@@ -777,6 +828,14 @@ test('Claude Code’s prompt shows when its first line is right under the last r
     '',
     '❯ ',
     'user@host ~ % ',
+    // A shell under the last screen of a Claude Code that ended or stopped there.
+    `${IDLE}user@host ~ % `,
+    `${IDLE}~/work\n❯ `,
+    `${IDLE}zsh: suspended  claude\nuser@host ~ % `,
+    // A quote between rules (a pager), a shell's next line, and the prompt drawn long before.
+    `${RULE}\n> quoted line\n${RULE}\n`,
+    `${RULE}\n> \n${RULE}\n`,
+    `${box('> ')}\n  ? for shortcuts`,
     // A shell's prompt of two lines, with a rule of its own above it.
     `╭─ ~/work ${'─'.repeat(30)} 12:00 ─╮\n╰─ ❯ `,
     // Bash and memory mode.
@@ -864,6 +923,7 @@ test.skipIf(!psRuns())(
     const at = JSON.stringify({ plugin: 'fake', value: 'pane-1', env: {} })
     todos.setSocket('key-a', socket, undefined, at)
     const send = () => sendSession(home, todos, p.id, null, 'yes')
+    PROCESS_STATE.command = PS
     try {
       process.kill(claude.pid, 'SIGSTOP')
       await expect(send()).rejects.toThrow(
@@ -874,6 +934,7 @@ test.skipIf(!psRuns())(
       await send()
       expect(readFileSync(sent, 'utf8')).toBe('yes')
     } finally {
+      PROCESS_STATE.command = ['echo', 'S']
       claude.kill('SIGKILL')
     }
   },
