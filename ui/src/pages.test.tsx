@@ -2143,6 +2143,7 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
       '/sessions/999999',
       `/sessions/p${p.id}`,
       '/sessions/1.5',
+      `/sessions/${'9'.repeat(400)}`,
     ]) {
       await go(href)
       expect(document.querySelector('.layout .page h1')?.textContent).toBe('Not found')
@@ -2157,17 +2158,16 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
 
 test('a session’s page reads its screen again a while after each read while in sight, nothing while out of sight, at once when back; a read answered after the page went out of sight or moved on shows nowhere', async () => {
   const project = { id: 7, title: 'Watched' }
-  const lines = {
-    own: { kind: 'project', name: 'p7', turn: 'on', screen: 'fake' },
-    scribe: { kind: 'helper', name: 'scribe', turn: 'on', screen: 'fake' },
-  }
+  const own = { kind: 'project', name: 'p7', turn: 'on', screen: 'fake' }
+  // A helper's line by its name; `null` names one too.
+  const helper = (name: string) => ({ kind: 'helper', name, turn: 'on', screen: 'fake' })
   const reads: { project: number; helper: string | null }[] = []
   // How many of the next reads wait until they are answered by hand, in the order they came.
   let hold = 0
   const held: ((read: unknown) => void)[] = []
   answer = (data, fn) => {
     const ref = data as { project: number; helper: string | null }
-    if (fn === getSession) return { project, line: ref.helper === null ? lines.own : lines.scribe }
+    if (fn === getSession) return { project, line: ref.helper === null ? own : helper(ref.helper) }
     reads.push(ref)
     if (hold > 0) {
       hold--
@@ -2246,6 +2246,15 @@ test('a session’s page reads its screen again a while after each read while in
     await settle()
     expect(screen()).toBe('scribe now')
     expect(reads.slice(0, 6)).toEqual(Array(6).fill({ project: 7, helper: null }))
+    // The helper named null, its address typed as the router reads it (JSON, null), is not the
+    // project's own session, and its page starts anew from the project's.
+    await go('/sessions/7')
+    expect(screen()).toStartWith('own ')
+    hold = 1
+    await go('/sessions/7?helper=null')
+    expect(reads.at(-1)).toEqual({ project: 7, helper: 'null' })
+    expect(sessionShown().title).toBe('null · helper of p7')
+    expect(screen()).toBe('')
   } finally {
     Reflect.deleteProperty(document, 'visibilityState')
     await go('/find')

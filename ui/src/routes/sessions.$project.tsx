@@ -7,24 +7,29 @@ import type { ScreenRead } from '../todos.server'
 
 // How long after one read of the screen the next starts, while the page is in sight. Each read runs
 // the screen plugin's command in a process of its own (up to its 5-second limit), so the next waits
-// for it and reads do not pile up, however slow the command.
+// for it: reads that follow one another do not pile up, however slow the command.
 export const PEEK_MS = 2000
 
 // `helper`: the name of the project's helper whose page it is; none for the project's own session.
 // In the search, not the path, where a browser would take a helper named . or .. out of the address.
+// The router reads a value typed in the address as JSON, `?helper=null` as null: as text, it is the
+// name typed, and it takes the place of what the router read.
 type Search = { helper?: string }
 
 // A project's own session (/sessions/3) or its helper (/sessions/3?helper=docs), as the sidebar's
 // line of it and its row on Projects lead here. An address no such session has is not found.
 export const Route = createFileRoute('/sessions/$project')({
   validateSearch: (s: Record<string, unknown>): Search =>
-    typeof s.helper === 'string' ? { helper: s.helper } : {},
+    s.helper === undefined
+      ? {}
+      : { helper: typeof s.helper === 'string' ? s.helper : JSON.stringify(s.helper) },
   loaderDeps: ({ search }) => ({ helper: search.helper ?? null }),
   loader: (ctx) =>
     keep(ctx, async () => {
-      const { project } = ctx.params
-      const page = /^\d+$/.test(project)
-        ? await getSession({ data: { project: Number(project), helper: ctx.deps.helper } })
+      const n = /^\d+$/.test(ctx.params.project) ? Number(ctx.params.project) : Number.NaN
+      // A number too long to be a project's is none.
+      const page = Number.isSafeInteger(n)
+        ? await getSession({ data: { project: n, helper: ctx.deps.helper } })
         : null
       if (page === null) throw notFound()
       return page
