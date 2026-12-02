@@ -9,12 +9,13 @@ import {
   spyOn,
   test,
 } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { AnyRoute } from '@tanstack/react-router'
 import type { ITerminalAddon, Terminal as XTerm } from '@xterm/xterm'
 import { Todos } from '../../src/todos'
+import { dialog } from '../../test/dialog'
 import { tempDirs } from '../../test/tmp'
 
 // The real pages and rows, in a DOM, under a router; the server functions are answered here.
@@ -57,10 +58,10 @@ const [{ Terminal }, , { Unicode11Addon }, { WebglAddon }] = await Promise.all([
 ])
 
 // What a GET answers, told which server function was called (`fn`, as a page imports it), what a
-// POST does to it, and the POSTs sent. Bun keeps a module mock for the rest of the run, which can't
+// POST does to it and answers, and the POSTs sent. Bun keeps a module mock for the rest of the run, which can't
 // be undone, so no other test file may import the server functions.
 let answer: (data: unknown, fn: unknown) => unknown = () => undefined
-let onPost: (data: unknown) => void = () => {}
+let onPost: (data: unknown) => unknown = () => {}
 const posted: unknown[] = []
 mock.module('@tanstack/react-start', () => ({
   createServerFn: ({ method }: { method: 'GET' | 'POST' }) => {
@@ -70,7 +71,7 @@ mock.module('@tanstack/react-start', () => ({
         const call = async ({ data }: { data?: unknown } = {}) => {
           if (method === 'GET') return answer(data, call)
           posted.push(data)
-          onPost(data)
+          return onPost(data)
         }
         return call
       },
@@ -106,8 +107,8 @@ const settingsPages = [
   [await import('./routes/settings.relays'), '/relays'],
 ] as const
 const { home, ledger, orchestrators, overview: sidebarData, relays } = await import('./nod.server')
-const { projectsPage, sessionPage, sessionScreen } = await import('./todos.server')
-const { sessionRef } = await import('./input')
+const { projectsPage, sessionPage, sessionScreen, sessionSend } = await import('./todos.server')
+const { sessionMessage, sessionRef } = await import('./input')
 const { Failed, localTime, NotFound } = await import('./parts')
 const { RETRY_MS, TERMINAL } = await import('./terminal')
 const { SHOW_STORED } = await import('./panes')
@@ -1958,16 +1959,24 @@ test('Orchestrators and Relays show each name once, by its latest session, on or
 
 // A ledger with a project whose own session runs in a terminal of a fake plugin, a helper that runs
 // with no screen recorded and one that is off, and a project never opened; the plugin's command
-// prints what the file of that pane holds now. `restore` puts the account and the plugins back.
+// prints what the file of that pane holds now, and its send command adds the text to the pane's
+// file of what was typed (`<pane>.typed`). `restore` puts the account and the plugins back.
 // Made once: helper names are the ledger's, and no two projects' helpers share one.
 let peeked: ReturnType<typeof peekedSessions> | undefined
 function peekedLedger() {
   peeked ??= peekedSessions()
-  const { account, printer } = peeked
+  const { account, printer, typist } = peeked
   const plugins = join(home, 'screens.json')
   writeFileSync(
     plugins,
-    JSON.stringify([{ name: 'fake', env: 'FAKE_PANE', command: [printer, '{}'] }]),
+    JSON.stringify([
+      {
+        name: 'fake',
+        env: 'FAKE_PANE',
+        command: [printer, '{}'],
+        send: [[typist, '{}', '{text}']],
+      },
+    ]),
   )
   const configBefore = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = account
@@ -1997,6 +2006,10 @@ function peekedSessions() {
   writeFileSync(join(panes, 'pane-1'), 'first screen\n\n')
   const printer = join(dir, 'fake-term')
   writeFileSync(printer, `#!/bin/sh\ncat "${panes}/$1"\n`, { mode: 0o755 })
+  const typist = join(dir, 'fake-type')
+  writeFileSync(typist, `#!/bin/sh\nprintf '%s\\n' "$2" >> "${panes}/$1.typed"\n`, {
+    mode: 0o755,
+  })
   const p = todos.addProject({ title: 'Peeked', outcome: null }, 'human')
   const unopened = todos.addProject({ title: 'Unopened', outcome: null }, 'human')
   // Running as this process does, at a socket of its own; where it shows as its hook found it.
@@ -2011,7 +2024,7 @@ function peekedSessions() {
   todos.addSession({ role: 'helper', name: 'docs', project: p.id }, 'key-docs', dir)
   on('key-docs', null)
   todos.addSession({ role: 'helper', name: 'old', project: p.id }, 'key-old', dir)
-  return { p, unopened, account, printer }
+  return { p, unopened, account, printer, typist, panes }
 }
 
 // A session's page: its line as Projects has it, its project, and its screen.
@@ -2023,9 +2036,21 @@ const sessionShown = () => {
     ),
     crumb: document.querySelector('.session-page .crumbs a')?.getAttribute('href'),
     title: w?.querySelector('.window-title')?.textContent,
-    badge: w?.querySelector('.read-only')?.textContent,
+    badge: w?.querySelector('.peek-mode')?.textContent,
     screen: w?.querySelector('pre.screen')?.textContent ?? null,
-    why: w?.querySelector('.banner')?.textContent ?? null,
+    // Why the screen cannot be read: the window's own, not the box's (sendShown).
+    why: [...(w?.children ?? [])].find((c) => c.classList.contains('banner'))?.textContent ?? null,
+  }
+}
+
+// The box under a session's screen: what is in it, whether it takes keys, and why it did not send.
+const sendShown = () => {
+  const form = document.querySelector('.session-page .window.peek form.peek-send')
+  const box = form?.querySelector('textarea')
+  return {
+    text: box?.value ?? null,
+    disabled: box?.disabled ?? null,
+    why: [...(form?.querySelectorAll('.banner') ?? [])].map((b) => b.textContent),
   }
 }
 
@@ -2072,7 +2097,7 @@ test('Projects shows how each project’s session and helpers stand, as nod proj
   }
 })
 
-test('a session’s page shows how it stands and its screen as nod peek reads it, read as the page opens, read only and apart from a worker’s; or why it cannot; an address of no such session is not found', async () => {
+test('a session’s page shows how it stands and its screen as nod peek reads it, read as the page opens, with a box that types into it and apart from a worker’s; or why it cannot; an address of no such session is not found', async () => {
   const { p, unopened, plugins, restore } = peekedLedger()
   try {
     // The server reads a screen in a process of its own; the test waits for that read.
@@ -2096,14 +2121,16 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
       head: [`p${p.id}`, 'project session', 'on', 'screen fake'],
       crumb: `/projects#p${p.id}`,
       title: `p${p.id} · project session`,
-      badge: 'read only',
+      badge: 'types as you',
       screen: 'first screen',
       why: null,
     })
     expect(asked[0]).toEqual({ project: p.id, helper: null })
-    // Nothing there takes keys: no terminal, no box to type in, nothing of a worker's window.
+    // A box that types a whole message, not a terminal that takes each key: nothing of a worker's
+    // window.
     const window = document.querySelector('.session-page .window.peek')
-    expect(window?.querySelectorAll('input, textarea, .term, .lights, .live')).toHaveLength(0)
+    expect(window?.querySelectorAll('.term, .lights, .live')).toHaveLength(0)
+    expect(sendShown()).toEqual({ text: '', disabled: false, why: [] })
     expect(window?.querySelector('.peek-note')?.textContent).toContain('Not a worker')
 
     // Why it cannot be read, in nod peek's words: no screen recorded, not running, no session.
@@ -2113,7 +2140,7 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
       head: ['docs', 'helper', 'on, busy'],
       crumb: `/projects#p${p.id}`,
       title: `docs · helper of p${p.id}`,
-      badge: 'read only',
+      badge: 'types as you',
       screen: null,
       why: `nod recorded no screen of docs's session: it opened before nod recorded screens, or with no hook that says where it shows (claude --resume, nod session claim) and no nod command run in it since found a screen plugin's variable; any nod command run in it records where it shows, as /exit and nod open ${helper('docs')} in its terminal again do (add the plugin of its terminal to ${plugins} if it is not there, README)`,
     })
@@ -2158,6 +2185,118 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
   }
 })
 
+test('a session’s page types what is written into its terminal: Enter sends it whole, its lines too, and Shift+Enter and the Enter that ends a syllable send nothing; once sent the box empties and the screen is read at once; what did not go in stays with why', async () => {
+  const { p, panes, plugins, restore } = peekedLedger()
+  const typed = join(panes, 'pane-1.typed')
+  try {
+    // The server reads a screen and types in processes of their own; the test waits for each.
+    let reading: Promise<unknown> = Promise.resolve()
+    let sending: Promise<unknown> = Promise.resolve()
+    const reads: unknown[] = []
+    // Through the server functions' validators, as the server takes them.
+    answer = (data, fn) => {
+      if (fn === getSession) return sessionPage(sessionRef(data))
+      reads.push(data)
+      reading = sessionScreen(sessionRef(data))
+      return reading
+    }
+    onPost = (data) => {
+      sending = sessionSend(sessionMessage(data))
+      return sending
+    }
+    const done = async () => {
+      await act(() => sending)
+      await act(() => reading)
+      await settle()
+    }
+    await go(`/sessions/${p.id}`)
+    await done()
+    const box = () => field<HTMLTextAreaElement>('.session-page .peek-send textarea')
+    // keyCode is 229 for a key the input method took.
+    const key = (init: KeyboardEventInit & { keyCode?: number }) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+      Object.defineProperty(event, 'keyCode', { value: init.keyCode ?? 0 })
+      act(() => box().dispatchEvent(event))
+      return event
+    }
+    const enter = (init: KeyboardEventInit & { keyCode?: number } = {}) =>
+      key({ key: 'Enter', code: 'Enter', ...init })
+
+    type(box(), 'fix the test;')
+    // Shift+Enter is the box's own new line.
+    expect(enter({ shiftKey: true }).defaultPrevented).toBe(false)
+    type(box(), 'fix the test;\n$(rm -rf x) now')
+    // The Enter that ends a syllable: mid-composition, and in WebKit just after it ends.
+    enter({ keyCode: 229, isComposing: true })
+    enter({ keyCode: 229 })
+    await settle()
+    expect(posted).toEqual([])
+    const before = reads.length
+    expect(enter().defaultPrevented).toBe(true)
+    // On its way, it takes no change, and Enter again sends it once.
+    expect(box().readOnly).toBe(true)
+    enter()
+    await done()
+    expect(box().readOnly).toBe(false)
+    expect(posted).toEqual([
+      { project: p.id, helper: null, text: 'fix the test;\n$(rm -rf x) now' },
+    ])
+    expect(sendShown()).toEqual({ text: '', disabled: false, why: [] })
+    expect(readFileSync(typed, 'utf8')).toBe('fix the test;\n$(rm -rf x) now\n')
+    // Read again at once, not a while after.
+    expect(reads.length).toBe(before + 1)
+
+    // Nothing written sends nothing.
+    type(box(), '  \n')
+    enter()
+    await settle()
+    expect(posted).toHaveLength(1)
+
+    // A dialog on the screen, which the keys could answer: nothing goes, and what was written stays.
+    writeFileSync(join(panes, 'pane-1'), dialog('rm -rf build'))
+    type(box(), 'yes')
+    await click('Send')
+    await done()
+    expect(posted).toHaveLength(2)
+    expect(sendShown()).toEqual({
+      text: 'yes',
+      disabled: false,
+      why: [
+        `p${p.id}'s session shows a dialog, which the keys and the Enter could answer, so nod sent nothing: answer it in its terminal, then send again`,
+      ],
+    })
+    expect(readFileSync(typed, 'utf8')).toBe('fix the test;\n$(rm -rf x) now\n')
+    writeFileSync(join(panes, 'pane-1'), 'first screen\n\n')
+
+    // A plugin with no send commands: the box takes nothing, says why, and the window is read only.
+    const { printer } = peekedLedger()
+    writeFileSync(
+      plugins,
+      JSON.stringify([{ name: 'fake', env: 'FAKE_PANE', command: [printer, '{}'] }]),
+    )
+    await reload()
+    await done()
+    expect(sessionShown().badge).toBe('read only')
+    expect(sendShown()).toEqual({
+      text: 'yes',
+      disabled: true,
+      why: [
+        `the screen plugin fake has no send commands, so nod cannot type into its terminal: add them to ${plugins} (README), or type there`,
+      ],
+    })
+    enter()
+    await settle()
+    expect(posted).toHaveLength(2)
+    expect(document.querySelector('.session-page .peek-note')?.textContent).toBe(
+      'Not a worker: it runs in a terminal of yours. nod only reads its screen; type there.',
+    )
+  } finally {
+    await go('/find')
+    rmSync(typed, { force: true })
+    restore()
+  }
+})
+
 test('a session’s page reads its screen again a while after each read while in sight, nothing while out of sight, at once when back; a read answered after the page went out of sight or moved on shows nowhere', async () => {
   const project = { id: 7, title: 'Watched' }
   const own = { kind: 'project', name: 'p7', turn: 'on', screen: 'fake' }
@@ -2169,7 +2308,9 @@ test('a session’s page reads its screen again a while after each read while in
   const held: ((read: unknown) => void)[] = []
   answer = (data, fn) => {
     const ref = data as { project: number; helper: string | null }
-    if (fn === getSession) return { project, line: ref.helper === null ? own : helper(ref.helper) }
+    if (fn === getSession) {
+      return { project, line: ref.helper === null ? own : helper(ref.helper), typing: null }
+    }
     reads.push(ref)
     if (hold > 0) {
       hold--
@@ -2420,7 +2561,8 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
         : {
             title: w.querySelector('.window-title')?.textContent,
             screen: w.querySelector('pre.screen')?.textContent ?? null,
-            why: w.querySelector('.banner')?.textContent ?? null,
+            // The window's own, not the box's under it (sendShown).
+            why: [...w.children].find((c) => c.classList.contains('banner'))?.textContent ?? null,
           }
     }
     const lit = (a: HTMLAnchorElement) => a.classList.contains('active')

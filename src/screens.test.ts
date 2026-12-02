@@ -1,17 +1,21 @@
 import { afterAll, expect, test } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { dialog } from '../test/dialog'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
 import {
+  cannotSend,
   DEFAULT_SCREENS,
   readScreen,
   running,
   type ScreenPlugin,
   screenOf,
   screenPlugins,
+  sendSession,
   sessionState,
   TMUX_SCREEN,
+  typeInto,
 } from './screens'
 import { type Session, Todos } from './todos'
 import { fileTail, lastTurnOver, turnOver } from './transcript'
@@ -549,3 +553,194 @@ test('nod open sessions record where they show as they start, nod peek p<n> and 
   expect(todos.latestSession(p.id)).toMatchObject({ socket: bare, screen: null })
   refused("nod recorded no screen of p1's session", 'peek', 'p1')
 }, 60_000)
+
+test('each default plugin has send commands; a line of a default’s name takes them only when it reads as the default does and gives none; ones of the wrong shape are refused', () => {
+  const home = tmp.make('nod-screens-send-')
+  const file = join(home, 'screens.json')
+  for (const d of DEFAULT_SCREENS) expect(d.send?.length).toBeGreaterThan(0)
+  // Orca's text is one word with its option, so one that starts with -- is no option of Orca's.
+  expect(DEFAULT_SCREENS.find((d) => d.name === 'orca')?.send).toEqual([
+    ['orca', 'terminal', 'send', '--terminal', '{}', '--text={text}', '--enter'],
+  ])
+  // The others read the text from stdin and put it in no word.
+  for (const d of DEFAULT_SCREENS.filter((d) => d.name !== 'orca')) {
+    expect(d.send?.flat().some((w) => w.includes('{text}'))).toBe(false)
+  }
+  const [tmux, orca] = DEFAULT_SCREENS
+  if (tmux === undefined || orca === undefined) throw new Error('no defaults')
+  const { send: _, ...readOnly } = orca
+  // As README listed Orca's line before nod came with it: the default, send commands and all.
+  writeFileSync(file, JSON.stringify([readOnly]))
+  expect(screenPlugins(home)).toEqual(DEFAULT_SCREENS)
+  // Another command or variable may reach another pane: none of the default's send commands.
+  const otherServer = {
+    ...tmux,
+    command: ['tmux', '-L', 'other', 'capture-pane', '-p', '-t', '{}'],
+  }
+  const { send: __, ...otherRead } = otherServer
+  const otherVariable = { ...readOnly, env: 'ORCA_PANE' }
+  writeFileSync(file, JSON.stringify([otherRead, otherVariable]))
+  const [ownTmux, ownOrca] = screenPlugins(home)
+  expect(ownTmux).toEqual(otherRead)
+  expect(ownOrca).toEqual(otherVariable)
+  // Its own send commands, as it has them.
+  const ownSend = { ...otherRead, send: [['tmux', '-L', 'other', 'send-keys', '-t', '{}', 'x']] }
+  writeFileSync(file, JSON.stringify([ownSend]))
+  expect(screenPlugins(home)[0]).toEqual(ownSend)
+  for (const send of [[], [[]], ['tmux'], 'tmux', [['tmux', 1]]]) {
+    writeFileSync(file, JSON.stringify([{ ...readOnly, send }]))
+    expect(() => screenPlugins(home)).toThrow(file)
+  }
+})
+
+test('a plugin’s send commands run in order, each with the text inside its words and on its stdin, with no shell; the first that fails says so, without the text, and stops the rest', async () => {
+  const dir = tmp.make('nod-screen-send-')
+  const marker = join(dir, 'ran')
+  // Writes each of its words and then its stdin, as it got them.
+  const script = join(dir, 'record')
+  writeFileSync(
+    script,
+    '#!/bin/sh\n{ for a in "$@"; do printf "[%s]" "$a"; done; printf " stdin="; cat; printf "\\n"; } >> "$0.log"\n',
+    { mode: 0o755 },
+  )
+  // What a shell, a replacement pattern or a mark of nod's would read: none of it is read.
+  const text = `say "hi"; touch ${marker} $(touch ${marker}) \`touch ${marker}\` '$& $$ {} {text}\nline two\t`
+  const value = 'pane {text} $&'
+  const at = { plugin: 'p', value, env: {} }
+  const sends = (send: string[][]): ScreenPlugin[] => [
+    { name: 'p', env: 'PANE', command: ['true'], send },
+  ]
+  await typeInto(
+    sends([
+      [script, 'one', '{}', '--text={text}'],
+      [script, 'two', '{text}{}'],
+    ]),
+    at,
+    text,
+  )
+  expect(readFileSync(`${script}.log`, 'utf8')).toBe(
+    `[one][${value}][--text=${text}] stdin=${text}\n[two][${text}${value}] stdin=${text}\n`,
+  )
+  expect(existsSync(marker)).toBe(false)
+  rmSync(`${script}.log`)
+
+  // The second fails: the third does not run, and the error names it with `{text}` as it is.
+  const failing = sends([
+    [script, 'one'],
+    ['sh', '-c', 'echo boom >&2; exit 3', '{text}'],
+    [script, 'three'],
+  ])
+  const failed = typeInto(failing, at, text)
+  await expect(failed).rejects.toThrow(
+    `the screen plugin p's send command ["sh","-c","echo boom >&2; exit 3","{text}"] (2 of 3, after those before it ran) exited 3: boom`,
+  )
+  expect(await failed.catch((e: Error) => e.message.includes('say "hi"'))).toBe(false)
+  expect(readFileSync(`${script}.log`, 'utf8')).toBe(`[one] stdin=${text}\n`)
+  await expect(typeInto(sends([['sh', '-c', 'exit 4']]), at, text)).rejects.toThrow(
+    `the screen plugin p's send command ["sh","-c","exit 4"] exited 4: nothing on stderr`,
+  )
+  await expect(typeInto([{ name: 'p', env: 'PANE', command: ['true'] }], at, text)).rejects.toThrow(
+    'the screen plugin p has no send commands',
+  )
+  await expect(typeInto(failing, { ...at, plugin: 'gone' }, text)).rejects.toThrow(
+    'the screen plugin gone it opened with is not set now (only p)',
+  )
+})
+
+test('the session page types into the terminal of a session that runs, once its screen shows no dialog the keys could answer; else, and when it cannot, it says why and sends nothing', async () => {
+  const home = tmp.make('nod-send-session-')
+  const todos = new Todos(new Ledger(home))
+  const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  // A terminal whose pane shows what the file `screen` holds now, and whose send commands write
+  // what they got to the file `sent`.
+  const [screen, sent] = [join(home, 'screen'), join(home, 'sent')]
+  const record = join(home, 'record')
+  writeFileSync(
+    record,
+    `#!/bin/sh\n{ printf "[%s]" "$@"; printf " stdin="; cat; printf "\\n"; } >> "${sent}"\n`,
+    { mode: 0o755 },
+  )
+  const fake = {
+    name: 'fake',
+    env: 'FAKE_PANE',
+    command: ['cat', screen],
+    send: [
+      [record, '{}', '{text}'],
+      [record, '{}', 'Enter'],
+    ],
+  }
+  const plugins = join(home, 'screens.json')
+  writeFileSync(plugins, JSON.stringify([fake]))
+  writeFileSync(screen, '❯ \n')
+  const socket = join(home, `${process.pid}.sock`)
+  writeFileSync(socket, '')
+  todos.addSession(p.id, 'key-a', home)
+  todos.setSocket(
+    'key-a',
+    socket,
+    undefined,
+    JSON.stringify({ plugin: 'fake', value: 'pane-1', env: {} }),
+  )
+  const send = (text: string) => sendSession(home, todos, p.id, null, text)
+  const took = () => (existsSync(sent) ? readFileSync(sent, 'utf8') : null)
+
+  // Control characters go, but newline and tab, and the blank at the ends; lines stay one message.
+  await send('\n  fix it;\x1b[201~ now\r\n\tand test\n\n')
+  expect(took()).toBe(
+    '[pane-1][fix it;[201~ now\n\tand test] stdin=fix it;[201~ now\n\tand test\n[pane-1][Enter] stdin=fix it;[201~ now\n\tand test\n',
+  )
+  rmSync(sent)
+  for (const nothing of ['', '  \n ', '\x1b\x07']) {
+    await expect(send(nothing)).rejects.toThrow('nothing to send')
+  }
+
+  // A dialog the keys and the Enter could answer: a permission prompt, or one nod closes for its
+  // workers.
+  const refused =
+    "p1's session shows a dialog, which the keys and the Enter could answer, so nod sent nothing: answer it in its terminal, then send again"
+  writeFileSync(screen, dialog('rm -rf build'))
+  await expect(send('yes')).rejects.toThrow(refused)
+  writeFileSync(
+    screen,
+    'text\n We recommend compacting earlier\n ❯ Keep\n ↑/↓ choose · ←/→ change size · enter confirm · esc not now\n\n',
+  )
+  await expect(send('yes')).rejects.toThrow(refused)
+  expect(took()).toBeNull()
+  // A screen it cannot read is no screen without a dialog.
+  rmSync(screen)
+  await expect(send('yes')).rejects.toThrow(
+    `could not read the screen of p1's session to see that no dialog there would take the keys, so nod sent nothing: the screen plugin fake's command ["cat","${screen}"] exited 1:`,
+  )
+  writeFileSync(screen, '❯ \n')
+  // A send command that fails.
+  writeFileSync(
+    plugins,
+    JSON.stringify([{ ...fake, send: [['sh', '-c', 'echo no pane >&2; exit 2', '{}']] }]),
+  )
+  await expect(send('yes')).rejects.toThrow(
+    `could not send to p1's session: the screen plugin fake's send command ["sh","-c","echo no pane >&2; exit 2","pane-1"] exited 2: no pane`,
+  )
+  // A plugin with no send commands: the page knows before it sends.
+  const { send: _, ...readOnly } = fake
+  writeFileSync(plugins, JSON.stringify([readOnly]))
+  const noSend = `the screen plugin fake has no send commands, so nod cannot type into its terminal: add them to ${plugins} (README), or type there`
+  await expect(send('yes')).rejects.toThrow(noSend)
+  expect(cannotSend(home, 'fake')).toBe(noSend)
+  expect(cannotSend(home, 'orca')).toBeNull()
+  expect(cannotSend(home, 'gone')).toBeNull()
+  writeFileSync(plugins, '{')
+  expect(cannotSend(home, 'fake')).toBeNull()
+  await expect(send('yes')).rejects.toThrow(`${plugins}: JSON Parse error`)
+  writeFileSync(plugins, JSON.stringify([fake]))
+  expect(cannotSend(home, 'fake')).toBeNull()
+
+  // Where nod cannot tell its terminal, or no Claude Code runs it: as nod peek says.
+  todos.setSocket('key-a', socket, undefined, null)
+  await expect(send('yes')).rejects.toThrow("nod recorded no screen of p1's session")
+  rmSync(socket)
+  await expect(send('yes')).rejects.toThrow("no Claude Code runs p1's session now")
+  await expect(sendSession(home, todos, p.id, 'docs', 'yes')).rejects.toThrow(
+    'no helper named docs',
+  )
+  expect(took()).toBeNull()
+})

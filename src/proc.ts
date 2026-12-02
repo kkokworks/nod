@@ -91,7 +91,8 @@ export async function runGroup(
   const proc = Bun.spawn(cmd, {
     cwd: opts.cwd,
     env: opts.env,
-    stdin: opts.stdin === undefined ? 'ignore' : new Blob([opts.stdin]),
+    // Bytes, not a Blob: a page's tests put happy-dom's Blob in its place, which Bun refuses.
+    stdin: opts.stdin === undefined ? 'ignore' : Buffer.from(opts.stdin),
     stdout: 'pipe',
     stderr: 'pipe',
     detached: true,

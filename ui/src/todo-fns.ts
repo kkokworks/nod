@@ -9,7 +9,9 @@ import {
   rawEdit,
   rawProjectEdit,
   record,
+  type SessionMessage,
   type SessionRef,
+  sessionMessage,
   sessionRef,
   text,
 } from './input'
@@ -24,6 +26,7 @@ import {
   projectsPage,
   sessionPage,
   sessionScreen,
+  sessionSend,
   todoPage,
 } from './todos.server'
 
@@ -50,6 +53,12 @@ export const getSession = createServerFn({ method: 'GET' })
 export const getSessionScreen = createServerFn({ method: 'GET' })
   .validator((r: SessionRef) => sessionRef(r))
   .handler(({ data }) => sessionScreen(data))
+
+// Types what the person wrote into the session's terminal. A POST, so the words go in its body: a
+// GET would put them in the address, which logs and the history keep.
+export const typeInSession = createServerFn({ method: 'POST' })
+  .validator((m: SessionMessage) => sessionMessage(m))
+  .handler(({ data }) => sessionSend(data))
 
 export const captureTodo = createServerFn({ method: 'POST' })
   .validator((title: string) => text(title, 'title'))

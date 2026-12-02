@@ -112,3 +112,12 @@ export function sessionRef(v: unknown): SessionRef {
   const helper = o.helper === null ? null : text(o.helper, 'helper')
   return { project: int(o.project, 'project'), helper }
 }
+
+// What the person types into a session's terminal from its page: the session as above, and the
+// text. Only these: the commands that type it are the server's (screens.ts).
+export type SessionMessage = SessionRef & { text: string }
+
+export function sessionMessage(v: unknown): SessionMessage {
+  const { text: typed, ...ref } = record(v, 'message')
+  return { ...sessionRef(ref), text: text(typed, 'text') }
+}

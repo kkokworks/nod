@@ -1127,11 +1127,21 @@ h1.session-head {
   margin: 0.75rem 1rem;
 }
 
-.read-only {
+.peek-mode {
   font-weight: 600;
   color: var(--warn);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+/* Under the screen, inside the window's dashed border. */
+.composer.peek-send {
+  margin: 0.5rem 1rem 0;
+  box-shadow: none;
+}
+
+.peek-send .banner {
+  margin-top: 0.4rem;
 }
 
 .peek-note {

@@ -2,71 +2,108 @@ import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { transcriptPath } from './account'
+import { dialogOn } from './dialog'
 import { message, runGroup } from './proc'
+import { knownDialog } from './sending'
+import { pasted } from './tmux'
 import { noHelper, type Session, type Todos, takesMessages } from './todos'
 import { lastTurnOver } from './transcript'
 import { clean, helperOpens } from './view'
 
 // The sessions nod open opens (a project's, a helper's) run in a terminal of the person's, which
 // nod does not keep as it keeps its workers' (tmux.ts). nod tells whether one runs and whether its
-// turn is over (sessionState), and reads what its terminal shows (nod peek p<n>) by a screen plugin:
-// a terminal program's variable that names the pane it runs a process in (`env`, the value going
-// into `{}` in the command's words), any others its command needs to reach the program (`pass`,
-// given to the command as they were: tmux's server socket in TMUX, say), and the command that
-// prints what that pane shows now. nod comes with those of tmux, Orca, WezTerm and kitty
-// (DEFAULT_SCREENS); the person adds others in <home>/screens.json, which come after tmux, and one
-// of a default's name stands in for it, in its place. The first whose variable the session's
-// SessionStart hook, or a nod command run in it, has is where it shows (screenOf), so tmux, run in
-// another terminal's pane, is the inner one, and so is a terminal of the file's: it may be another
-// multiplexer. It only reads: nothing here types into a terminal.
+// turn is over (sessionState), reads what its terminal shows (nod peek p<n>), and types what the
+// person writes on the web page into it (sendSession), by a screen plugin: a terminal program's
+// variable that names the pane it runs a process in (`env`, the value going into `{}` in the
+// commands' words), any others its commands need to reach the program (`pass`, given to them as
+// they were: tmux's server socket in TMUX, say), the command that prints what that pane shows now,
+// and the commands that type a text into it and press Enter (`send`, the text going into `{text}`
+// and to their stdin). nod comes with those of tmux, Orca, WezTerm and kitty (DEFAULT_SCREENS); the
+// person adds others in <home>/screens.json, which come after tmux, and one of a default's name
+// stands in for it, in its place. The first whose variable the session's SessionStart hook, or a
+// nod command run in it, has is where it shows (screenOf), so tmux, run in another terminal's pane,
+// is the inner one, and so is a terminal of the file's: it may be another multiplexer.
 
 const SCREEN_TIMEOUT_MS = 5000
 const Variable = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name')
+const Command = z.array(z.string()).min(1)
 const Plugin = z
   .object({
     name: z.string().min(1),
     env: Variable,
     pass: z.array(Variable).optional(),
-    command: z.array(z.string()).min(1),
+    command: Command,
+    send: z.array(Command).min(1).optional(),
   })
   .strict()
 export type ScreenPlugin = z.infer<typeof Plugin>
 
 // tmux takes the server from TMUX when no -L or -S says one, so the pane is the session's server's
-// though nod peek runs under another (a worker's, in nod's own).
+// though nod peek runs under another (a worker's, in nod's own). The text goes by stdin into a
+// buffer of the pane's name, not as a word: tmux takes a word that ends in `;` as the end of a
+// command, and drops that `;` (3.6a, measured). Pasted as a bracketed paste where the program asked
+// for one, with its newlines as they are (-r), as nod's workers get theirs (tmux.ts), then Enter.
 export const TMUX_SCREEN: ScreenPlugin = {
   name: 'tmux',
   env: 'TMUX_PANE',
   pass: ['TMUX'],
   command: ['tmux', 'capture-pane', '-p', '-t', '{}'],
+  send: [
+    ['tmux', 'load-buffer', '-b', 'nod-send-{}', '-'],
+    ['tmux', 'paste-buffer', '-p', '-r', '-d', '-b', 'nod-send-{}', '-t', '{}'],
+    ['tmux', 'send-keys', '-t', '{}', 'Enter'],
+  ],
 }
 
-// tmux first, as said above. Orca's command was measured reading a session's screen (README);
-// WezTerm's and kitty's are their documentation's, as neither ran here. wezterm cli goes to the
-// instance WEZTERM_UNIX_SOCKET names, when set, before it looks for a running one, so a pane
-// number is the session's instance's as TMUX makes it the session's tmux server's.
+// tmux first, as said above. Orca's read was measured reading a session's screen (README); its
+// send is its help's: with --enter it pastes into an agent it knows (Claude Code) as a bracketed
+// paste, with the escapes in it made inert, and `--text=` takes a text that starts with `--`, which
+// `--text <text>` would read as an option (its argument parser). WezTerm's and kitty's are their
+// documentation's, as neither ran here: each reads the text from stdin (kitty reads escapes such as
+// \e in a word, wezterm's options a word that starts with -), pastes it as a bracketed paste where
+// the program asked for one, then sends a carriage return. wezterm cli goes to the instance
+// WEZTERM_UNIX_SOCKET names, when set, before it looks for a running one, so a pane number is the
+// session's instance's as TMUX makes it the session's tmux server's.
 export const DEFAULT_SCREENS: ScreenPlugin[] = [
   TMUX_SCREEN,
   {
     name: 'orca',
     env: 'ORCA_TERMINAL_HANDLE',
     command: ['orca', 'terminal', 'read', '--terminal', '{}', '--screen'],
+    send: [['orca', 'terminal', 'send', '--terminal', '{}', '--text={text}', '--enter']],
   },
   {
     name: 'wezterm',
     env: 'WEZTERM_PANE',
     pass: ['WEZTERM_UNIX_SOCKET'],
     command: ['wezterm', 'cli', 'get-text', '--pane-id', '{}'],
+    send: [
+      ['wezterm', 'cli', 'send-text', '--pane-id', '{}'],
+      ['wezterm', 'cli', 'send-text', '--pane-id', '{}', '--no-paste', '\r'],
+    ],
   },
   {
     name: 'kitty',
     env: 'KITTY_WINDOW_ID',
     pass: ['KITTY_LISTEN_ON'],
     command: ['kitty', '@', 'get-text', '--match', 'id:{}'],
+    send: [
+      ['kitty', '@', 'send-text', '--match', 'id:{}', '--stdin', '--bracketed-paste=auto'],
+      ['kitty', '@', 'send-text', '--match', 'id:{}', '\\r'],
+    ],
   },
 ]
 
 export const screensPath = (home: string): string => join(home, 'screens.json')
+
+// Whether `p` is the default `d` but for the send commands, which it does not give: a line copied
+// from README before nod came with the default, or with send commands. Only then are they the
+// default's: another command or variable may reach another pane than they would.
+const sameRead = (p: ScreenPlugin, d: ScreenPlugin): boolean =>
+  p.send === undefined &&
+  p.env === d.env &&
+  JSON.stringify(p.pass ?? []) === JSON.stringify(d.pass ?? []) &&
+  JSON.stringify(p.command) === JSON.stringify(d.command)
 
 // The plugins in the order they are looked for: tmux, the file's others in its order, then the
 // other defaults; each default as the file has it if it names it. A file that cannot be read
@@ -82,8 +119,11 @@ export function screenPlugins(home: string): ScreenPlugin[] {
   const names = listed.map((p) => p.name)
   const twice = names.find((n, i) => names.indexOf(n) !== i)
   if (twice !== undefined) throw new Error(`${path} names the screen plugin ${twice} twice`)
-  const defaults = DEFAULT_SCREENS.map((d) => listed.find((p) => p.name === d.name) ?? d)
-  const others = listed.filter((p) => !defaults.includes(p))
+  const defaults = DEFAULT_SCREENS.map((d) => {
+    const p = listed.find((l) => l.name === d.name)
+    return p === undefined || sameRead(p, d) ? d : p
+  })
+  const others = listed.filter((p) => !DEFAULT_SCREENS.some((d) => d.name === p.name))
   return [...defaults.slice(0, 1), ...others, ...defaults.slice(1)]
 }
 
@@ -111,24 +151,38 @@ export function screenOf(plugins: ScreenPlugin[], env: Record<string, string | u
   return { plugin: found.name, value: env[found.env] ?? '', env: Object.fromEntries(passed) }
 }
 
-// What the pane `at` shows now, by the plugin of its name among `plugins`: its command, with the
-// value put in place of each `{}` inside its words, run with no shell, so the value stays one word
-// whatever it holds. Throws why it could not: no such plugin now, a command that cannot start, one
-// that fails (its exit code and stderr), or one that does not end in `timeoutMs`, which is killed
-// with what it started. Not synchronous, so the web page's server answers other requests meanwhile.
-export async function readScreen(
-  plugins: ScreenPlugin[],
-  at: Extract<Screen, { plugin: string }>,
-  timeoutMs = SCREEN_TIMEOUT_MS,
-): Promise<string> {
+type At = Extract<Screen, { plugin: string }>
+
+function pluginAt(plugins: ScreenPlugin[], at: At): ScreenPlugin {
   const plugin = plugins.find((p) => p.name === at.plugin)
-  if (plugin === undefined) {
-    const names = plugins.map((p) => p.name).join(', ')
-    throw new Error(`the screen plugin ${at.plugin} it opened with is not set now (only ${names})`)
-  }
-  // A function, so a `$&` or `$$` in the value is no replacement pattern.
-  const argv = plugin.command.map((word) => word.replaceAll('{}', () => at.value))
-  const shown = `the screen plugin ${plugin.name}'s command ${JSON.stringify(argv)}`
+  if (plugin !== undefined) return plugin
+  const names = plugins.map((p) => p.name).join(', ')
+  throw new Error(`the screen plugin ${at.plugin} it opened with is not set now (only ${names})`)
+}
+
+// A command's words with the pane's value in place of each `{}` inside them, and the text in place
+// of each `{text}` when one is given; in one pass, so a mark inside the value or the text is none.
+// A function, so a `$&` or `$$` in either is no replacement pattern.
+const filled = (words: string[], value: string, text?: string): string[] =>
+  words.map((word) =>
+    word.replace(text === undefined ? /\{\}/g : /\{\}|\{text\}/g, (mark) =>
+      mark === '{}' ? value : (text ?? mark),
+    ),
+  )
+
+// Runs `argv`, a command of the plugin's for the pane `at`, with no shell, so what went into its
+// words stays one word whatever it holds, and returns its stdout. `shown`: how its errors name it.
+// Throws why it could not: a command that cannot start, one that fails (its exit code and stderr),
+// or one that does not end in `timeoutMs`, which is killed with what it started. Not synchronous,
+// so the web page's server answers other requests meanwhile.
+async function runPlugin(
+  plugin: ScreenPlugin,
+  at: At,
+  argv: string[],
+  shown: string,
+  timeoutMs: number,
+  stdin?: string,
+): Promise<string> {
   // What it passes on is the session's alone: one the session had not stays unset, as this
   // process's own (another tmux server's TMUX, say) would reach another terminal. Only those: the
   // row gives nothing else (PATH, say) to the command.
@@ -142,7 +196,7 @@ export async function readScreen(
     // In a process group of its own, which the limit ends with SIGKILL: a command that ignores
     // SIGTERM, and what it started (sh -c's children), end too; and so does nod's exit, the web
     // page's server stopping.
-    run = await runGroup(argv, { env, timeoutMs, killOnExit: true })
+    run = await runGroup(argv, { env, timeoutMs, killOnExit: true, stdin })
   } catch (error) {
     throw new Error(`${shown} could not start: ${message(error)}`)
   }
@@ -152,6 +206,49 @@ export async function readScreen(
     throw new Error(`${shown} exited ${run.code}: ${why}`)
   }
   return run.stdout
+}
+
+// What the pane `at` shows now, by the plugin of its name among `plugins`: its command, with the
+// value in its words (runPlugin). Throws why it could not: no such plugin now, or runPlugin's.
+export async function readScreen(
+  plugins: ScreenPlugin[],
+  at: At,
+  timeoutMs = SCREEN_TIMEOUT_MS,
+): Promise<string> {
+  const plugin = pluginAt(plugins, at)
+  const argv = filled(plugin.command, at.value)
+  return runPlugin(
+    plugin,
+    at,
+    argv,
+    `the screen plugin ${plugin.name}'s command ${JSON.stringify(argv)}`,
+    timeoutMs,
+  )
+}
+
+// Types `text` into the pane `at` and presses Enter, by the send commands of the plugin of its name
+// among `plugins`, one after another, each with the value in its words, the text in place of each
+// `{text}` and on its stdin (runPlugin). Throws why it could not: no such plugin now, one with no
+// send commands, or runPlugin's of the first that failed, which says those before it ran: the text
+// may be in the prompt with no Enter after it. Its errors show the commands with `{text}` as it is,
+// as the text is the person's and may be long. What is sent is the caller's (sendSession).
+export async function typeInto(
+  plugins: ScreenPlugin[],
+  at: At,
+  text: string,
+  timeoutMs = SCREEN_TIMEOUT_MS,
+): Promise<void> {
+  const plugin = pluginAt(plugins, at)
+  const send = plugin.send ?? []
+  if (send.length === 0) throw new Error(`the screen plugin ${plugin.name} has no send commands`)
+  for (const [i, words] of send.entries()) {
+    const which =
+      send.length === 1
+        ? ''
+        : ` (${i + 1} of ${send.length}${i === 0 ? '' : ', after those before it ran'})`
+    const shown = `the screen plugin ${plugin.name}'s send command ${JSON.stringify(filled(words, at.value))}${which}`
+    await runPlugin(plugin, at, filled(words, at.value, text), shown, timeoutMs, text)
+  }
 }
 
 // The pid of the Claude Code whose socket it is, which Claude Code names after it (<pid>.sock in
@@ -224,18 +321,17 @@ function screenIn(session: Session): Screen | null {
   }
 }
 
-// `nod peek p<n>` and `nod peek <helper>`, and the web page's Projects: what the terminal of the
-// project's latest session, or of its helper of that name, shows now, by the plugin its
-// SessionStart hook or a nod command run in it found. Throws why it cannot: there is no such
-// project or session, no Claude Code runs it, the plugins' file cannot be read, nod recorded no
-// screen of it, none of the plugins' variables was set where it opened, or the plugin's command
-// failed.
-export async function peekSession(
+// Where the terminal of the project's latest session, or of its helper of that name, shows it, as
+// its SessionStart hook or a nod command run in it found it, with the plugins to reach it by and
+// the session's name in nod's words. Throws why it cannot: there is no such project or session, no
+// Claude Code runs it, the plugins' file cannot be read, nod recorded no screen of it, or none of
+// the plugins' variables was set where it opened.
+function sessionAt(
   home: string,
   todos: Todos,
   projectId: number,
   helper: string | null,
-): Promise<string> {
+): { ref: string; plugins: ScreenPlugin[]; at: At } {
   todos.project(projectId)
   const session =
     helper === null ? todos.latestSession(projectId) : todos.helperNamed(helper, projectId)
@@ -268,9 +364,81 @@ export async function peekSession(
       `none of the variables the screen plugins looked for as ${ref}'s session opened (${screen.looked.join(', ')}) was set there: add the plugin of that terminal to ${screensPath(home)} if it is not there (README); then ${again}`,
     )
   }
+  return { ref, plugins, at: screen }
+}
+
+// `nod peek p<n>` and `nod peek <helper>`, and the web page's session page: what the terminal of
+// the project's latest session, or of its helper of that name, shows now. Throws why it cannot:
+// sessionAt's, or the plugin's command failed.
+export async function peekSession(
+  home: string,
+  todos: Todos,
+  projectId: number,
+  helper: string | null,
+): Promise<string> {
+  const { ref, plugins, at } = sessionAt(home, todos, projectId, helper)
   try {
-    return await readScreen(plugins, screen)
+    return await readScreen(plugins, at)
   } catch (error) {
     throw new Error(`could not read the screen of ${ref}'s session: ${message(error)}`)
+  }
+}
+
+const noSend = (home: string, plugin: string): string =>
+  `the screen plugin ${plugin} has no send commands, so nod cannot type into its terminal: add them to ${screensPath(home)} (README), or type there`
+
+// Why the web page cannot type into a session that shows by the plugin of that name: it has no send
+// commands. Null when it has, and when nod cannot tell (no such plugin now, a file that cannot be
+// read), as reading the screen says that.
+export function cannotSend(home: string, plugin: string): string | null {
+  try {
+    const found = screenPlugins(home).find((p) => p.name === plugin)
+    return found !== undefined && found.send === undefined ? noSend(home, plugin) : null
+  } catch {
+    return null
+  }
+}
+
+// The web page's session page: types `text` into the terminal of the project's latest session, or
+// of its helper of that name, and presses Enter, as if the person typed it there (typeInto), so
+// Claude Code takes it as the person's words; a turn going on queues it (docs/design.md, 「차례 끝
+// 무렵 보낸 메시지」). Control characters but newline and tab go first, as from what nod pastes to
+// a worker (pasted in tmux.ts): an escape in it could end a bracketed paste early and type the rest
+// as keys; then the blank ends. Lines stay one message, pasted together. First it reads the screen,
+// and sends nothing while a dialog shows that the keys and the Enter could answer: one that asks
+// for a permission (dialogOn), or that nod closes for its workers (knownDialog).
+// ponytail: a dialog that opens between that read and the keys, or that nod does not know, takes
+// them; the page says so. A draft left in the terminal's prompt goes with the text.
+// Throws why it did not send: sessionAt's, an empty text, a plugin with no send commands, a screen
+// it could not read, a dialog, or a send command that failed.
+export async function sendSession(
+  home: string,
+  todos: Todos,
+  projectId: number,
+  helper: string | null,
+  text: string,
+): Promise<void> {
+  const typed = pasted(text).trim()
+  if (typed === '') throw new Error('nothing to send')
+  const { ref, plugins, at } = sessionAt(home, todos, projectId, helper)
+  const plugin = plugins.find((p) => p.name === at.plugin)
+  if (plugin !== undefined && plugin.send === undefined) throw new Error(noSend(home, plugin.name))
+  let screen: string
+  try {
+    screen = await readScreen(plugins, at)
+  } catch (error) {
+    throw new Error(
+      `could not read the screen of ${ref}'s session to see that no dialog there would take the keys, so nod sent nothing: ${message(error)}`,
+    )
+  }
+  if (dialogOn(screen) !== null || knownDialog(screen)) {
+    throw new Error(
+      `${ref}'s session shows a dialog, which the keys and the Enter could answer, so nod sent nothing: answer it in its terminal, then send again`,
+    )
+  }
+  try {
+    await typeInto(plugins, at, typed)
+  } catch (error) {
+    throw new Error(`could not send to ${ref}'s session: ${message(error)}`)
   }
 }

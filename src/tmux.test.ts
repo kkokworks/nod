@@ -1,10 +1,11 @@
 import { afterAll, expect, test } from 'bun:test'
-import { chmodSync, writeFileSync } from 'node:fs'
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDirs } from '../test/tmp'
 import { testTmux } from '../test/tmux'
 import { tmuxTest } from '../test/tmux-server'
-import { Tmux } from './tmux'
+import { readScreen, TMUX_SCREEN, typeInto } from './screens'
+import { homeId, Tmux } from './tmux'
 
 // What nod reads of tmux itself. What nod does with its workers' terminals is tested without tmux
 // (worker.test.ts, on test/fake-terminals.ts).
@@ -52,5 +53,64 @@ tmuxTest(
     expect(tmux.sessionOptions('nod_restart').get('kept')).toEqual(['the account is now /a b'])
     tmux.killServer()
     expect(tmux.sessionOptions('nod_restart')).toEqual(new Map())
+  },
+)
+
+// As a session's hook records where it shows: the pane of the session `name`, and its server.
+function shownAt(name: string) {
+  const path = Bun.spawnSync([
+    'tmux',
+    '-L',
+    `nod-${homeId(home)}`,
+    'display-message',
+    '-p',
+    '-t',
+    `=${name}:`,
+    '#{socket_path}',
+  ])
+  const server = path.stdout.toString().trim()
+  return { plugin: 'tmux', value: tmux.pane(name) ?? '', env: { TMUX: `${server},1,0` } }
+}
+
+tmuxTest(
+  "the tmux screen plugin types a text into the session's pane as it is, its lines and a last `;` too, then Enter, and reads it there",
+  async () => {
+    const out = join(home, 'typed')
+    // Two lines typed into the pane end `head`, and the pane then wakes the test.
+    const command = 'head -n 2 > "$0"; tmux wait-for -S nod-typed; sleep 30'
+    tmux.start('typed', home, ['/bin/sh', '-c', command, out], { PATH: process.env.PATH ?? '' })
+    const at = shownAt('typed')
+    // tmux would end a command at a word that ends in `;`, and drop the `;`.
+    const text = `first $(x) \`x\` 'y' "z" {} {text};\nsecond;`
+    await typeInto([TMUX_SCREEN], at, text)
+    const woken = Bun.spawnSync(['tmux', '-L', `nod-${homeId(home)}`, 'wait-for', 'nod-typed'], {
+      timeout: 10_000,
+    })
+    expect(woken.exitCode).toBe(0)
+    expect(readFileSync(out, 'utf8')).toBe(`${text}\n`)
+    // The terminal echoed what was typed, before `head` had it.
+    expect(await readScreen([TMUX_SCREEN], at)).toContain('second;')
+    // The buffer went with the paste.
+    const buffer = Bun.spawnSync([
+      'tmux',
+      '-L',
+      `nod-${homeId(home)}`,
+      'show-buffer',
+      '-b',
+      `nod-send-${at.value}`,
+    ])
+    expect(buffer.exitCode).not.toBe(0)
+  },
+  20_000,
+)
+
+tmuxTest(
+  'the tmux screen plugin types into no pane there is not, and says which of its commands failed',
+  async () => {
+    tmux.start('other', home, ['/bin/sleep', '30'], {})
+    const at = { ...shownAt('other'), value: '%999' }
+    await expect(typeInto([TMUX_SCREEN], at, 'lost')).rejects.toThrow(
+      `the screen plugin tmux's send command ["tmux","paste-buffer","-p","-r","-d","-b","nod-send-%999","-t","%999"] (2 of 3, after those before it ran) exited 1:`,
+    )
   },
 )
