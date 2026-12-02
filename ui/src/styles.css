@@ -1089,9 +1089,9 @@ details summary {
   background: var(--term-bg);
 }
 
-/* A project's or helper's screen (sessions.$project.tsx), which nod only reads: the page's own
-   colours and a dashed edge, not the dark window with lights of a worker's terminal, which takes
-   keys. */
+/* A project's or helper's screen (sessions.$project.tsx), which nod reads and types whole messages
+   into: the page's own colours and a dashed edge, not the dark window with lights of a worker's
+   terminal, which takes each key. */
 .window.peek {
   margin: 0.5rem 0 0.25rem;
   background: var(--bg);
@@ -1127,11 +1127,21 @@ h1.session-head {
   margin: 0.75rem 1rem;
 }
 
-.read-only {
+.peek-mode {
   font-weight: 600;
   color: var(--warn);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+/* Under the screen, inside the window's dashed border. */
+.composer.peek-send {
+  margin: 0.5rem 1rem 0;
+  box-shadow: none;
+}
+
+.peek-send .banner {
+  margin-top: 0.4rem;
 }
 
 .peek-note {

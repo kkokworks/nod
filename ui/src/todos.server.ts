@@ -3,7 +3,7 @@
 import { type CalendarEvent, readEvents } from '../../src/calendar'
 import { localDay, REPEATS } from '../../src/days'
 import { message } from '../../src/proc'
-import { peekSession } from '../../src/screens'
+import { cannotSend, peekSession, sendSession } from '../../src/screens'
 import {
   cleared,
   oneOf,
@@ -20,7 +20,7 @@ import {
 } from '../../src/todos'
 import type { Trust } from '../../src/trust'
 import { changeText } from '../../src/view'
-import type { DoneShown, RawEdit, RawProjectEdit, SessionRef } from './input'
+import type { DoneShown, RawEdit, RawProjectEdit, SessionMessage, SessionRef } from './input'
 import {
   ACTOR,
   collected,
@@ -102,9 +102,13 @@ export type ProjectsPage = {
 // What a session's terminal shows now, or why nod cannot read it, in nod peek's words.
 export type ScreenRead = { screen: string } | { error: string }
 
-// A project's session or helper on a page of its own: its project, and how it stands as Projects
-// lists it.
-export type SessionPage = { project: Project; line: SessionLine }
+// Whether what the person typed went into a session's terminal, or why not (sendSession).
+export type Sent = { sent: true } | { error: string }
+
+// A project's session or helper on a page of its own: its project, how it stands as Projects lists
+// it, and why its page cannot type into it when its screen plugin has no send commands (null else:
+// reading its screen says what else keeps it from it).
+export type SessionPage = { project: Project; line: SessionLine; typing: string | null }
 
 const item = (t: Todo): TodoItem => ({
   ...t,
@@ -226,7 +230,9 @@ export function sessionPage({ project, helper }: SessionRef): SessionPage | null
   const line = sessionLines(todos, project).find((s) =>
     helper === null ? s.kind === 'project' : s.kind === 'helper' && s.name === helper,
   )
-  return line === undefined ? null : { project: todos.project(project), line }
+  if (line === undefined) return null
+  const typing = line.screen === null ? null : cannotSend(home, line.screen)
+  return { project: todos.project(project), line, typing }
 }
 
 // `nod peek p<n>` or `nod peek <helper>` of the project, which runs the screen plugin's command in
@@ -234,6 +240,17 @@ export function sessionPage({ project, helper }: SessionRef): SessionPage | null
 export async function sessionScreen({ project, helper }: SessionRef): Promise<ScreenRead> {
   try {
     return { screen: (await peekSession(home, todos, project, helper)).trimEnd() }
+  } catch (error) {
+    return { error: message(error) }
+  }
+}
+
+// What the person typed on the session's page, typed into its terminal (sendSession), with
+// sessionScreen's wait.
+export async function sessionSend({ project, helper, text }: SessionMessage): Promise<Sent> {
+  try {
+    await sendSession(home, todos, project, helper, text)
+    return { sent: true }
   } catch (error) {
     return { error: message(error) }
   }

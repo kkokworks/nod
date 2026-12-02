@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { doneSearch, doneShown, SHOWN_MAX, sessionRef } from './input'
+import { doneSearch, doneShown, SHOWN_MAX, sessionMessage, sessionRef } from './input'
 
 const BAD = [-100, 0, 1.5, '100', null, SHOWN_MAX + 1]
 
@@ -33,4 +33,28 @@ test('a session’s screen is asked for by a project number and a helper’s nam
     'a session is named by no command',
   )
   expect(() => sessionRef('p3')).toThrow('session must be an object')
+})
+
+test('what is typed into a session is its project number, a helper’s name or null and the text, and nothing else', () => {
+  expect(sessionMessage({ project: 3, helper: null, text: 'go on;\n$(x)' })).toEqual({
+    project: 3,
+    helper: null,
+    text: 'go on;\n$(x)',
+  })
+  expect(sessionMessage({ project: 3, helper: 'docs', text: '' })).toEqual({
+    project: 3,
+    helper: 'docs',
+    text: '',
+  })
+  expect(() => sessionMessage({ project: 3, helper: null })).toThrow('text must be text')
+  expect(() => sessionMessage({ project: 3, helper: null, text: ['go'] })).toThrow(
+    'text must be text',
+  )
+  expect(() => sessionMessage({ project: 3, helper: null, text: 'go', command: ['sh'] })).toThrow(
+    'a session is named by no command',
+  )
+  expect(() => sessionMessage({ project: '3', helper: null, text: 'go' })).toThrow(
+    'project must be an integer',
+  )
+  expect(() => sessionMessage('go')).toThrow('message must be an object')
 })
