@@ -230,7 +230,7 @@ function SessionItem({ project, s }: { project: number; s: SessionLine }) {
       {...sessionLink(project, s)}
       className="side-item side-session"
       activeProps={{ className: 'active' }}
-      // Not lit on the page of one of the project's helpers, whose address starts with its own.
+      // Not lit on the page of one of the project's helpers, whose address is its own with a search.
       activeOptions={{ exact: true }}
     >
       <span className="side-text">

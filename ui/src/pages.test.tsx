@@ -94,7 +94,7 @@ const todos = await import('./routes/todos_.$id')
 const { TodoRow, UndoBar } = await import('./todo-parts')
 const { Search } = await import('./search')
 const projects = await import('./routes/projects')
-const sessionRoute = await import('./routes/sessions.$project.{-$helper}')
+const sessionRoute = await import('./routes/sessions.$project')
 const { getSession } = await import('./todo-fns')
 const start = await import('./routes/index')
 const focus = await import('./routes/focus')
@@ -170,8 +170,8 @@ const router = R.createRouter({
       getParentRoute: () => root,
     } as never),
     sessionRoute.Route.update({
-      id: '/sessions/$project/{-$helper}',
-      path: '/sessions/$project/{-$helper}',
+      id: '/sessions/$project',
+      path: '/sessions/$project',
       getParentRoute: () => root,
     } as never),
     focus.Route.update({ id: '/focus', path: '/focus', getParentRoute: () => root } as never),
@@ -2060,8 +2060,8 @@ test('Projects shows how each project’s session and helpers stand, as nod proj
       })
     expect(links(p.id)).toEqual([
       ['Screen', `/sessions/${p.id}`],
-      ['Screen', `/sessions/${p.id}/docs`],
-      ['Screen', `/sessions/${p.id}/old`],
+      ['Screen', `/sessions/${p.id}?helper=docs`],
+      ['Screen', `/sessions/${p.id}?helper=old`],
     ])
     expect(links(unopened.id)).toEqual([['Screen', `/sessions/${unopened.id}`]])
     expect(document.querySelector('.window')).toBeNull()
@@ -2106,7 +2106,7 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
 
     // Why it cannot be read, in nod peek's words: no screen recorded, not running, no session.
     const helper = (name: string) => `'${name}' --role helper --project p${p.id}`
-    await open(`/sessions/${p.id}/docs`)
+    await open(`/sessions/${p.id}?helper=docs`)
     expect(sessionShown()).toEqual({
       head: ['docs', 'helper', 'on, busy'],
       crumb: `/projects#p${p.id}`,
@@ -2115,7 +2115,7 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
       screen: null,
       why: `nod recorded no screen of docs's session: it opened before nod recorded screens, or with no hook that says where it shows (claude --resume, nod session claim) and no nod command run in it since found a screen plugin's variable; any nod command run in it records where it shows, as /exit and nod open ${helper('docs')} in its terminal again do (add the plugin of its terminal to ${plugins} if it is not there, README)`,
     })
-    await open(`/sessions/${p.id}/old`)
+    await open(`/sessions/${p.id}?helper=old`)
     expect(sessionShown().head).toEqual(['old', 'helper', 'off'])
     expect(sessionShown().why).toBe(
       `nod knows of no Claude Code running old's session: nod open ${helper('old')} opens it, or any nod command run in it says where it takes messages if it runs`,
@@ -2137,8 +2137,9 @@ test('a session’s page shows how it stands and its screen as nod peek reads it
     // No such helper of the project, no such project, and an address that names neither.
     const read = asked.length
     for (const href of [
-      `/sessions/${p.id}/nobody`,
-      `/sessions/${unopened.id}/docs`,
+      `/sessions/${p.id}?helper=nobody`,
+      `/sessions/${unopened.id}?helper=docs`,
+      `/sessions/${p.id}/docs`,
       '/sessions/999999',
       `/sessions/p${p.id}`,
       '/sessions/1.5',
@@ -2161,18 +2162,16 @@ test('a session’s page reads its screen again a while after each read while in
     scribe: { kind: 'helper', name: 'scribe', turn: 'on', screen: 'fake' },
   }
   const reads: { project: number; helper: string | null }[] = []
-  // Set, the next read waits until it is released.
-  let hold = false
-  let release: (read: unknown) => void = () => {}
+  // How many of the next reads wait until they are answered by hand, in the order they came.
+  let hold = 0
+  const held: ((read: unknown) => void)[] = []
   answer = (data, fn) => {
     const ref = data as { project: number; helper: string | null }
     if (fn === getSession) return { project, line: ref.helper === null ? lines.own : lines.scribe }
     reads.push(ref)
-    if (hold) {
-      hold = false
-      return new Promise((done) => {
-        release = done
-      })
+    if (hold > 0) {
+      hold--
+      return new Promise((done) => held.push(done))
     }
     return { screen: `${ref.helper ?? 'own'} ${reads.length}` }
   }
@@ -2217,28 +2216,35 @@ test('a session’s page reads its screen again a while after each read while in
       await flush()
       expect(screen()).toBe('own 4')
       // A read under way as the page goes out of sight neither shows nor starts another.
-      hold = true
+      hold = 1
       await after(sessionRoute.PEEK_MS)
       expect(reads).toHaveLength(5)
       sight('hidden')
-      await act(async () => release({ screen: 'an older screen' }))
+      await act(async () => held[0]?.({ screen: 'an older screen' }))
       await after(sessionRoute.PEEK_MS * 5)
       expect(reads).toHaveLength(5)
       expect(screen()).toBe('own 4')
     } finally {
       jest.useRealTimers()
     }
-    // One under way as the page moves to another session does not show there.
-    hold = true
+    // Moved to another session, it shows nothing of the first under the other's name while the
+    // other's first read is under way, nor a read of the first answered after.
+    hold = 2
     sight('visible')
     await settle()
     expect(reads).toHaveLength(6)
-    await go('/sessions/7/scribe')
+    expect(screen()).toBe('own 4')
+    await go('/sessions/7?helper=scribe')
+    expect(reads).toHaveLength(7)
     expect(reads.at(-1)).toEqual({ project: 7, helper: 'scribe' })
-    await act(async () => release({ screen: 'own, from before' }))
-    await settle()
     expect(sessionShown().title).toBe('scribe · helper of p7')
-    expect(screen()).toStartWith('scribe ')
+    expect(screen()).toBe('')
+    await act(async () => held[1]?.({ screen: 'own, from before' }))
+    await settle()
+    expect(screen()).toBe('')
+    await act(async () => held[2]?.({ screen: 'scribe now' }))
+    await settle()
+    expect(screen()).toBe('scribe now')
     expect(reads.slice(0, 6)).toEqual(Array(6).fill({ project: 7, helper: null }))
   } finally {
     Reflect.deleteProperty(document, 'visibilityState')
@@ -2301,7 +2307,9 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
       } as never),
       R.createRoute({
         getParentRoute: () => top,
-        path: '/sessions/$project/{-$helper}',
+        path: '/sessions/$project',
+        validateSearch: sessionRoute.Route.options.validateSearch,
+        loaderDeps: sessionRoute.Route.options.loaderDeps,
         loader: sessionRoute.Route.options.loader,
         component: sessionRoute.Route.options.component,
       } as never),
@@ -2321,6 +2329,8 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
     todos.addSession(ship.id, 'side-ship', dir)
     on('side-ship', 'pane-ship')
     todos.addSession({ role: 'helper', name: 'scribe', project: ship.id }, 'side-scribe', dir)
+    // A name a browser takes out of a path.
+    todos.addSession({ role: 'helper', name: '..', project: ship.id }, 'side-dots', dir)
     // No session of its own, and no task: its helper alone runs.
     todos.addSession({ role: 'helper', name: 'watcher', project: watch.id }, 'side-watch', dir)
     on('side-watch', 'pane-watch')
@@ -2362,6 +2372,7 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
     // Above the project's tasks; none for a project whose session nod open never opened.
     expect(lines('Shipping')).toEqual([
       session('project session', 'on'),
+      session('.. helper', 'off'),
       session('scribe helper', 'off'),
       { ...task, text: expect.stringContaining(' x') },
     ])
@@ -2418,9 +2429,13 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
 
     // A helper, from a project with no task.
     const watchLink = link('Watching', 'watcher helper')
-    expect(watchLink.getAttribute('href')).toBe(`/sessions/${watch.id}/watcher`)
+    expect(watchLink.getAttribute('href')).toBe(`/sessions/${watch.id}?helper=watcher`)
     await follow(watchLink)
-    expect(where().pathname).toBe(`/sessions/${watch.id}/watcher`)
+    expect(where()).toEqual({
+      pathname: `/sessions/${watch.id}`,
+      search: { helper: 'watcher' },
+      hash: '',
+    })
     expect(peek()).toEqual({
       title: `watcher · helper of p${watch.id}`,
       screen: 'watching screen',
@@ -2436,11 +2451,20 @@ test('the sidebar shows each project’s session and helpers above its tasks, se
     )
     expect(lit(link('Shipping', 'scribe helper'))).toBe(true)
     expect(lit(link('Shipping', 'project session'))).toBe(false)
+    // As the browser reads its address, the helper named .. keeps its name, and its page is its own.
+    const dots = link('Shipping', '.. helper')
+    const url = new URL(dots.getAttribute('href') ?? '', 'http://127.0.0.1:4800')
+    expect([url.pathname, url.searchParams.get('helper')]).toEqual([`/sessions/${ship.id}`, '..'])
+    await follow(dots)
+    expect(peek()?.title).toBe(`.. · helper of p${ship.id}`)
+    expect(lit(dots)).toBe(true)
+    expect(lit(link('Shipping', 'project session'))).toBe(false)
     // Each read once as its page opened, and again a while after if a page took that long.
     expect(asked.filter((a, i) => JSON.stringify(a) !== JSON.stringify(asked[i - 1]))).toEqual([
       { project: ship.id, helper: null },
       { project: watch.id, helper: 'watcher' },
       { project: ship.id, helper: 'scribe' },
+      { project: ship.id, helper: '..' },
     ])
   } finally {
     act(() => own.unmount())

@@ -7,17 +7,24 @@ import type { ScreenRead } from '../todos.server'
 
 // How long after one read of the screen the next starts, while the page is in sight. Each read runs
 // the screen plugin's command in a process of its own (up to its 5-second limit), so the next waits
-// for it: one at a time, however slow the command.
+// for it and reads do not pile up, however slow the command.
 export const PEEK_MS = 2000
 
-// A project's own session (/sessions/3) or its helper (/sessions/3/docs), as the sidebar's line of
-// it and its row on Projects lead here. An address no such session has is not found.
-export const Route = createFileRoute('/sessions/$project/{-$helper}')({
+// `helper`: the name of the project's helper whose page it is; none for the project's own session.
+// In the search, not the path, where a browser would take a helper named . or .. out of the address.
+type Search = { helper?: string }
+
+// A project's own session (/sessions/3) or its helper (/sessions/3?helper=docs), as the sidebar's
+// line of it and its row on Projects lead here. An address no such session has is not found.
+export const Route = createFileRoute('/sessions/$project')({
+  validateSearch: (s: Record<string, unknown>): Search =>
+    typeof s.helper === 'string' ? { helper: s.helper } : {},
+  loaderDeps: ({ search }) => ({ helper: search.helper ?? null }),
   loader: (ctx) =>
     keep(ctx, async () => {
-      const { project, helper } = ctx.params
+      const { project } = ctx.params
       const page = /^\d+$/.test(project)
-        ? await getSession({ data: { project: Number(project), helper: helper ?? null } })
+        ? await getSession({ data: { project: Number(project), helper: ctx.deps.helper } })
         : null
       if (page === null) throw notFound()
       return page
@@ -42,7 +49,7 @@ function SessionPage() {
       {/* Keyed, as moving to another session keeps this page: its screen does not show under the
           other's name. */}
       <Peek
-        key={`${project.id} ${helper}`}
+        key={JSON.stringify([project.id, helper])}
         project={project.id}
         helper={helper}
         title={`${line.name} · ${sessionKind(line)}${helper === null ? '' : ` of p${project.id}`}`}

@@ -106,8 +106,9 @@ export function TaskItem({ t }: { t: TaskRow }) {
 // its row on Projects lead there.
 export const sessionLink = (project: number, s: SessionLine) =>
   ({
-    to: '/sessions/$project/{-$helper}',
-    params: { project: String(project), helper: s.kind === 'helper' ? s.name : undefined },
+    to: '/sessions/$project',
+    params: { project: String(project) },
+    search: s.kind === 'helper' ? { helper: s.name } : {},
   }) as const
 
 export const sessionKind = (s: SessionLine): string =>
