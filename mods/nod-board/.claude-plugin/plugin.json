@@ -1,6 +1,6 @@
 {
   "name": "nod-board",
   "version": "0.1.0",
-  "description": "nod 장부의 오늘 집중·마감 지남·프로젝트·보조 세션 상태를 채팅 옆 창에 띄운다",
+  "description": "nod 장부의 오늘 집중·마감 지남·작업·최근 기록·프로젝트·보조 세션 상태를 채팅 옆 창에 띄운다",
   "types": "./types/index.d.ts"
 }

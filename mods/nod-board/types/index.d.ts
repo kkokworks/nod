@@ -1,4 +1,12 @@
-export type TaskRow = { id: number; status: string; title: string }
+// startedAt: 그 작업의 지금 시도(attempts 의 마지막 줄)가 시작한 때, 시도가 없으면 null.
+// question: 열린 결정(답이 없는 decisions)의 질문, 없으면 null.
+export type TaskRow = {
+  id: number
+  status: string
+  title: string
+  startedAt: string | null
+  question: string | null
+}
 
 export type HelperRow = { name: string; isLive: boolean }
 
@@ -15,19 +23,27 @@ export type ProjectRow = {
 
 export type DueRow = { id: number; title: string; day: string }
 
+// 장부의 notices 에서 작업 끝남(succeeded)·오류(error)·결정 요청(decision). at 은 오늘이면 HH:MM, 아니면 MM-DD.
+export type RecentRow = { id: number; kind: string; taskId: number; title: string; at: string }
+
 export type Snapshot = {
   at: string
+  // 읽은 때(ms). 값이 오래됐는지 이것으로 잰다.
+  readAt: number
   focus: number
   inbox: number
+  // nod ls 의 도는 작업 수. 프로젝트에 없는 작업도 센다.
+  running: number
   decisions: number[]
   overdue: DueRow[]
   projects: ProjectRow[]
+  recent: RecentRow[]
 }
 
 export type Board = { snapshot: Snapshot | null; error: string | null }
 
 declare module 'claude-code' {
   interface PluginState {
-    'nod-board': { board: Shaped<Board>; folded: Shaped<number[]> }
+    'nod-board': { board: Shaped<Board> }
   }
 }
