@@ -21,7 +21,11 @@ export type ProjectRow = {
   tasks: TaskRow[]
 }
 
-export type DueRow = { id: number; title: string; day: string }
+// 할 일 한 줄. projectId 는 그 할 일의 프로젝트, 없으면 null.
+export type TodoRow = { id: number; title: string; projectId: number | null }
+
+// 마감 지난 할 일. day 는 마감(없으면 예정)의 MM-DD.
+export type DueRow = TodoRow & { day: string }
 
 // 장부의 notices 에서 작업 끝남(succeeded)·오류(error)·결정 요청(decision). at 은 오늘이면 HH:MM, 아니면 MM-DD.
 export type RecentRow = { id: number; kind: string; taskId: number; title: string; at: string }
@@ -30,7 +34,8 @@ export type Snapshot = {
   at: string
   // 읽은 때(ms). 값이 오래됐는지 이것으로 잰다.
   readAt: number
-  focus: number
+  // 오늘 집중인 열린 할 일(inbox·next·waiting), 번호 순. 머리 줄의 수는 이 길이.
+  focus: TodoRow[]
   inbox: number
   // nod ls 가 보이는 작업 가운데 도는 것과 결정을 기다리는 것의 수. 프로젝트에 없는 작업도 센다.
   running: number
