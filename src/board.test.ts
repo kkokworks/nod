@@ -157,6 +157,7 @@ test("the board's SQL lists today's focus: open todos picked for today, with the
     { id: waiting, title: 'Hear back', projectId: null },
   ])
   expect(focus).toHaveLength(Number(counted))
-  // The same todos nod today shows as the day's focus, in this machine's time zone.
+  // None is due or scheduled, so nod today, which shows a todo in its first group only, shows the
+  // same todos as the day's focus, in this machine's time zone.
   expect(todos.day(localDay(new Date())).focus.map((t) => t.id)).toEqual(focus.map((t) => t.id))
 })

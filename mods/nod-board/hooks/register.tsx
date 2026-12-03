@@ -21,6 +21,9 @@ const BUSY_MS = 10_000
 const IDLE_MS = 120_000
 // 할 일 목록 패널(오늘 집중·마감 지남)에 보이는 줄 수. 넘치면 「외 N건」.
 const TODOS_SHOWN = 8
+// 할 일 줄에 p<프로젝트> 칸을 두는 가장 좁은 창 폭. 더 좁으면 그 칸을 빼 제목 자리를 지킨다
+// (폭 24 에서 마감 지남 제목은 p 칸이 있으면 2칸, 없으면 6칸).
+const PROJECT_MIN_W = 40
 
 const EMPTY: Board = { snapshot: null, error: null }
 // ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 작업에 startedAt·question, 스냅숏에
@@ -206,7 +209,8 @@ async function load($: EngineInterface): Promise<Snapshot> {
   return {
     at: at.trim(),
     readAt,
-    // 번호 순(nod today 의 집중 묶음과 같은 순서). json_group_array 의 순서는 보장이 없어 다시 세운다.
+    // 번호 순(nod today 도 집중 묶음을 번호 순으로 보인다). json_group_array 의 순서는 보장이 없어
+    // 다시 세운다. nod today 와 달리 마감이 지난 것도 빼지 않아, 그런 할 일은 마감 지남에도 나온다.
     focus: db.focus.sort((a, b) => a.id - b.id),
     inbox: check.inbox,
     running: db.running,
@@ -595,7 +599,8 @@ export const register: Register = (on) => {
     )
 
     // ---- 할 일 목록(오늘 집중·마감 지남): 없으면 패널째 자리를 차지하지 않는다. 줄은 [날짜] t<번호> 제목
-    // p<프로젝트>. 좁은 창에서는 제목만 잘리고 번호·날짜·프로젝트 칸은 줄지 않는다.
+    // p<프로젝트>. 좁은 창에서는 제목만 잘리고 번호·날짜·프로젝트 칸은 줄지 않는다. PROJECT_MIN_W 보다
+    // 좁으면 p 칸은 뺀다.
     const todoPanel = (label: string, tone: string, rows: (TodoRow & { day?: string })[]) =>
       rows.length > 0 && (
         <Box
@@ -625,7 +630,7 @@ export const register: Register = (on) => {
               <Box flexGrow={1} flexShrink={1}>
                 <Text wrap="truncate-end">{t.title}</Text>
               </Box>
-              {t.projectId !== null && (
+              {t.projectId !== null && W >= PROJECT_MIN_W && (
                 <Box flexShrink={0} marginLeft={1}>
                   <Text color="subtle">p{t.projectId}</Text>
                 </Box>

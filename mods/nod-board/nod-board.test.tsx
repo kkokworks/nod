@@ -373,7 +373,7 @@ test('오늘 집중과 마감 지남은 8줄까지 보이고 나머지는 「외
   await ui.unmount()
 })
 
-test('가장 좁은 창에서도 오늘 집중 줄은 제목만 잘리고 번호·프로젝트 칸은 줄지 않는다', async ($, on) => {
+test('가장 좁은 창에서는 할 일 줄의 p 칸을 빼고, 제목만 잘리며 번호·날짜 칸은 줄지 않는다', async ($, on) => {
   fakeHost(on)
   await $.session.start(START)
   await $.command.run(RUN)
@@ -385,15 +385,19 @@ test('가장 좁은 창에서도 오늘 집중 줄은 제목만 잘리고 번호
     surface: 'terminal',
   })
   expect((await ui.find({ type: 'Text', text: '초안 쓰기' }))?.props.wrap).toBe('truncate-end')
-  // 줄은 t 칸·제목 칸·p 칸. t 칸과 p 칸은 줄지 않고(flexShrink 0) 제목 칸만 줄어든다.
-  // 줄은 t1201 을 품은 Box 가운데 칸이 여럿인 가장 안쪽 것.
-  const row = (await ui.findAll({ type: 'Box', text: 't1201' })).findLast(
-    (b) => b.children.length > 1,
-  )
-  expect(row?.text).toBe('t1201초안 쓰기p15')
-  expect(row?.props.flexWrap).toBeUndefined()
-  const cells = (row?.children ?? []) as { props: Record<string, unknown> }[]
-  expect(cells.map((c) => c.props.flexShrink)).toEqual([0, 1, 0])
+  // 줄은 그 번호를 품은 Box 가운데 칸이 여럿인 가장 안쪽 것.
+  const row = async (id: string) =>
+    (await ui.findAll({ type: 'Box', text: id })).findLast((b) => b.children.length > 1)
+  const shrinks = (b: { children: unknown[] } | undefined) =>
+    ((b?.children ?? []) as { props: Record<string, unknown> }[]).map((c) => c.props.flexShrink)
+  // 프로젝트가 있는 할 일도 p 칸이 없다. 날짜·t 칸은 줄지 않고(flexShrink 0) 제목 칸만 줄어든다.
+  const focusRow = await row('t1201')
+  expect(focusRow?.text).toBe('t1201초안 쓰기')
+  expect(focusRow?.props.flexWrap).toBeUndefined()
+  expect(shrinks(focusRow)).toEqual([0, 1])
+  const dueRow = await row('t1030')
+  expect(dueRow?.text).toBe('11-27t1030먼저 마감')
+  expect(shrinks(dueRow)).toEqual([0, 0, 1])
   await ui.unmount()
 })
 
