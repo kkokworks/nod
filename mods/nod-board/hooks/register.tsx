@@ -42,6 +42,11 @@ const firstLine = (s: string) => s.trim().replace(/\n[\s\S]*/, '')
 const SQL = `select json_object(
   'focus', (select count(*) from todos
             where focus = date('now', 'localtime') and status in ('inbox', 'next', 'waiting')),
+  -- nod ls 가 보이는 작업(gc 하지 않은 것) 가운데 도는 것과 결정을 기다리는 것. nod ls 는 작업마다
+  -- git 을 띄워 10초마다 부르기엔 무거워 여기서 센다.
+  'running', (select count(*) from tasks where status = 'running' and collected_at is null),
+  'decisions', (select count(*) from tasks
+                where status = 'needs_decision' and collected_at is null),
   'projects', json((select json_group_array(json_object(
     'id', p.id, 'title', p.title,
     'next', (select count(*) from todos t where t.project_id = p.id and t.status = 'next'),
@@ -86,6 +91,8 @@ const SQL = `select json_object(
 
 type DbResult = {
   focus: number
+  running: number
+  decisions: number
   projects: {
     id: number
     title: string
@@ -103,7 +110,6 @@ type CheckResult = {
   overdue: CheckTodo[]
   untold: { project: { id: number }; count: number }[]
 }
-type Task = { id: number; status: string }
 
 async function run($: EngineInterface, argv: string[]): Promise<string> {
   const ran = await $.process.run(argv)
@@ -136,19 +142,14 @@ async function ledgerPath($: EngineInterface): Promise<string> {
 }
 
 async function load($: EngineInterface): Promise<Snapshot> {
-  const [dbText, checkText, tasksText, at, readAt] = await Promise.all([
+  const [dbText, checkText, at, readAt] = await Promise.all([
     run($, ['/usr/bin/sqlite3', '-readonly', await ledgerPath($), SQL]),
     run($, [NOD, 'todo', 'check', '--json']),
-    run($, [NOD, 'ls', '--json']),
     run($, ['/bin/date', '+%H:%M']),
     $.clock.now(),
   ])
   const db: DbResult = JSON.parse(dbText)
   const check: CheckResult = JSON.parse(checkText)
-  const tasks: Task[] = tasksText
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line))
 
   const pids = db.projects
     .flatMap((p) => [...p.sockets, ...p.helpers.map((helper) => helper.socket)])
@@ -179,8 +180,8 @@ async function load($: EngineInterface): Promise<Snapshot> {
     readAt,
     focus: db.focus,
     inbox: check.inbox,
-    running: tasks.filter((t) => t.status === 'running').length,
-    decisions: tasks.filter((t) => t.status === 'needs_decision').map((t) => t.id),
+    running: db.running,
+    decisions: db.decisions,
     overdue,
     projects,
     // json_group_array 가 하위 질의의 순서를 지킨다는 보장이 없어 다시 줄 세운다.
@@ -188,11 +189,21 @@ async function load($: EngineInterface): Promise<Snapshot> {
   }
 }
 
+// 읽기는 앞의 것이 끝나기 전에 또 시작될 수 있다(10초 간격, /nod-board). 시작한 순번(started)을
+// 매겨, 창에 쓴 것(shown)보다 먼저 시작한 읽기가 늦게 끝나면 그 결과는 버린다.
+let started = 0
+let shown = 0
+
 async function refresh($: EngineInterface): Promise<void> {
+  const mine = ++started
   try {
     const snapshot = await load($)
+    if (mine < shown) return
+    shown = mine
     await update($, board, () => ({ snapshot, error: null }))
   } catch (error) {
+    if (mine < shown) return
+    shown = mine
     // 지난 값은 두고 실패를 창에 그대로 보인다.
     const message = error instanceof Error ? error.message : String(error)
     await update($, board, (prev) => ({ ...prev, error: message }))
@@ -210,6 +221,8 @@ async function reload($: EngineInterface): Promise<void> {
 // 시계는 BUSY_MS 마다 울리고, 도는 작업이 없으면 IDLE_MS 가 지났을 때만 읽는다.
 // 시계가 조금 일찍 울려도 한 번 거르지 않게 반 칸 여유를 둔다.
 async function tick($: EngineInterface): Promise<void> {
+  // 읽기가 걸려 값이 바뀌지 않아도 창을 다시 그려, 읽은 지 오래된 것을 호박색으로 보이게 한다.
+  $.ui.invalidate('ui.render')
   const [{ snapshot }, now] = await Promise.all([read($, board), $.clock.now()])
   if ((snapshot?.running ?? 0) === 0 && now - tried < IDLE_MS - BUSY_MS / 2) return
   await reload($)
@@ -327,7 +340,7 @@ export const register: Register = (on) => {
       { label: '집중', value: s.focus, tone: 'success' },
       { label: '받은 일함', value: s.inbox, tone: 'text' },
       { label: '마감 지남', value: s.overdue.length, tone: 'error' },
-      { label: '결정', value: s.decisions.length, tone: 'warning' },
+      { label: '결정', value: s.decisions, tone: 'warning' },
     ]
     const mainPanel = (
       <Box flexDirection="column" borderStyle="round" borderColor="claude" paddingX={1}>
@@ -357,6 +370,7 @@ export const register: Register = (on) => {
     )
 
     // ---- 작업: 한 줄에 들어가면 카드, 넘치면 한 줄씩 목록. 결정 대기·오류가 먼저 온다.
+    // 카드 폭·갈래 자리·목록으로 바꾸는 배치는 claude-flightdeck(MIT, ../LICENSE-claude-flightdeck)를 옮겨 고쳤다.
     const fit = Math.max(1, Math.floor((W + 1) / (CARD_MIN + 1)))
     const cardW = Math.floor((W - (tasks.length - 1)) / Math.max(1, tasks.length))
     const centers = tasks.map((_, i) => i * (cardW + 1) + Math.floor(cardW / 2))

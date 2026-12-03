@@ -1,5 +1,7 @@
-hooks/rail.tsx and hooks/elapsed.tsx are adapted from claude-flightdeck
-(https://github.com/scasella/claude-flightdeck), under this license:
+hooks/rail.tsx and hooks/elapsed.tsx, and the task cards' layout in hooks/register.tsx (card
+widths, the branch marks of the connectors above and below them, the one-line list when they do
+not fit), are adapted from claude-flightdeck (https://github.com/scasella/claude-flightdeck),
+under this license:
 
 MIT License
 

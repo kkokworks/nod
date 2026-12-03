@@ -32,9 +32,9 @@ export type Snapshot = {
   readAt: number
   focus: number
   inbox: number
-  // nod ls 의 도는 작업 수. 프로젝트에 없는 작업도 센다.
+  // nod ls 가 보이는 작업 가운데 도는 것과 결정을 기다리는 것의 수. 프로젝트에 없는 작업도 센다.
   running: number
-  decisions: number[]
+  decisions: number
   overdue: DueRow[]
   projects: ProjectRow[]
   recent: RecentRow[]

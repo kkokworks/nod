@@ -27,6 +27,9 @@ const NOW = Date.parse('2026-12-03T01:42:00.000Z')
 
 const DB = {
   focus: 3,
+  running: 1,
+  // 프로젝트 카드에 없는 결정도 센다.
+  decisions: 2,
   projects: [
     // 프로젝트 세션은 없고 보조만 살아 있다.
     {
@@ -85,6 +88,8 @@ const DB = {
 // 아무 작업도 돌지 않는 장부.
 const IDLE_DB = {
   ...DB,
+  running: 0,
+  decisions: 0,
   projects: DB.projects.map((p) => ({ ...p, tasks: [] })),
 }
 const CHECK = JSON.stringify({
@@ -95,15 +100,6 @@ const CHECK = JSON.stringify({
   ],
   untold: [{ project: { id: 13 }, count: 1 }],
 })
-const lines = (tasks: { id: number; status: string }[]) =>
-  tasks.map((t) => `${JSON.stringify(t)}\n`).join('')
-// nod ls: 프로젝트에 없는 결정 n826 도 있다.
-const TASKS = lines([
-  { id: 826, status: 'needs_decision' },
-  { id: 830, status: 'running' },
-  { id: 831, status: 'needs_decision' },
-])
-
 function ran(stdout: string, exitCode = 0) {
   return {
     value: {
@@ -121,16 +117,17 @@ type Host = {
   env?: Record<string, string>
   check?: string
   db?: unknown
-  tasks?: string
   draft?: string
 }
 
 function fakeHost(on: On, host: Host = {}) {
   const calls = { registered: 0, opened: 0, ledgers: [] as string[], fills: [] as unknown[] }
-  // 시험 도중에 바꿀 수 있게: 장부 읽기의 종료 코드, 그리고 isHeld 면 장부 읽기를 release 까지 붙잡는다.
+  // 시험 도중에 바꿀 수 있게: 장부 읽기의 종료 코드, date 가 답하는 시각, 그리고 isHeld 인 동안
+  // 시작한 장부 읽기는 release 까지 붙잡는다(그 답은 시작할 때의 값으로).
   const held: (() => void)[] = []
   const state = {
     dbExit: host.dbExit ?? 0,
+    at: '10:42',
     isHeld: false,
     release: () => {
       state.isHeld = false
@@ -165,7 +162,7 @@ function fakeHost(on: On, host: Host = {}) {
       if (!state.isHeld) return answer
       return new Promise<typeof answer>((resolve) => held.push(() => resolve(answer)))
     }
-    if (bin === '/bin/date') return ran('10:42\n')
+    if (bin === '/bin/date') return ran(`${state.at}\n`)
     // 111·333 은 살아 있는 claude, 222 는 다른 프로그램이 같은 pid 를 씀. 물은 pid 만 답한다.
     if (bin === '/bin/ps') {
       const procs: Record<string, string> = { '111': 'claude', '222': 'zsh', '333': 'claude' }
@@ -177,7 +174,7 @@ function fakeHost(on: On, host: Host = {}) {
     }
     // nod 는 PATH 에서 찾는다.
     if (bin === 'nod' && first === 'todo') return ran(host.check ?? CHECK)
-    if (bin === 'nod' && first === 'ls') return ran(host.tasks ?? TASKS)
+    // 그 밖의 명령(작업마다 git 을 띄우는 nod ls 등)은 부르면 실패한다.
     return ran('', 127)
   })
   return { calls, clock, state }
@@ -188,8 +185,8 @@ type Drawing = {
 }
 const textsOf = async (ui: Drawing) => (await ui.findAll({ type: 'Text' })).map((t) => t.text)
 // 읽은 시각의 색. 그 시각을 감싼 Text 들도 같은 글을 품어서 글이 꼭 같은 것을 고른다.
-const atColor = async (ui: Drawing) =>
-  (await ui.findAll({ type: 'Text' })).find((t) => t.text === ' · 10:42')?.props.color
+const atColor = async (ui: Drawing, at = '10:42') =>
+  (await ui.findAll({ type: 'Text' })).find((t) => t.text === ` · ${at}`)?.props.color
 
 test('세션이 열리면 명령과 창을 만들고, 장부는 NOD_HOME 에서 읽는다', async ($, on) => {
   const { calls } = fakeHost(on)
@@ -350,10 +347,7 @@ test('작업이 돌 때는 10초마다 읽는다', async ($, on) => {
 })
 
 test('도는 작업이 없으면 2분마다 읽는다', async ($, on) => {
-  const { calls, clock } = fakeHost(on, {
-    db: IDLE_DB,
-    tasks: lines([{ id: 826, status: 'needs_decision' }]),
-  })
+  const { calls, clock } = fakeHost(on, { db: IDLE_DB })
   await $.session.start(START)
   await clock.settle()
   expect(calls.ledgers).toHaveLength(1)
@@ -384,31 +378,63 @@ test('읽기가 실패해 지난 값이 남으면 읽은 시각을 호박색으�
   await stale.unmount()
 })
 
-test('마지막으로 읽은 지 지금 간격의 두 배가 지나면 읽은 시각을 호박색으로 보인다', async ($, on) => {
+test('마지막으로 읽은 지 지금 간격의 두 배가 지나면 열려 있는 창의 읽은 시각이 호박색이 된다', async ($, on) => {
   // 도는 작업이 있어 간격은 10초, 20초가 지나면 오래된 값.
   const { calls, clock, state } = fakeHost(on)
   await $.session.start(START)
   await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await atColor(ui)).toBe('subtle')
 
-  // 다음 읽기들이 끝나지 않는 동안 25초가 지난다. 실패도 아직 없다.
+  // 다음 읽기들이 끝나지 않아 값은 그대로인 채 시간이 간다. 실패도 아직 없다.
   state.isHeld = true
-  await clock.advance(15_000)
-  const early = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await atColor(early)).toBe('subtle')
-  await early.unmount()
+  await clock.advance(20_000)
+  expect(await atColor(ui)).toBe('subtle')
   await clock.advance(10_000)
-  expect(calls.ledgers).toHaveLength(3)
-  const late = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await atColor(late)).toBe('warning')
-  expect(await late.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
-  await late.unmount()
+  expect(calls.ledgers).toHaveLength(4)
+  expect(await atColor(ui)).toBe('warning')
+  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
 
   // 붙잡힌 읽기가 끝나면 다시 새 값이다.
   state.release()
   await clock.settle()
-  const after = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await atColor(after)).toBe('subtle')
-  await after.unmount()
+  expect(await atColor(ui)).toBe('subtle')
+  await ui.unmount()
+})
+
+test('먼저 시작한 읽기가 늦게 끝나면 그 결과는 버린다', async ($, on) => {
+  const { calls, clock, state } = fakeHost(on)
+  await $.session.start(START)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+  // 10초의 읽기는 붙잡히고, 20초의 읽기가 10:43 으로 먼저 끝난다.
+  state.isHeld = true
+  await clock.advance(10_000)
+  state.isHeld = false
+  state.at = '10:43'
+  await clock.advance(10_000)
+  expect(await atColor(ui, '10:43')).toBe('subtle')
+  // 붙잡힌 10:42 의 읽기가 이제 끝나도 창은 10:43 이다.
+  state.release()
+  await clock.settle()
+  expect(await atColor(ui, '10:43')).toBe('subtle')
+  expect(await atColor(ui, '10:42')).toBeUndefined()
+
+  // 붙잡힌 읽기가 늦게 실패해도 새 값에 실패를 붙이지 않는다.
+  state.isHeld = true
+  state.dbExit = 1
+  await clock.advance(10_000)
+  state.isHeld = false
+  state.dbExit = 0
+  state.at = '10:44'
+  await clock.advance(10_000)
+  state.release()
+  await clock.settle()
+  expect(calls.ledgers).toHaveLength(5)
+  expect(await atColor(ui, '10:44')).toBe('subtle')
+  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('도는 작업의 시계는 지금 시도가 시작한 때부터 재고, 시도가 없으면 시계를 보이지 않는다', async ($, on) => {
@@ -440,7 +466,7 @@ test('도는 작업의 시계는 지금 시도가 시작한 때부터 재고, �
 })
 
 test('최근 기록은 끝남·결정 요청·오류를 새것부터 보이고, 도는 작업이 없어도 보인다', async ($, on) => {
-  fakeHost(on, { db: IDLE_DB, tasks: '' })
+  fakeHost(on, { db: IDLE_DB })
   await $.session.start(START)
   await $.command.run(RUN)
 

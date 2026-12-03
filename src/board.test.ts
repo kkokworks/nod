@@ -27,6 +27,8 @@ const brief = (text: string): NewTask => ({
 })
 
 type Board = {
+  running: number
+  decisions: number
   projects: {
     id: number
     tasks: { id: number; status: string; startedAt: string | null; question: string | null }[]
@@ -34,7 +36,7 @@ type Board = {
   recent: { id: number; kind: string; taskId: number; title: string; at: string }[]
 }
 
-test("the board's SQL reads each task's current attempt and open question, and the 5 latest ends, decisions and errors", () => {
+test("the board's SQL counts running and waiting tasks, reads each card's current attempt and open question, and the 5 latest ends, decisions and errors", () => {
   const home = tmp.make('nod-board-')
   const ledger = new Ledger(home)
   const todos = new Todos(ledger)
@@ -43,14 +45,21 @@ test("the board's SQL reads each task's current attempt and open question, and t
   const attempt = (taskId: number) =>
     ledger.startAttempt({ taskId, kind: 'start', decisionId: null, sessionId: 's', prompt: 'p' })
 
-  // Ran twice: the clock counts from the second attempt.
+  // Ran twice, five minutes apart: the clock counts from the second attempt.
   const running = add('Find the slow page')
+  setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
   attempt(running)
   ledger.setRunning(running, '/w')
-  const retry = attempt(running)
+  setSystemTime(new Date('2026-01-01T00:05:00.000Z'))
+  attempt(running)
+  setSystemTime()
   const queued = add('Not started')
+  // Collected by gc, so nod ls no longer shows it: not counted, though it still waits.
+  const gone = ledger.add(brief('Collected'))
+  ledger.ask(gone, attempt(gone), 'question', 'Still there?')
+  ledger.collected(gone, null)
 
-  // The oldest of six that count: past the five shown.
+  // With the collected task's question, the oldest of seven that count: past the five shown.
   const dropped = add('Dropped off the list')
   ledger.succeed(dropped)
   // Ended on another day: shown as its month and day.
@@ -60,13 +69,13 @@ test("the board's SQL reads each task's current attempt and open question, and t
   ledger.succeed(old)
   setSystemTime()
   const pad = (n: number) => String(n).padStart(2, '0')
-  // Asked twice: the answered question is not the card's.
+  // Asked twice, and the later question closed: the card's is the one still open.
   const asking = add('Ship it')
-  ledger.ask(asking, attempt(asking), 'question', 'Old question?')
-  const [first] = ledger.openDecisions()
-  if (first === undefined) throw new Error('no decision')
-  ledger.answer(first.id, 'yes')
   ledger.ask(asking, attempt(asking), 'question', 'Ship to production?\nAll checks passed.')
+  ledger.ask(asking, attempt(asking), 'question', 'Closed question?')
+  const later = ledger.openDecisions().at(-1)
+  if (later === undefined) throw new Error('no decision')
+  ledger.dismiss(later.id, 'went on without it')
   // No todo: its title is its brief's first line.
   const failed = ledger.add(brief('Fix the build\nwith more words'))
   ledger.error(failed, 'boom')
@@ -81,9 +90,13 @@ test("the board's SQL reads each task's current attempt and open question, and t
   db.close()
   const board: Board = JSON.parse(String(row?.[0]))
 
+  // Over every task nod ls shows, in a project or not: one running, one waiting on a decision.
+  expect([board.running, board.decisions]).toEqual([1, 1])
   const tasks = board.projects.find((x) => x.id === p.id)?.tasks ?? []
-  const started = ledger.attempts(running).find((a) => a.id === retry)?.startedAt
-  expect(tasks.find((t) => t.id === running)).toMatchObject({ startedAt: started, question: null })
+  expect(tasks.find((t) => t.id === running)).toMatchObject({
+    startedAt: '2026-01-01T00:05:00.000Z',
+    question: null,
+  })
   expect(tasks.find((t) => t.id === queued)).toMatchObject({ startedAt: null, question: null })
   expect(tasks.find((t) => t.id === asking)?.question).toBe(
     'Ship to production?\nAll checks passed.',
