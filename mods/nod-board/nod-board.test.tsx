@@ -21,9 +21,15 @@ const RUN = {
   origin: { kind: 'composer' },
   presentation: { isFullscreen: true, columns: 160 },
 } as const
+const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
+// 도는 작업 n830 의 지금 시도가 01:30 에 시작했고(대기열에 든 것은 01:00), 지금은 01:42.
+const NOW = Date.parse('2026-12-03T01:42:00.000Z')
 
-const DB = JSON.stringify({
+const DB = {
   focus: 3,
+  running: 1,
+  // 프로젝트 카드에 없는 결정도 센다.
+  decisions: 2,
   projects: [
     // 프로젝트 세션은 없고 보조만 살아 있다.
     {
@@ -43,7 +49,22 @@ const DB = JSON.stringify({
       waiting: 15,
       sockets: ['/tmp/cc-socks/111.sock'],
       helpers: [{ name: '문서', socket: null }],
-      tasks: [{ id: 830, status: 'running', title: '느린 화면 원인 찾기' }],
+      tasks: [
+        {
+          id: 830,
+          status: 'running',
+          title: '느린 화면 원인 찾기',
+          startedAt: '2026-12-03T01:30:00.000Z',
+          question: null,
+        },
+        {
+          id: 831,
+          status: 'needs_decision',
+          title: '배포 확인',
+          startedAt: '2026-12-03T01:10:00.000Z',
+          question: '배포해도 될까요?\n검사는 모두 통과했습니다.',
+        },
+      ],
     },
     {
       id: 10,
@@ -55,7 +76,22 @@ const DB = JSON.stringify({
       tasks: [],
     },
   ],
-})
+  // 장부가 준 순서와 상관없이 새것(id 가 큰 것)부터 보인다.
+  recent: [
+    { id: 40, kind: 'succeeded', taskId: 820, title: '로그 정리', at: '10:30' },
+    { id: 44, kind: 'decision', taskId: 831, title: '배포 확인', at: '10:41' },
+    { id: 36, kind: 'decision', taskId: 812, title: '옛 결정', at: '12-02' },
+    { id: 42, kind: 'error', taskId: 825, title: '빌드 고치기', at: '10:35' },
+    { id: 38, kind: 'succeeded', taskId: 815, title: '어제 끝난 일', at: '12-02' },
+  ],
+}
+// 아무 작업도 돌지 않는 장부.
+const IDLE_DB = {
+  ...DB,
+  running: 0,
+  decisions: 0,
+  projects: DB.projects.map((p) => ({ ...p, tasks: [] })),
+}
 const CHECK = JSON.stringify({
   inbox: 2,
   overdue: [
@@ -64,8 +100,6 @@ const CHECK = JSON.stringify({
   ],
   untold: [{ project: { id: 13 }, count: 1 }],
 })
-const TASKS = `${JSON.stringify({ id: 826, status: 'needs_decision' })}\n${JSON.stringify({ id: 900, status: 'running' })}\n`
-
 function ran(stdout: string, exitCode = 0) {
   return {
     value: {
@@ -78,13 +112,30 @@ function ran(stdout: string, exitCode = 0) {
   }
 }
 
-function fakeHost(
-  on: On,
-  dbExit = 0,
-  env: Record<string, string> = { HOME: '/home/someone', NOD_HOME: '/data/nod' },
-) {
-  const calls = { registered: 0, opened: 0, ledgers: [] as string[] }
-  mock.env(on, env)
+type Host = {
+  dbExit?: number
+  env?: Record<string, string>
+  check?: string
+  db?: unknown
+  draft?: string
+}
+
+function fakeHost(on: On, host: Host = {}) {
+  const calls = { registered: 0, opened: 0, ledgers: [] as string[], fills: [] as unknown[] }
+  // 시험 도중에 바꿀 수 있게: 장부 읽기의 종료 코드, date 가 답하는 시각, 그리고 isHeld 인 동안
+  // 시작한 장부 읽기는 release 까지 붙잡는다(그 답은 시작할 때의 값으로).
+  const held: (() => void)[] = []
+  const state = {
+    dbExit: host.dbExit ?? 0,
+    at: '10:42',
+    isHeld: false,
+    release: () => {
+      state.isHeld = false
+      for (const go of held.splice(0)) go()
+    },
+  }
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, host.env ?? { HOME: '/home/someone', NOD_HOME: '/data/nod' })
   on('command.register', () => {
     calls.registered++
     return { value: { command: 'nod-board' } }
@@ -96,15 +147,22 @@ function fakeHost(
   on('ui.panes', () => ({
     value: [{ id: 'nod-board', title: 'nod', isShown: true, isFocused: false, isPlaced: true }],
   }))
-  on('clock.every', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  // 사람의 입력창 대신: 쓰던 글은 draft, 채운 것은 fills 에 남긴다.
+  on('prompt.read', () => ({ value: { text: host.draft ?? '', cursor: 0 } }))
+  on('prompt.fill', (_, e) => {
+    calls.fills.push({ text: e.text, mode: e.mode })
+    return { isFilled: true }
+  })
   on('process.run', (_, e) => {
     const [bin, first, ledger] = e.argv
     if (bin === '/usr/bin/sqlite3') {
       calls.ledgers.push(ledger ?? '')
-      return ran(DB, dbExit)
+      const answer = ran(JSON.stringify(host.db ?? DB), state.dbExit)
+      if (!state.isHeld) return answer
+      return new Promise<typeof answer>((resolve) => held.push(() => resolve(answer)))
     }
-    if (bin === '/bin/date') return ran('10:42\n')
+    if (bin === '/bin/date') return ran(`${state.at}\n`)
     // 111·333 은 살아 있는 claude, 222 는 다른 프로그램이 같은 pid 를 씀. 물은 pid 만 답한다.
     if (bin === '/bin/ps') {
       const procs: Record<string, string> = { '111': 'claude', '222': 'zsh', '333': 'claude' }
@@ -115,16 +173,24 @@ function fakeHost(
       )
     }
     // nod 는 PATH 에서 찾는다.
-    if (bin === 'nod' && first === 'todo') return ran(CHECK)
-    if (bin === 'nod' && first === 'ls') return ran(TASKS)
+    if (bin === 'nod' && first === 'todo') return ran(host.check ?? CHECK)
+    // 그 밖의 명령(작업마다 git 을 띄우는 nod ls 등)은 부르면 실패한다.
     return ran('', 127)
   })
-  return calls
+  return { calls, clock, state }
 }
 
+type Drawing = {
+  findAll: (q: { type: 'Text' }) => Promise<{ text: string; props: Record<string, unknown> }[]>
+}
+const textsOf = async (ui: Drawing) => (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+// 읽은 시각의 색. 그 시각을 감싼 Text 들도 같은 글을 품어서 글이 꼭 같은 것을 고른다.
+const atColor = async (ui: Drawing, at = '10:42') =>
+  (await ui.findAll({ type: 'Text' })).find((t) => t.text === ` · ${at}`)?.props.color
+
 test('세션이 열리면 명령과 창을 만들고, 장부는 NOD_HOME 에서 읽는다', async ($, on) => {
-  const calls = fakeHost(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { calls } = fakeHost(on)
+  await $.session.start(START)
   await $.command.run(RUN)
   expect(calls.registered).toBe(1)
   expect(calls.opened).toBeGreaterThan(0)
@@ -132,55 +198,61 @@ test('세션이 열리면 명령과 창을 만들고, 장부는 NOD_HOME 에서 
 })
 
 test('NOD_HOME 이 없으면 장부는 ~/.nod 에 있다', async ($, on) => {
-  const calls = fakeHost(on, 0, { HOME: '/home/someone' })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const { calls } = fakeHost(on, { env: { HOME: '/home/someone' } })
+  await $.session.start(START)
   await $.command.run(RUN)
   expect(calls.ledgers.at(-1)).toBe('/home/someone/.nod/nod.db')
 })
 
-test('세션 상태·못 전한 말·마감 지남을 보여 준다', async ($, on) => {
+test('nod 패널에 상태와 숫자 요약, 넓은 창에는 작업 카드(결정 대기 먼저), 프로젝트와 마감 지남 패널', async ($, on) => {
   fakeHost(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.session.start(START)
   await $.command.run(RUN)
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-
-    expect((await ui.find({ type: 'Text', text: /기준$/ }))?.text).toBe('10:42 기준')
-    expect((await ui.find({ type: 'Text', text: /오늘 집중/ }))?.text).toBe('3 오늘 집중')
-    expect((await ui.find({ type: 'Text', text: /마감 지남$/ }))?.text).toBe('2 마감 지남')
-    expect((await ui.find({ type: 'Text', text: /^결정 대기/ }))?.text).toBe('결정 대기 n826')
+    const texts = await textsOf(ui)
+    expect(texts).toContain('● 1 도는 중')
+    expect(texts).toContain(' · 10:42')
+    // 라벨 뒤 숫자: 집중 3, 마감 지남 2, 결정 2(프로젝트에 없는 n826 도 센다).
+    expect(texts).toContain('집중 3')
+    expect(texts).toContain('마감 지남 2')
+    expect(texts).toContain('결정 2')
+    // 카드는 결정 대기가 도는 작업보다 앞.
+    const cards = texts.filter((t) => t === '배포 확인' || t === '느린 화면 원인 찾기')
+    expect(cards.slice(0, 2)).toEqual(['배포 확인', '느린 화면 원인 찾기'])
+    expect(texts).toContain('◆ 결정 대기')
+    expect(texts).toContain('◐ 도는 중')
+    expect(texts).toContain('n830')
     // 제목 끝의 « — 설명» 은 떼고 보인다.
     expect((await ui.find({ type: 'Text', text: /^p13/ }))?.text).toBe('p13 인프라 관리')
-    expect((await ui.find({ type: 'Text', text: /못 전한 말/ }))?.text).toBe('못 전한 말 1')
-    expect((await ui.find({ type: 'Text', text: /다음 행동 없음/ }))?.text).toBe('다음 행동 없음')
-    expect((await ui.find({ type: 'Text', text: /작업 1/ }))?.text).toBe('▾ 작업 1')
-    expect((await ui.find({ type: 'Text', text: /^n830/ }))?.text).toBe('n830')
-    expect((await ui.find({ type: 'Text', text: /느린 화면/ }))?.text).toBe('느린 화면 원인 찾기')
-    // 마감 지남은 오래된 것부터.
-    expect((await ui.find({ type: 'Text', text: /^\d\d-\d\d$/ }))?.text).toBe('11-27')
+    expect(texts).toContain('못 전한 말 1')
+    expect(texts).toContain('다음 행동 없음')
+    // 프로젝트 줄은 작업을 글리프 개수로만.
+    expect(texts).toContain('◆1')
+    expect(texts).toContain('◐1')
+    // 마감 지남은 오래된 것부터. 최근 기록에도 날짜가 있어 그 패널 제목부터 본다.
+    const due = texts.slice(texts.lastIndexOf('마감 지남'))
+    expect(due.find((t) => /^\d\d-\d\d$/.test(t))).toBe('11-27')
     expect((await ui.find({ type: 'Text', text: /^t\d+/ }))?.text).toBe('t1030')
+    // 도는 작업이 있어도 최근 기록 패널이 있다.
+    expect(texts).toContain('최근 기록')
     await ui.unmount()
   }
 })
 
-test('보조 세션은 프로젝트 줄 아래 작업 줄 위에 ●/○ 와 이름으로 보이고, 프로젝트 줄의 ● 는 프로젝트 세션만 뜻한다', async ($, on) => {
+test('보조 세션은 프로젝트 줄 아래에 ●/○ 와 이름으로 보이고, 프로젝트 줄의 ● 는 프로젝트 세션만 뜻한다', async ($, on) => {
   fakeHost(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.session.start(START)
   await $.command.run(RUN)
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text)
-    const rows = [
-      'p13 인프라 관리',
-      '리뷰어',
-      'p15 web-app',
-      '문서',
-      '느린 화면 원인 찾기',
-      'p10 마케팅',
-    ]
-    expect(texts.filter((t) => rows.includes(t))).toEqual(rows)
+    const texts = await textsOf(ui)
+    const rows = ['p13 인프라 관리', '리뷰어', 'p15 web-app', '문서', 'p10 마케팅']
+    // 카드에도 프로젝트 이름이 있어 프로젝트 패널부터 본다.
+    const panel = texts.slice(texts.indexOf('프로젝트'))
+    expect(panel.filter((t) => rows.includes(t))).toEqual(rows)
     // p13 은 보조만 살아 있어 ○, 그 보조 리뷰어는 ●. p15 는 ●, 소켓이 없는 보조 문서는 ○.
     const dots = (await ui.findAll({ type: 'Text', text: /^[●○]$/ })).map((t) => t.text)
     expect(dots).toEqual(['○', '●', '●', '○', '○'])
@@ -188,29 +260,241 @@ test('보조 세션은 프로젝트 줄 아래 작업 줄 위에 ●/○ 와 이
   }
 })
 
-test('작업이 있는 프로젝트 줄을 누르면 작업 줄이 접히고 다시 펴진다', async ($, on) => {
+test('좁은 창에 카드가 다 안 들어가면 작업을 한 줄씩 목록으로 보인다', async ($, on) => {
   fakeHost(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  const ui = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, bodyColumns: 40 },
+    surface: 'terminal',
+  })
+  const texts = await textsOf(ui)
+  expect(texts).toContain('작업 2')
+  expect(texts).toContain('◆')
+  expect(texts).toContain('n831')
+  expect(texts).not.toContain('◆ 결정 대기')
+  // 목록에서도 결정 줄 아래에 질문이 있고, 누를 수 있다.
+  expect((await ui.find({ key: 'answer-831' }))?.text).toBe('배포해도 될까요?')
+  await ui.unmount()
+})
+
+test('마감 지난 것이 없으면 그 패널은 그리지 않는다', async ($, on) => {
+  fakeHost(on, { check: JSON.stringify({ inbox: 0, overdue: [], untold: [] }) })
+  await $.session.start(START)
   await $.command.run(RUN)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'p15' })
-  expect(await ui.find({ type: 'Text', text: /n830/ })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: /작업 1/ }))?.text).toBe('▸ 작업 1')
-  // 보조 줄은 접어도 남는다.
-  expect((await ui.find({ type: 'Text', text: /^문서$/ }))?.text).toBe('문서')
-
-  await ui.press({ key: 'p15' })
-  expect(await ui.find({ type: 'Text', text: /n830/ })).toBeDefined()
+  const texts = await textsOf(ui)
+  // 요약의 「마감 지남 0」 은 남고, 패널 제목 「마감 지남」 은 없다.
+  expect(texts).toContain('마감 지남 0')
+  expect(texts).not.toContain('마감 지남')
+  expect(await ui.find({ type: 'Text', text: /^t\d+/ })).toBeUndefined()
   await ui.unmount()
 })
 
 test('읽기가 실패하면 그 이유를 창에 보인다', async ($, on) => {
-  fakeHost(on, 1)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  fakeHost(on, { dbExit: 1 })
+  await $.session.start(START)
   await $.command.run(RUN)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /읽기 실패/ }))?.text).toContain('database is locked')
+  await ui.unmount()
+})
+
+test('결정 카드는 질문의 첫 줄을 보이고, 누르면 입력창 끝에 「n<작업> 결정 답: 」 을 채운다', async ($, on) => {
+  const { calls } = fakeHost(on)
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ key: 'answer-831' }))?.text).toBe('배포해도 될까요?')
+    // 질문은 결정 대기 카드에만.
+    expect(await ui.find({ key: 'answer-830' })).toBeUndefined()
+    await ui.press({ key: 'answer-831' })
+    await ui.unmount()
+  }
+  // 사람이 쓰던 글은 지우지 않는다(append).
+  expect(calls.fills).toEqual([
+    { text: 'n831 결정 답: ', mode: 'append' },
+    { text: 'n831 결정 답: ', mode: 'append' },
+  ])
+})
+
+test('입력창에 쓰던 글이 있으면 줄을 바꿔 그 뒤에 채운다', async ($, on) => {
+  const { calls } = fakeHost(on, { draft: '먼저 쓰던 말' })
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'answer-831' })
+  await ui.unmount()
+  expect(calls.fills).toEqual([{ text: '\nn831 결정 답: ', mode: 'append' }])
+})
+
+test('작업이 돌 때는 10초마다 읽는다', async ($, on) => {
+  const { calls, clock } = fakeHost(on)
+  await $.session.start(START)
+  await clock.settle()
+  expect(calls.ledgers).toHaveLength(1)
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(2)
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(3)
+})
+
+test('도는 작업이 없으면 2분마다 읽는다', async ($, on) => {
+  const { calls, clock } = fakeHost(on, { db: IDLE_DB })
+  await $.session.start(START)
+  await clock.settle()
+  expect(calls.ledgers).toHaveLength(1)
+  await clock.advance(110_000)
+  expect(calls.ledgers).toHaveLength(1)
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(2)
+  await clock.advance(110_000)
+  expect(calls.ledgers).toHaveLength(2)
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(3)
+})
+
+test('읽기가 실패해 지난 값이 남으면 읽은 시각을 호박색으로 보인다', async ($, on) => {
+  const { clock, state } = fakeHost(on)
+  await $.session.start(START)
+  await clock.settle()
+
+  const fresh = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await atColor(fresh)).toBe('subtle')
+  await fresh.unmount()
+
+  state.dbExit = 1
+  await clock.advance(10_000)
+  const stale = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await atColor(stale)).toBe('warning')
+  expect(await stale.find({ type: 'Text', text: /지난 값 표시 중/ })).toBeDefined()
+  await stale.unmount()
+})
+
+test('마지막으로 읽은 지 지금 간격의 두 배가 지나면 열려 있는 창의 읽은 시각이 호박색이 된다', async ($, on) => {
+  // 도는 작업이 있어 간격은 10초, 20초가 지나면 오래된 값.
+  const { calls, clock, state } = fakeHost(on)
+  await $.session.start(START)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await atColor(ui)).toBe('subtle')
+
+  // 다음 읽기들이 끝나지 않아 값은 그대로인 채 시간이 간다. 실패도 아직 없다.
+  state.isHeld = true
+  await clock.advance(20_000)
+  expect(await atColor(ui)).toBe('subtle')
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(4)
+  expect(await atColor(ui)).toBe('warning')
+  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
+
+  // 붙잡힌 읽기가 끝나면 다시 새 값이다.
+  state.release()
+  await clock.settle()
+  expect(await atColor(ui)).toBe('subtle')
+  await ui.unmount()
+})
+
+test('먼저 시작한 읽기가 늦게 끝나면 그 결과는 버린다', async ($, on) => {
+  const { calls, clock, state } = fakeHost(on)
+  await $.session.start(START)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+  // 10초의 읽기는 붙잡히고, 20초의 읽기가 10:43 으로 먼저 끝난다.
+  state.isHeld = true
+  await clock.advance(10_000)
+  state.isHeld = false
+  state.at = '10:43'
+  await clock.advance(10_000)
+  expect(await atColor(ui, '10:43')).toBe('subtle')
+  // 붙잡힌 10:42 의 읽기가 이제 끝나도 창은 10:43 이다.
+  state.release()
+  await clock.settle()
+  expect(await atColor(ui, '10:43')).toBe('subtle')
+  expect(await atColor(ui, '10:42')).toBeUndefined()
+
+  // 붙잡힌 읽기가 늦게 실패해도 새 값에 실패를 붙이지 않는다.
+  state.isHeld = true
+  state.dbExit = 1
+  await clock.advance(10_000)
+  state.isHeld = false
+  state.dbExit = 0
+  state.at = '10:44'
+  await clock.advance(10_000)
+  state.release()
+  await clock.settle()
+  expect(calls.ledgers).toHaveLength(5)
+  expect(await atColor(ui, '10:44')).toBe('subtle')
+  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
+
+  // 늦게 시작한 읽기가 먼저 실패해도, 먼저 시작해 나중에 끝난 읽기의 값은 받고 실패 표시는 둔다.
+  state.isHeld = true
+  state.at = '10:45'
+  await clock.advance(10_000)
+  state.isHeld = false
+  state.dbExit = 1
+  await clock.advance(10_000)
+  state.release()
+  await clock.settle()
+  expect(calls.ledgers).toHaveLength(7)
+  expect(await atColor(ui, '10:45')).toBe('warning')
+  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('도는 작업의 시계는 지금 시도가 시작한 때부터 재고, 시도가 없으면 시계를 보이지 않는다', async ($, on) => {
+  const db = {
+    ...DB,
+    projects: DB.projects.map((p) =>
+      p.id === 15
+        ? {
+            ...p,
+            tasks: [
+              ...p.tasks,
+              { id: 832, status: 'running', title: '막 받은 일', startedAt: null, question: null },
+            ],
+          }
+        : p,
+    ),
+  }
+  fakeHost(on, { db })
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 100 }, surface })
+    // 대기열에 든 01:00 이 아니라 시도가 시작한 01:30 부터: 12분.
+    expect((await ui.find({ type: 'Text', in: 'clock-830' }))?.text).toBe('12:00')
+    expect(await ui.find({ key: 'clock-832' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('최근 기록은 끝남·결정 요청·오류를 새것부터 보이고, 도는 작업이 없어도 보인다', async ($, on) => {
+  fakeHost(on, { db: IDLE_DB })
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = await textsOf(ui)
+  const recent = texts.slice(texts.indexOf('최근 기록'), texts.indexOf('프로젝트'))
+  expect(recent.filter((t) => /^n\d+$/.test(t))).toEqual(['n831', 'n825', 'n820', 'n815', 'n812'])
+  expect(recent.filter((t) => /^[✓◆✕] /.test(t))).toEqual([
+    '◆ 결정 요청',
+    '✕ 오류',
+    '✓ 끝남',
+    '✓ 끝남',
+    '◆ 결정 요청',
+  ])
+  expect(recent).toContain('10:41')
+  expect(texts).toContain('○ 쉬는 중')
   await ui.unmount()
 })

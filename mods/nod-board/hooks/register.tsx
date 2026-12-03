@@ -1,42 +1,53 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { atom, read, update } from 'claude-code'
 
-import type { Board, DueRow, HelperRow, ProjectRow, Snapshot, TaskRow } from '../types'
+import type { Board, DueRow, HelperRow, ProjectRow, RecentRow, Snapshot, TaskRow } from '../types'
 
 // nod open 이 오케스트레이터 세션을 띄울 때만 이 모드를 붙인다(--plugin-dir, src/settings.ts 의 openBoard).
 const PANE = 'nod-board'
 // PATH 의 nod. 장부는 nod 처럼 NOD_HOME, 없으면 ~/.nod 에 있다(src/ledger.ts 의 nodHome).
 const NOD = 'nod'
-const REFRESH_MS = 120_000
+// 작업이 돌 때와 쉴 때 읽는 간격. 마지막으로 읽은 지 지금 간격의 두 배가 지났으면 값이 오래됐다고 본다.
+const BUSY_MS = 10_000
+const IDLE_MS = 120_000
 const OVERDUE_SHOWN = 8
 
 const EMPTY: Board = { snapshot: null, error: null }
-// ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 지난 판이 남긴 값은 받지 않는다.
-const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-3' })
-// 접어 둔 프로젝트 id. 기본은 모두 펼침이라 새로 생긴 작업이 바로 보인다.
-const folded = atom({ plugin: 'nod-board', key: 'folded' } as const, [], { shape: 'folded-1' })
+// ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 작업에 startedAt·question, 스냅숏에
+// readAt·running·recent 가 붙고 decisions 가 수로 바뀌어 board-6(board-4·5 는 건너뛴다).
+// 지난 판이 남긴 값은 받지 않는다.
+const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-6' })
 
-const STATUS: Record<string, string> = {
-  queued: '대기열',
-  running: '도는 중',
-  needs_decision: '결정 대기',
-  error: '오류',
+// 작업 상태: 글리프·이름·색과 놓는 순서(사람이 손댈 것부터). 테마 색 이름이라 밝은·어두운 테마 모두에서 읽힌다.
+const STATUS: Record<string, { glyph: string; label: string; tone: string; order: number }> = {
+  needs_decision: { glyph: '◆', label: '결정 대기', tone: 'warning', order: 0 },
+  error: { glyph: '✕', label: '오류', tone: 'error', order: 1 },
+  running: { glyph: '◐', label: '도는 중', tone: 'suggestion', order: 2 },
+  queued: { glyph: '…', label: '대기열', tone: 'subtle', order: 3 },
 }
-// 테마 색 이름을 써서 밝은·어두운 테마 모두에서 읽히게 한다.
-const TONE: Record<string, string> = {
-  queued: 'subtle',
-  running: 'suggestion',
-  needs_decision: 'warning',
-  error: 'error',
-}
-// 칸 폭(글자 칸). 한글은 한 자에 두 칸이라 제목 칸을 넉넉히 둔다.
-const TITLE_W = 24
+const statusOf = (status: string) =>
+  STATUS[status] ?? { glyph: '·', label: status, tone: 'subtle', order: 4 }
+// 숫자 칸 폭(글자 칸).
 const NUM_W = 6
+// 작업 카드 한 장의 가장 좁은 폭. 이 폭으로 한 줄에 들어가는 장수까지만 카드로 그리고, 넘치면 한 줄씩 목록으로.
+const CARD_MIN = 22
+// 최근 기록의 종류(장부 notices 의 event).
+const KIND: Record<string, { glyph: string; label: string; tone: string }> = {
+  succeeded: { glyph: '✓', label: '끝남', tone: 'success' },
+  decision: { glyph: '◆', label: '결정 요청', tone: 'warning' },
+  error: { glyph: '✕', label: '오류', tone: 'error' },
+}
+const firstLine = (s: string) => s.trim().replace(/\n[\s\S]*/, '')
 
 // 장부는 읽기만 한다(-readonly). 세션 목록은 nod CLI 에 출력이 없어 표를 직접 읽는다.
 const SQL = `select json_object(
   'focus', (select count(*) from todos
             where focus = date('now', 'localtime') and status in ('inbox', 'next', 'waiting')),
+  -- nod ls 가 보이는 작업(gc 하지 않은 것) 가운데 도는 것과 결정을 기다리는 것. nod ls 는 작업마다
+  -- git 을 띄워 10초마다 부르기엔 무거워 여기서 센다.
+  'running', (select count(*) from tasks where status = 'running' and collected_at is null),
+  'decisions', (select count(*) from tasks
+                where status = 'needs_decision' and collected_at is null),
   'projects', json((select json_group_array(json_object(
     'id', p.id, 'title', p.title,
     'next', (select count(*) from todos t where t.project_id = p.id and t.status = 'next'),
@@ -53,15 +64,36 @@ const SQL = `select json_object(
                                          where n.name = s.name and n.role != 'project')
                            order by s.name) h)),
     -- 끝나지 않은 nod 작업(nod 의 UNFINISHED). 오류는 할 일이 아직 열린 것만 — 버린 일의 옛 오류는 뺀다.
-    'tasks', json((select json_group_array(json_object('id', k.id, 'status', k.status, 'title', d.title))
+    -- 시계는 지금 시도가 시작한 때부터, 결정 카드는 열린 결정의 질문을 보인다.
+    'tasks', json((select json_group_array(json_object(
+                     'id', k.id, 'status', k.status, 'title', d.title,
+                     'startedAt', (select a.started_at from attempts a
+                                   where a.task_id = k.id order by a.id desc limit 1),
+                     'question', (select dc.question from decisions dc
+                                  where dc.task_id = k.id and dc.answer is null
+                                  order by dc.id desc limit 1)))
                    from tasks k join todos d on d.id = k.todo_id
                    where d.project_id = p.id
                      and k.status in ('queued', 'running', 'needs_decision', 'error')
                      and (k.status != 'error' or d.status in ('inbox', 'next', 'waiting'))))))
-    from (select * from projects where status = 'active' order by id) p)))`
+    from (select * from projects where status = 'active' order by id) p)),
+  -- 최근 기록: 작업 끝남·오류(setStatus 가 남김)와 결정 요청(ask 가 남김). attempts 의 outcome 은
+  -- 차례(턴)마다 남아 검사 실패·착지로 이어진 작업도 끝난 것처럼 보이므로 notices 를 쓴다.
+  'recent', json((select json_group_array(json_object(
+      'id', r.id, 'kind', r.event, 'taskId', r.task_id, 'title', r.title, 'at', r.at))
+    from (select n.id, n.event, n.task_id,
+                 coalesce(d.title, substr(k.brief, 1, instr(k.brief || char(10), char(10)) - 1)) as title,
+                 case when date(n.created_at, 'localtime') = date('now', 'localtime')
+                      then strftime('%H:%M', n.created_at, 'localtime')
+                      else strftime('%m-%d', n.created_at, 'localtime') end as at
+          from notices n join tasks k on k.id = n.task_id left join todos d on d.id = k.todo_id
+          where n.event in ('succeeded', 'error', 'decision')
+          order by n.id desc limit 5) r)))`
 
 type DbResult = {
   focus: number
+  running: number
+  decisions: number
   projects: {
     id: number
     title: string
@@ -71,6 +103,7 @@ type DbResult = {
     helpers: { name: string; socket: string | null }[]
     tasks: TaskRow[]
   }[]
+  recent: RecentRow[]
 }
 type CheckTodo = { id: number; title: string; due: string | null; scheduled: string | null }
 type CheckResult = {
@@ -78,7 +111,6 @@ type CheckResult = {
   overdue: CheckTodo[]
   untold: { project: { id: number }; count: number }[]
 }
-type Task = { id: number; status: string }
 
 async function run($: EngineInterface, argv: string[]): Promise<string> {
   const ran = await $.process.run(argv)
@@ -111,18 +143,14 @@ async function ledgerPath($: EngineInterface): Promise<string> {
 }
 
 async function load($: EngineInterface): Promise<Snapshot> {
-  const [dbText, checkText, tasksText, at] = await Promise.all([
+  const [dbText, checkText, at, readAt] = await Promise.all([
     run($, ['/usr/bin/sqlite3', '-readonly', await ledgerPath($), SQL]),
     run($, [NOD, 'todo', 'check', '--json']),
-    run($, [NOD, 'ls', '--json']),
     run($, ['/bin/date', '+%H:%M']),
+    $.clock.now(),
   ])
   const db: DbResult = JSON.parse(dbText)
   const check: CheckResult = JSON.parse(checkText)
-  const tasks: Task[] = tasksText
-    .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line))
 
   const pids = db.projects
     .flatMap((p) => [...p.sockets, ...p.helpers.map((helper) => helper.socket)])
@@ -150,31 +178,66 @@ async function load($: EngineInterface): Promise<Snapshot> {
 
   return {
     at: at.trim(),
+    readAt,
     focus: db.focus,
     inbox: check.inbox,
-    decisions: tasks.filter((t) => t.status === 'needs_decision').map((t) => t.id),
+    running: db.running,
+    decisions: db.decisions,
     overdue,
     projects,
+    // json_group_array 가 하위 질의의 순서를 지킨다는 보장이 없어 다시 줄 세운다.
+    recent: db.recent.sort((a, b) => b.id - a.id),
   }
 }
 
+// 읽기는 앞의 것이 끝나기 전에 또 시작될 수 있다(10초 간격, /nod-board). 시작한 순번(started)을
+// 매겨, 창에 쓴 값(valueAt)보다 먼저 시작한 읽기가 늦게 끝나면 그 결과는 버린다. 실패는 따로
+// 센다(errorAt): 늦게 시작한 읽기가 먼저 실패해도 먼저 시작한 읽기의 값은 받고, 실패 표시는 둔다.
+let started = 0
+let valueAt = 0
+let errorAt = 0
+
 async function refresh($: EngineInterface): Promise<void> {
+  const mine = ++started
   try {
     const snapshot = await load($)
-    await update($, board, () => ({ snapshot, error: null }))
+    if (mine < valueAt) return
+    valueAt = mine
+    const isAfterError = mine > errorAt
+    await update($, board, (prev) => ({ snapshot, error: isAfterError ? null : prev.error }))
   } catch (error) {
+    if (mine < valueAt || mine < errorAt) return
+    errorAt = mine
     // 지난 값은 두고 실패를 창에 그대로 보인다.
     const message = error instanceof Error ? error.message : String(error)
     await update($, board, (prev) => ({ ...prev, error: message }))
   }
 }
 
+// 마지막으로 읽기 시작한 때. 쉴 때의 간격을 이것으로 잰다.
+let tried = 0
+
+async function reload($: EngineInterface): Promise<void> {
+  tried = await $.clock.now()
+  await refresh($)
+}
+
+// 시계는 BUSY_MS 마다 울리고, 도는 작업이 없으면 IDLE_MS 가 지났을 때만 읽는다.
+// 시계가 조금 일찍 울려도 한 번 거르지 않게 반 칸 여유를 둔다.
+async function tick($: EngineInterface): Promise<void> {
+  // 읽기가 걸려 값이 바뀌지 않아도 창을 다시 그려, 읽은 지 오래된 것을 호박색으로 보이게 한다.
+  $.ui.invalidate('ui.render')
+  const [{ snapshot }, now] = await Promise.all([read($, board), $.clock.now()])
+  if ((snapshot?.running ?? 0) === 0 && now - tried < IDLE_MS - BUSY_MS / 2) return
+  await reload($)
+}
+
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'nod-board', description: 'nod 장부 창을 열고 새로 읽는다' })
     void $.ui.open({ id: PANE, title: 'nod' })
-    void refresh($)
-    $.clock.every(REFRESH_MS, () => void refresh($))
+    void reload($)
+    $.clock.every(BUSY_MS, () => void tick($))
 
     return next(e)
   })
@@ -182,7 +245,7 @@ export const register: Register = (on) => {
   on('command.run', { command: 'nod-board' }, async ($, e) => {
     // 오른쪽 자리는 창 하나만 앞에 보이고 나머지는 탭으로 뒤에 깔린다. focus 로 nod 창을 앞으로 올린다.
     const opened = await $.ui.open({ id: PANE, title: 'nod', focus: true })
-    await refresh($)
+    await reload($)
     const isShown = (await $.ui.panes()).some((pane) => pane.id === PANE && pane.isShown)
     // 터미널은 전체 화면이고 110칸 이상일 때만 창을 오른쪽에 붙이고, 그 밖에는 입력창 위에 둔다.
     const { isFullscreen, columns } = e.presentation
@@ -196,11 +259,12 @@ export const register: Register = (on) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const { snapshot, error } = await read($, board)
-    const closed = await read($, folded)
-    const toggle = (id: number) =>
-      update($, folded, (ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
+    const els = $.ui.resolve(e)
+    const { Box, Button, Text } = els
+    // 터미널·데스크톱은 화면 쪽 모듈(Client)로 연결선과 시계를 움직인다. 없는 곳은 멈춘 그림으로.
+    const hasClient = 'Client' in els
+    const W = Math.max(24, e.props.bodyColumns)
+    const [{ snapshot, error }, now] = await Promise.all([read($, board), $.clock.now()])
 
     if (snapshot === null) {
       return (
@@ -212,46 +276,240 @@ export const register: Register = (on) => {
     }
 
     const s = snapshot
-    // 숫자는 굵게, 이름은 흐리게. 0 이면 숫자도 흐리게 두고, 챙길 것만 색을 입힌다.
-    const stat = (label: string, value: number, tone: string) => (
-      <Text>
-        <Text bold color={value > 0 ? tone : 'subtle'}>
-          {value}
+    const tasks = s.projects
+      .flatMap((p) => p.tasks.map((t) => ({ ...t, project: p })))
+      .sort((a, b) => statusOf(a.status).order - statusOf(b.status).order)
+    const isFlowing = s.running > 0
+    // 읽기가 실패해 지난 값이 남았거나, 마지막으로 읽은 지 지금 간격의 두 배가 지났으면 오래된 값이다.
+    const isStale = error !== null || now - s.readAt > 2 * (isFlowing ? BUSY_MS : IDLE_MS)
+    // 결정 카드를 누르면 채팅 입력창에 답의 머리말을 채운다. 사람이 쓰던 글은 두고 끝에 붙이고
+    // (append), 쓰던 글이 있으면 줄을 바꿔 그 글에 붙지 않게 한다.
+    const answer = async (id: number) => {
+      const { text } = await $.prompt.read()
+      const sep = text === '' || text.endsWith('\n') ? '' : '\n'
+      await $.prompt.fill({ text: `${sep}n${id} 결정 답: `, mode: 'append' })
+    }
+    const question = (t: TaskRow, wrap: 'wrap' | 'truncate-end') => (
+      <Button key={`answer-${t.id}`} plain onPress={() => answer(t.id)}>
+        <Text color="warning" wrap={wrap}>
+          {t.question === null ? '답하기' : firstLine(t.question)}
         </Text>
-        <Text color="subtle"> {label}</Text>
-      </Text>
+      </Button>
     )
+
+    // 패널 사이 연결선: 작업이 도는 동안만 점이 흐른다. marks 는 카드 가운데로 내려가는 갈래.
+    const rail = (key: string, marks: number[] = [], isMerge = false) =>
+      hasClient ? (
+        <els.Client
+          key={key}
+          module="./rail.tsx"
+          width={W}
+          height={1}
+          props={{
+            active: isFlowing,
+            width: W,
+            color: 'suggestion',
+            dim: 'subtle',
+            marks,
+            isMerge,
+          }}
+        />
+      ) : (
+        <Text color="subtle">{'─'.repeat(W)}</Text>
+      )
+    // 도는 작업의 시계. 지금 시도가 없으면 그리지 않고, 시각을 읽지 못하면 대시.
+    const clock = (key: string, startedAt: string | null) => {
+      if (startedAt === null) return null
+      const since = Date.parse(startedAt)
+      if (Number.isNaN(since)) return <Text color="subtle">—</Text>
+      return hasClient ? (
+        <els.Client key={key} module="./elapsed.tsx" props={{ since, now, color: 'subtle' }} />
+      ) : (
+        <Text color="subtle">{Math.floor((now - since) / 60_000)}분</Text>
+      )
+    }
     const num = (value: number, tone?: string) => (
-      <Box width={NUM_W} justifyContent="flex-end">
+      <Box width={NUM_W} flexShrink={0} justifyContent="flex-end">
         <Text color={tone}>{value}</Text>
       </Box>
     )
     const dot = (isLive: boolean) => (
-      <Box width={2}>
+      <Box width={2} flexShrink={0}>
         <Text color={isLive ? 'success' : 'inactive'}>{isLive ? '●' : '○'}</Text>
       </Box>
     )
 
-    return (
-      <Box flexDirection="column">
+    // ---- nod: 상태와 숫자 요약. 라벨은 흐리게, 숫자는 굵게, 0 이면 숫자도 흐리게.
+    const stats = [
+      { label: '집중', value: s.focus, tone: 'success' },
+      { label: '받은 일함', value: s.inbox, tone: 'text' },
+      { label: '마감 지남', value: s.overdue.length, tone: 'error' },
+      { label: '결정', value: s.decisions, tone: 'warning' },
+    ]
+    const mainPanel = (
+      <Box flexDirection="column" borderStyle="round" borderColor="claude" paddingX={1}>
         <Box justifyContent="space-between">
-          <Text bold>nod 장부</Text>
-          <Text color="subtle">{s.at} 기준</Text>
+          <Text bold color="claude">
+            nod 장부
+          </Text>
+          <Text>
+            <Text color={isFlowing ? 'suggestion' : 'inactive'}>
+              {isFlowing ? `● ${s.running} 도는 중` : '○ 쉬는 중'}
+            </Text>
+            <Text color={isStale ? 'warning' : 'subtle'}> · {s.at}</Text>
+          </Text>
         </Box>
-        <Box gap={3} marginTop={1}>
-          {stat('오늘 집중', s.focus, 'success')}
-          {stat('마감 지남', s.overdue.length, 'error')}
-          {stat('받은 일함', s.inbox, 'text')}
-          {stat('열린 결정', s.decisions.length, 'warning')}
+        <Box columnGap={3} flexWrap="wrap">
+          {stats.map((stat) => (
+            <Text>
+              <Text color="subtle">{stat.label} </Text>
+              <Text bold color={stat.value > 0 ? stat.tone : 'subtle'}>
+                {stat.value}
+              </Text>
+            </Text>
+          ))}
         </Box>
-        {s.decisions.length > 0 && (
-          <Text color="warning">결정 대기 {s.decisions.map((id) => `n${id}`).join('  ')}</Text>
-        )}
         {error !== null && <Text color="error">⚠ 읽기 실패(지난 값 표시 중): {error}</Text>}
+      </Box>
+    )
 
-        <Box marginTop={1}>
-          <Box width={TITLE_W + 2}>
-            <Text bold>프로젝트</Text>
+    // ---- 작업: 한 줄에 들어가면 카드, 넘치면 한 줄씩 목록. 결정 대기·오류가 먼저 온다.
+    // 카드 폭·갈래 자리·목록으로 바꾸는 배치는 claude-flightdeck(MIT, ../LICENSE-claude-flightdeck)를 옮겨 고쳤다.
+    const fit = Math.max(1, Math.floor((W + 1) / (CARD_MIN + 1)))
+    const cardW = Math.floor((W - (tasks.length - 1)) / Math.max(1, tasks.length))
+    const centers = tasks.map((_, i) => i * (cardW + 1) + Math.floor(cardW / 2))
+    const cards = (
+      <Box columnGap={1}>
+        {tasks.map((t) => {
+          const st = statusOf(t.status)
+          return (
+            <Box
+              flexDirection="column"
+              borderStyle="round"
+              borderColor={t.status === 'queued' ? 'suggestion' : st.tone}
+              borderDimColor={t.status === 'queued'}
+              paddingX={1}
+              width={cardW}
+            >
+              <Text bold maxLines={2}>
+                {t.title}
+              </Text>
+              <Box justifyContent="space-between" columnGap={1}>
+                <Box flexShrink={1}>
+                  <Text color="subtle" wrap="truncate-end">
+                    p{t.project.id} {t.project.title}
+                  </Text>
+                </Box>
+                <Text color="subtle">n{t.id}</Text>
+              </Box>
+              <Box justifyContent="space-between">
+                <Text color={st.tone}>
+                  {st.glyph} {st.label}
+                </Text>
+                {t.status === 'running' && clock(`clock-${t.id}`, t.startedAt)}
+              </Box>
+              {t.status === 'needs_decision' && question(t, 'wrap')}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+    const taskList = (
+      <Box
+        flexDirection="column"
+        borderStyle="round"
+        borderColor="suggestion"
+        borderDimColor={!isFlowing}
+        paddingX={1}
+      >
+        <Text>
+          <Text bold color="suggestion">
+            작업
+          </Text>
+          <Text color="subtle"> {tasks.length}</Text>
+        </Text>
+        {tasks.map((t) => {
+          const st = statusOf(t.status)
+          return (
+            <Box flexDirection="column">
+              <Box>
+                <Box width={2} flexShrink={0}>
+                  <Text color={st.tone}>{st.glyph}</Text>
+                </Box>
+                <Box width={6} flexShrink={0}>
+                  <Text color="subtle">n{t.id}</Text>
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text wrap="truncate-end">{t.title}</Text>
+                </Box>
+                <Box flexShrink={0} marginLeft={1}>
+                  <Text color="subtle">p{t.project.id}</Text>
+                </Box>
+                {t.status === 'running' && t.startedAt !== null && (
+                  <Box flexShrink={0} marginLeft={1}>
+                    {clock(`clock-${t.id}`, t.startedAt)}
+                  </Box>
+                )}
+              </Box>
+              {t.status === 'needs_decision' && (
+                <Box paddingLeft={2}>{question(t, 'truncate-end')}</Box>
+              )}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+    const flow =
+      tasks.length === 0
+        ? [rail('link')]
+        : tasks.length <= fit
+          ? [rail('fan-out', centers), cards, rail('merge', centers, true)]
+          : [rail('link'), taskList, rail('link-2')]
+
+    // ---- 최근 기록: 작업 끝남·결정 요청·오류를 새것부터. 도는 작업이 없어도 늘 그린다.
+    const recentPanel = (
+      <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
+        <Text bold>최근 기록</Text>
+        {s.recent.length === 0 && <Text color="subtle">아직 없음</Text>}
+        {s.recent.map((r) => {
+          const kind = KIND[r.kind] ?? { glyph: '·', label: r.kind, tone: 'subtle' }
+          return (
+            <Box>
+              <Box width={6} flexShrink={0}>
+                <Text color="subtle">{r.at}</Text>
+              </Box>
+              <Box width={12} flexShrink={0}>
+                <Text color={kind.tone}>
+                  {kind.glyph} {kind.label}
+                </Text>
+              </Box>
+              <Box width={6} flexShrink={0}>
+                <Text color="subtle">n{r.taskId}</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1}>
+                <Text wrap="truncate-end">{r.title}</Text>
+              </Box>
+            </Box>
+          )
+        })}
+      </Box>
+    )
+
+    // ---- 프로젝트: 작업 줄은 위 카드에 있으니 여기는 글리프 개수로만 요약한다.
+    const projectPanel = (
+      <Box
+        flexDirection="column"
+        borderStyle="round"
+        borderColor="subtle"
+        paddingX={1}
+        marginTop={1}
+      >
+        <Box>
+          <Box flexGrow={1}>
+            <Text>
+              <Text bold>프로젝트</Text>
+              <Text color="subtle"> {s.projects.length}</Text>
+            </Text>
           </Box>
           <Box width={NUM_W} justifyContent="flex-end">
             <Text color="subtle">next</Text>
@@ -261,73 +519,75 @@ export const register: Register = (on) => {
           </Box>
         </Box>
         {s.projects.map((p) => {
-          const isOpen = !closed.includes(p.id)
           // 세션이 없고 챙길 것도 없는 줄은 흐리게 둬서 눈이 가야 할 줄만 서게 한다.
           const isQuiet = !p.isLive && p.untold === 0 && p.tasks.length === 0 && p.next > 0
           const tone = isQuiet ? 'subtle' : undefined
+          const kinds = [...new Set(p.tasks.map((t) => t.status))].sort(
+            (a, b) => statusOf(a).order - statusOf(b).order,
+          )
           return (
             <Box flexDirection="column">
               <Box>
                 {dot(p.isLive)}
-                <Box width={TITLE_W}>
+                <Box flexShrink={1}>
                   <Text wrap="truncate-end" color={tone}>
                     <Text color="subtle">p{p.id}</Text> {p.title}
                   </Text>
                 </Box>
-                {num(p.next, p.next === 0 ? 'warning' : tone)}
-                {num(p.waiting, tone)}
-                <Box marginLeft={2} gap={2}>
+                <Box flexShrink={0} marginLeft={2} columnGap={2}>
                   {p.untold > 0 && <Text color="error">못 전한 말 {p.untold}</Text>}
                   {p.next === 0 && <Text color="warning">다음 행동 없음</Text>}
-                  {/* 작업 묶음만 누를 수 있다. 누르면 그 프로젝트의 작업 줄을 접거나 편다. */}
-                  {p.tasks.length > 0 && (
-                    <Button key={`p${p.id}`} plain onPress={() => toggle(p.id)}>
-                      <Text color="suggestion">
-                        {isOpen ? '▾' : '▸'} 작업 {p.tasks.length}
-                      </Text>
-                    </Button>
-                  )}
+                  {kinds.map((status) => (
+                    <Text color={statusOf(status).tone}>
+                      {statusOf(status).glyph}
+                      {p.tasks.filter((t) => t.status === status).length}
+                    </Text>
+                  ))}
                 </Box>
+                <Box flexGrow={1} />
+                {num(p.next, p.next === 0 ? 'warning' : tone)}
+                {num(p.waiting, tone ?? 'subtle')}
               </Box>
-              {/* 보조 세션은 접기와 상관없이 프로젝트 줄 바로 아래에 보인다. */}
               {/* JSX 가 h 로 그려서 변수 이름을 h 로 두지 않는다. */}
               {p.helpers.map((helper) => (
                 <Box paddingLeft={2}>
                   {dot(helper.isLive)}
-                  <Box flexGrow={1} flexShrink={1}>
-                    <Text wrap="truncate-end">{helper.name}</Text>
+                  <Box flexShrink={1}>
+                    <Text wrap="truncate-end" color={helper.isLive ? undefined : 'subtle'}>
+                      {helper.name}
+                    </Text>
                   </Box>
+                  <Text color="subtle"> 보조</Text>
                 </Box>
               ))}
-              {isOpen &&
-                p.tasks.map((t, i) => (
-                  <Box paddingLeft={2}>
-                    <Text color="subtle">{i === p.tasks.length - 1 ? '└ ' : '├ '}</Text>
-                    <Box width={10}>
-                      <Text color={TONE[t.status] ?? 'subtle'}>{STATUS[t.status] ?? t.status}</Text>
-                    </Box>
-                    <Box width={7}>
-                      <Text color="subtle">n{t.id}</Text>
-                    </Box>
-                    <Box flexGrow={1} flexShrink={1}>
-                      <Text wrap="truncate-end">{t.title}</Text>
-                    </Box>
-                  </Box>
-                ))}
             </Box>
           )
         })}
+      </Box>
+    )
 
-        <Box marginTop={1}>
-          <Text bold>마감 지남</Text>
-        </Box>
-        {s.overdue.length === 0 && <Text color="subtle">없음</Text>}
+    // ---- 마감 지남: 없으면 패널째 자리를 차지하지 않는다.
+    const overduePanel = s.overdue.length > 0 && (
+      <Box
+        flexDirection="column"
+        borderStyle="round"
+        borderColor="error"
+        borderDimColor
+        paddingX={1}
+        marginTop={1}
+      >
+        <Text>
+          <Text bold color="error">
+            마감 지남
+          </Text>
+          <Text color="subtle"> {s.overdue.length}</Text>
+        </Text>
         {s.overdue.slice(0, OVERDUE_SHOWN).map((t) => (
           <Box>
-            <Box width={7}>
+            <Box width={7} flexShrink={0}>
               <Text color="error">{t.day || '--'}</Text>
             </Box>
-            <Box width={7}>
+            <Box width={7} flexShrink={0}>
               <Text color="subtle">t{t.id}</Text>
             </Box>
             <Box flexGrow={1} flexShrink={1}>
@@ -338,10 +598,19 @@ export const register: Register = (on) => {
         {s.overdue.length > OVERDUE_SHOWN && (
           <Text color="subtle">외 {s.overdue.length - OVERDUE_SHOWN}건</Text>
         )}
+      </Box>
+    )
 
-        <Box marginTop={1}>
+    return (
+      <Box flexDirection="column">
+        {mainPanel}
+        {flow}
+        {recentPanel}
+        {projectPanel}
+        {overduePanel}
+        <Box justifyContent="flex-end">
           <Text color="subtle">
-            ● 세션 열림 ○ 세션 없음 · 들여 쓴 ●○ 줄은 보조 세션 · 작업 묶음을 누르면 접고 폅니다
+            ● 세션 열림 ○ 없음 · ◆ 결정(질문을 누르면 답 쓰기) ✕ 오류 ◐ 도는 중 … 대기열
           </Text>
         </Box>
       </Box>
