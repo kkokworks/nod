@@ -26,7 +26,12 @@ const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
 const NOW = Date.parse('2026-12-03T01:42:00.000Z')
 
 const DB = {
-  focus: 3,
+  // 오늘 집중: 장부가 준 순서와 상관없이 번호 순으로 보인다.
+  focus: [
+    { id: 1210, title: '자료 읽기', projectId: null },
+    { id: 1201, title: '초안 쓰기', projectId: 15 },
+    { id: 1205, title: '답장 보내기', projectId: 13 },
+  ],
   running: 1,
   // 프로젝트 카드에 없는 결정도 센다.
   decisions: 2,
@@ -95,8 +100,8 @@ const IDLE_DB = {
 const CHECK = JSON.stringify({
   inbox: 2,
   overdue: [
-    { id: 1150, title: '나중 마감', due: '2026-11-28', scheduled: null },
-    { id: 1030, title: '먼저 마감', due: '2026-11-27', scheduled: null },
+    { id: 1150, title: '나중 마감', projectId: null, due: '2026-11-28', scheduled: null },
+    { id: 1030, title: '먼저 마감', projectId: 15, due: '2026-11-27', scheduled: null },
   ],
   untold: [{ project: { id: 13 }, count: 1 }],
 })
@@ -231,10 +236,12 @@ test('nod 패널에 상태와 숫자 요약, 넓은 창에는 작업 카드(결�
     // 프로젝트 줄은 작업을 글리프 개수로만.
     expect(texts).toContain('◆1')
     expect(texts).toContain('◐1')
-    // 마감 지남은 오래된 것부터. 최근 기록에도 날짜가 있어 그 패널 제목부터 본다.
+    // 마감 지남은 오래된 것부터, 프로젝트가 있으면 p<번호>. 최근 기록에도 날짜가, 오늘 집중에도
+    // 할 일 번호가 있어 그 패널 제목부터 본다.
     const due = texts.slice(texts.lastIndexOf('마감 지남'))
     expect(due.find((t) => /^\d\d-\d\d$/.test(t))).toBe('11-27')
-    expect((await ui.find({ type: 'Text', text: /^t\d+/ }))?.text).toBe('t1030')
+    expect(due.filter((t) => /^t\d+$/.test(t))).toEqual(['t1030', 't1150'])
+    expect(due.filter((t) => /^p\d+$/.test(t))).toEqual(['p15'])
     // 도는 작업이 있어도 최근 기록 패널이 있다.
     expect(texts).toContain('최근 기록')
     await ui.unmount()
@@ -290,7 +297,107 @@ test('마감 지난 것이 없으면 그 패널은 그리지 않는다', async (
   // 요약의 「마감 지남 0」 은 남고, 패널 제목 「마감 지남」 은 없다.
   expect(texts).toContain('마감 지남 0')
   expect(texts).not.toContain('마감 지남')
-  expect(await ui.find({ type: 'Text', text: /^t\d+/ })).toBeUndefined()
+  // 할 일 번호는 오늘 집중의 것뿐이다.
+  expect(texts.filter((t) => /^t\d+$/.test(t))).toEqual(['t1201', 't1205', 't1210'])
+  await ui.unmount()
+})
+
+test('오늘 집중 패널은 마감 지남 위에 할 일을 번호 순으로 t<번호>·제목·p<프로젝트>로 보인다', async ($, on) => {
+  fakeHost(on)
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const texts = await textsOf(ui)
+    expect(texts).toContain('오늘 집중 3')
+    // 오늘 집중 패널에서 마감 지남 패널 제목까지: 비면 순서가 틀린 것이다.
+    const focus = texts.slice(texts.indexOf('오늘 집중'), texts.lastIndexOf('마감 지남'))
+    expect(focus.filter((t) => /^t\d+$/.test(t))).toEqual(['t1201', 't1205', 't1210'])
+    expect(focus.filter((t) => ['초안 쓰기', '답장 보내기', '자료 읽기'].includes(t))).toEqual([
+      '초안 쓰기',
+      '답장 보내기',
+      '자료 읽기',
+    ])
+    // 프로젝트가 없는 t1210 은 p 칸이 없다.
+    expect(focus.filter((t) => /^p\d+$/.test(t))).toEqual(['p15', 'p13'])
+    // 오늘 집중에는 날짜 칸이 없다.
+    expect(focus.filter((t) => /^\d\d-\d\d$/.test(t))).toEqual([])
+    await ui.unmount()
+  }
+})
+
+test('오늘 집중이 없으면 그 패널은 그리지 않는다', async ($, on) => {
+  fakeHost(on, { db: { ...DB, focus: [] } })
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = await textsOf(ui)
+  expect(texts).toContain('집중 0')
+  expect(texts).not.toContain('오늘 집중')
+  // 할 일 번호는 마감 지남의 것뿐이다.
+  expect(texts.filter((t) => /^t\d+$/.test(t))).toEqual(['t1030', 't1150'])
+  await ui.unmount()
+})
+
+test('오늘 집중과 마감 지남은 8줄까지 보이고 나머지는 「외 N건」으로 센다', async ($, on) => {
+  const focus = Array.from({ length: 11 }, (_, i) => ({
+    id: 1300 + i,
+    title: `집중 할 일 ${i + 1}`,
+    projectId: null,
+  }))
+  const overdue = Array.from({ length: 9 }, (_, i) => ({
+    id: 1400 + i,
+    title: `마감 할 일 ${i + 1}`,
+    projectId: null,
+    due: `2026-11-${10 + i}`,
+    scheduled: null,
+  }))
+  fakeHost(on, {
+    db: { ...DB, focus },
+    check: JSON.stringify({ inbox: 0, overdue, untold: [] }),
+  })
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = await textsOf(ui)
+  // 머리 줄의 수는 목록 전체의 길이.
+  expect(texts).toContain('집중 11')
+  expect(texts).toContain('마감 지남 9')
+  const shown = texts.filter((t) => /^t\d+$/.test(t))
+  expect(shown.filter((t) => t.startsWith('t13'))).toHaveLength(8)
+  expect(shown.filter((t) => t.startsWith('t14'))).toHaveLength(8)
+  expect(texts.filter((t) => /^외 \d+건$/.test(t))).toEqual(['외 3건', '외 1건'])
+  await ui.unmount()
+})
+
+test('가장 좁은 창에서는 할 일 줄의 p 칸을 빼고, 제목만 잘리며 번호·날짜 칸은 줄지 않는다', async ($, on) => {
+  fakeHost(on)
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  // 창 폭은 24칸 밑으로 내려가지 않는다(W). 시험 키트는 칠하지 않아 줄의 모양(속성)으로 본다.
+  const ui = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, bodyColumns: 10 },
+    surface: 'terminal',
+  })
+  expect((await ui.find({ type: 'Text', text: '초안 쓰기' }))?.props.wrap).toBe('truncate-end')
+  // 줄은 그 번호를 품은 Box 가운데 칸이 여럿인 가장 안쪽 것.
+  const row = async (id: string) =>
+    (await ui.findAll({ type: 'Box', text: id })).findLast((b) => b.children.length > 1)
+  const shrinks = (b: { children: unknown[] } | undefined) =>
+    ((b?.children ?? []) as { props: Record<string, unknown> }[]).map((c) => c.props.flexShrink)
+  // 프로젝트가 있는 할 일도 p 칸이 없다. 날짜·t 칸은 줄지 않고(flexShrink 0) 제목 칸만 줄어든다.
+  const focusRow = await row('t1201')
+  expect(focusRow?.text).toBe('t1201초안 쓰기')
+  expect(focusRow?.props.flexWrap).toBeUndefined()
+  expect(shrinks(focusRow)).toEqual([0, 1])
+  const dueRow = await row('t1030')
+  expect(dueRow?.text).toBe('11-27t1030먼저 마감')
+  expect(shrinks(dueRow)).toEqual([0, 0, 1])
   await ui.unmount()
 })
 

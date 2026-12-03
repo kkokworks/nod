@@ -3,9 +3,10 @@ import { afterAll, expect, setSystemTime, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDirs } from '../test/tmp'
+import { localDay } from './days'
 import { Ledger, type NewTask } from './ledger'
 import { BOARD } from './settings'
-import { Todos } from './todos'
+import { type TodoEdit, Todos } from './todos'
 
 // The nod-board mod (mods/nod-board) reads the ledger with one SQL statement of its own, which its
 // own tests (claude plugin test) only fake. This runs it on a ledger nod built, as the mod does:
@@ -27,6 +28,7 @@ const brief = (text: string): NewTask => ({
 })
 
 type Board = {
+  focus: { id: number; title: string; projectId: number | null }[]
   running: number
   decisions: number
   projects: {
@@ -113,4 +115,49 @@ test("the board's SQL counts running and waiting tasks, reads each card's curren
   expect(recent.slice(0, 4).every((r) => /^\d\d:\d\d$/.test(r.at))).toBe(true)
   // The day in this machine's time zone, as sqlite3 reads it.
   expect(recent[4]?.at).toBe(`${pad(longAgo.getMonth() + 1)}-${pad(longAgo.getDate())}`)
+})
+
+test("the board's SQL lists today's focus: open todos picked for today, with their project, as many as the count it replaced", () => {
+  const home = tmp.make('nod-board-')
+  const ledger = new Ledger(home)
+  const todos = new Todos(ledger)
+  const p = todos.addProject({ title: 'Site', outcome: null }, 'human')
+  const add = (title: string, ...edits: TodoEdit[]) => {
+    const { todo } = todos.capture(
+      { title, notes: null, source: 'cli', sourceKey: null, url: null },
+      'human',
+    )
+    for (const edit of edits) todos.set(todo.id, edit, 'human')
+    return todo.id
+  }
+  const inbox = add('Read the notes', { focus: 'today' })
+  const next = add('Write the draft', { status: 'next', projectId: p.id, focus: 'today' })
+  const waiting = add('Hear back', { status: 'waiting', waitingOn: 'a reviewer', focus: 'today' })
+  // Not today's focus: picked for another day, done, put off, or never picked.
+  add('Picked before', { status: 'next', focus: '2020-01-01' })
+  add('Done already', { status: 'next', focus: 'today' }, { status: 'done' })
+  add('Some other time', { status: 'someday', focus: 'today' })
+  add('Not picked', { status: 'next' })
+
+  const db = new Database(join(home, 'nod.db'), { readonly: true })
+  const board: Board = JSON.parse(String(db.query(SQL).values()[0]?.[0]))
+  // The count the head line showed before it was this list's length.
+  const counted = db
+    .query(
+      `select count(*) from todos
+       where focus = date('now', 'localtime') and status in ('inbox', 'next', 'waiting')`,
+    )
+    .values()[0]?.[0]
+  db.close()
+
+  const focus = board.focus.sort((a, b) => a.id - b.id)
+  expect(focus).toEqual([
+    { id: inbox, title: 'Read the notes', projectId: null },
+    { id: next, title: 'Write the draft', projectId: p.id },
+    { id: waiting, title: 'Hear back', projectId: null },
+  ])
+  expect(focus).toHaveLength(Number(counted))
+  // None is due or scheduled, so nod today, which shows a todo in its first group only, shows the
+  // same todos as the day's focus, in this machine's time zone.
+  expect(todos.day(localDay(new Date())).focus.map((t) => t.id)).toEqual(focus.map((t) => t.id))
 })
