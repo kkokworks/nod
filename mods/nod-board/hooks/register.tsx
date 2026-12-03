@@ -14,8 +14,9 @@ const OVERDUE_SHOWN = 8
 
 const EMPTY: Board = { snapshot: null, error: null }
 // ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 작업에 startedAt·question, 스냅숏에
-// readAt·running·recent 가 붙어 board-5(board-4 는 건너뛴다). 지난 판이 남긴 값은 받지 않는다.
-const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-5' })
+// readAt·running·recent 가 붙고 decisions 가 수로 바뀌어 board-6(board-4·5 는 건너뛴다).
+// 지난 판이 남긴 값은 받지 않는다.
+const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-6' })
 
 // 작업 상태: 글리프·이름·색과 놓는 순서(사람이 손댈 것부터). 테마 색 이름이라 밝은·어두운 테마 모두에서 읽힌다.
 const STATUS: Record<string, { glyph: string; label: string; tone: string; order: number }> = {
@@ -190,20 +191,23 @@ async function load($: EngineInterface): Promise<Snapshot> {
 }
 
 // 읽기는 앞의 것이 끝나기 전에 또 시작될 수 있다(10초 간격, /nod-board). 시작한 순번(started)을
-// 매겨, 창에 쓴 것(shown)보다 먼저 시작한 읽기가 늦게 끝나면 그 결과는 버린다.
+// 매겨, 창에 쓴 값(valueAt)보다 먼저 시작한 읽기가 늦게 끝나면 그 결과는 버린다. 실패는 따로
+// 센다(errorAt): 늦게 시작한 읽기가 먼저 실패해도 먼저 시작한 읽기의 값은 받고, 실패 표시는 둔다.
 let started = 0
-let shown = 0
+let valueAt = 0
+let errorAt = 0
 
 async function refresh($: EngineInterface): Promise<void> {
   const mine = ++started
   try {
     const snapshot = await load($)
-    if (mine < shown) return
-    shown = mine
-    await update($, board, () => ({ snapshot, error: null }))
+    if (mine < valueAt) return
+    valueAt = mine
+    const isAfterError = mine > errorAt
+    await update($, board, (prev) => ({ snapshot, error: isAfterError ? null : prev.error }))
   } catch (error) {
-    if (mine < shown) return
-    shown = mine
+    if (mine < valueAt || mine < errorAt) return
+    errorAt = mine
     // 지난 값은 두고 실패를 창에 그대로 보인다.
     const message = error instanceof Error ? error.message : String(error)
     await update($, board, (prev) => ({ ...prev, error: message }))

@@ -434,6 +434,19 @@ test('먼저 시작한 읽기가 늦게 끝나면 그 결과는 버린다', asyn
   expect(calls.ledgers).toHaveLength(5)
   expect(await atColor(ui, '10:44')).toBe('subtle')
   expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
+
+  // 늦게 시작한 읽기가 먼저 실패해도, 먼저 시작해 나중에 끝난 읽기의 값은 받고 실패 표시는 둔다.
+  state.isHeld = true
+  state.at = '10:45'
+  await clock.advance(10_000)
+  state.isHeld = false
+  state.dbExit = 1
+  await clock.advance(10_000)
+  state.release()
+  await clock.settle()
+  expect(calls.ledgers).toHaveLength(7)
+  expect(await atColor(ui, '10:45')).toBe('warning')
+  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeDefined()
   await ui.unmount()
 })
 
