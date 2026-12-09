@@ -388,11 +388,11 @@ const USAGE = `usage:
                                    every nod command and tick restarts the workers that run as
                                    another account than the current one, as nod restart does
   nod compact [on | off]           whether the Claude Code nod starts (workers, nod open) compacts
-                                   at ${AUTOCOMPACT_PCT}% of its window (on, the default) or when
-                                   Claude Code would on its own (off). CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-                                   set in the shell or Claude Code's settings wins either way.
-                                   Workers running now take a change when their Claude Code starts
-                                   again (nod restart)
+                                   at ${AUTOCOMPACT_PCT}% of its window (on, the default) or when Claude Code
+                                   would on its own (off). CLAUDE_AUTOCOMPACT_PCT_OVERRIDE set in
+                                   the shell or Claude Code's settings wins either way. Workers
+                                   running now take a change when their Claude Code starts again
+                                   (nod restart)
   nod hook stop|notification|permission|prompt|inbox|ask
                                    called by Claude Code hooks in worker sessions, and (inbox, ask)
                                    in the sessions nod open opens. ask refuses a question dialog
