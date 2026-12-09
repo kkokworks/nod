@@ -16,10 +16,11 @@ import { socketsDir } from './place'
 // and 699,430 tokens; at 10, the turn went on after compacting, in the same session.
 export const AUTOCOMPACT_PCT = '60'
 const AUTOCOMPACT = 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'
-// Set beside AUTOCOMPACT to the value nod puts there. What runs under a Claude Code nod started
-// inherits both (a nod command there, the environment `nod schedule on` or the UI server's install
-// saves there, the tick and UI server that run with that), and takes a value equal to the mark for
-// nod's, not the person's: it is not saved, and follows `nod compact` as it is now.
+// Set beside AUTOCOMPACT to the value nod puts there. A nod command run under a Claude Code nod
+// started inherits both, and takes a value equal to the mark for nod's, not the person's: what it
+// starts follows `nod compact` as it is now, and what `nod schedule on` or the UI server's install
+// saves there leaves it out, so the tick and UI server that run with that follow it too.
+// A value an earlier nod put there has no mark, so it is taken for the person's.
 // ponytail: a person who sets the very value nod put there, inside such a session, is taken for nod.
 const AUTOCOMPACT_MARK = 'NOD_AUTOCOMPACT_PCT'
 
