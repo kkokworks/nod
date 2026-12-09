@@ -1532,7 +1532,8 @@ PC 의 메모리를 재 보니 nod 가 정리하지 못한 것이 다섯 갈래�
   다만 2.1.310 실행 파일에는 "fork 는 이 값을 따르지 않는다"는 기록 문구(`not compacting the … fork: it ignores CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`)가 있어, 어떤 에이전트는 기본 경계에서 압축하는 것으로 보입니다.
   어느 에이전트가 fork 인지는 재지 않았습니다.
   값은 `AUTOCOMPACT_PCT` 하나에 두고, 워커의 환경(`workerEnv`)과 `nod open` 이 띄우는 Claude Code 의 환경에 넣습니다.
-  워커가 다시 뜰 때(`keepWorker`)와, 워커의 Stop 훅 안에서 도는 독립 리뷰어(`claude -p`)는 그 환경을 물려받습니다.
+  워커가 다시 뜰 때(`keepWorker` 의 `nextRun`)는 아래 「켜고 끄기」의 `compactEnv` 로 지금 설정에 맞춰 다시 정합니다.
+  워커의 Stop 훅 안에서 도는 독립 리뷰어(`claude -p`)는 워커의 환경을 그대로 물려받아(`proc.ts` 의 `spawn`), 꺼짐으로 바꾼 뒤에도 워커가 다시 뜨기 전에는 60 을 받습니다.
   리뷰어는 한 번 판정하고 끝나므로 상관없습니다.
   Claude Code 설정의 `env` 대신 환경에 넣는 이유는 사람이 정한 값을 지키기 위해서입니다.
   Claude Code 는 설정 파일의 `env` 를 셸에서 받은 값 위에 덮어씁니다.
