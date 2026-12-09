@@ -20,7 +20,7 @@ import {
 } from './decisions'
 import { askNext, toAnswer } from './dialog'
 import { followWork, lands } from './done'
-import { workerEnv } from './env'
+import { compactEnv, workerEnv } from './env'
 import { hasRef, onlyCopy } from './gc'
 import {
   type Attempt,
@@ -1980,9 +1980,11 @@ async function nextRun(
 ): Promise<Start> {
   const config = configDir(home)
   await ensureTrusted(home, terminals, config)
-  // nod's environment with the account `config` in place of the one it has.
+  // nod's environment with the account `config` in place of the one it has, and how early to
+  // compact as `nod compact` says now.
   const { CLAUDE_CONFIG_DIR: _, ...rest } = process.env
   const env = config === null ? rest : { ...rest, CLAUDE_CONFIG_DIR: config }
+  compactEnv(env, home)
   const task = ledger.get(taskId)
   const attempts = ledger.attempts(taskId)
   // The conversation began with the last start: those before it failed before a worker started

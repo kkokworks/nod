@@ -15,7 +15,7 @@ import { createdFrom } from './branch'
 import { localTime } from './days'
 import { finished, NO_PERSON } from './decisions'
 import { followWork, sweep } from './done'
-import { AUTOCOMPACT_PCT } from './env'
+import { AUTOCOMPACT_PCT, compactEnv, compactOn, setCompact } from './env'
 import { collect, dropTemps, type GcPick, type GcReport, remotesHolding } from './gc'
 import {
   AskEvent,
@@ -387,6 +387,12 @@ const USAGE = `usage:
                                    empty means Claude Code's default. With a file or a command,
                                    every nod command and tick restarts the workers that run as
                                    another account than the current one, as nod restart does
+  nod compact [on | off]           whether the Claude Code nod starts (workers, nod open) compacts
+                                   at ${AUTOCOMPACT_PCT}% of its window (on, the default) or when
+                                   Claude Code would on its own (off). CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+                                   set in the shell or Claude Code's settings wins either way.
+                                   Workers running now take a change when their Claude Code starts
+                                   again (nod restart)
   nod hook stop|notification|permission|prompt|inbox|ask
                                    called by Claude Code hooks in worker sessions, and (inbox, ask)
                                    in the sessions nod open opens. ask refuses a question dialog
@@ -684,6 +690,9 @@ switch (command) {
     break
   case 'account':
     accountCommand(rest)
+    break
+  case 'compact':
+    compactCommand(rest)
     break
   case 'hook':
     await hook(rest[0])
@@ -1109,6 +1118,21 @@ function accountCommand([how, ...args]: string[]): void {
   console.log(`  now ${configDir(home) ?? "(none: Claude Code's default)"}`)
 }
 
+function compactCommand([sub, ...extra]: string[]): void {
+  if (extra.length > 0 || (sub !== undefined && sub !== 'on' && sub !== 'off')) {
+    throw new Error(USAGE)
+  }
+  if (sub !== undefined) setCompact(home, sub === 'on')
+  console.log(
+    compactOn(home)
+      ? `on: the Claude Code nod starts compacts at ${AUTOCOMPACT_PCT}% of its window`
+      : 'off: the Claude Code nod starts compacts when Claude Code would on its own',
+  )
+  console.log(
+    '  workers running now take a change when their Claude Code starts again (nod restart)',
+  )
+}
+
 function repoPath(path: string | undefined): string | null {
   if (path === undefined) return null
   const repo = resolve(path)
@@ -1276,8 +1300,8 @@ function attach(taskId: number): void {
   process.exit(result.exitCode)
 }
 
-// Claude Code in this terminal, in the project's session, with this shell's environment and, unless
-// that says, AUTOCOMPACT_PCT; nod ends as it does.
+// Claude Code in this terminal, in the project's session, with this shell's environment and how
+// early to compact (compactEnv); nod ends as it does.
 function open(args: string[]): void {
   const { values, positionals } = parseArgs({
     args,
@@ -1303,7 +1327,7 @@ function open(args: string[]): void {
     cleared(values.description),
   )
   const env = { ...process.env }
-  env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ||= AUTOCOMPACT_PCT
+  compactEnv(env, home)
   shutDiffPanel(env)
   const result = Bun.spawnSync(argv, { cwd, env, stdio: ['inherit', 'inherit', 'inherit'] })
   process.exit(result.exitCode ?? 1)

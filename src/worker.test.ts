@@ -42,7 +42,7 @@ import { ALLOW } from './allow'
 import { sharedGitDenies } from './branch'
 import { localTime } from './days'
 import { askToLand, permissionQuestion } from './decisions'
-import { workerEnv } from './env'
+import { setCompact, workerEnv } from './env'
 import { collect } from './gc'
 import { onCompact, onPrompt, onStop, onStopFailure } from './hooks'
 import { sendNotices } from './inbox'
@@ -2681,16 +2681,21 @@ it("a repo task's worker may not write the main checkout's HEAD and index nor pa
   )
 })
 
-// Runs `body` with no CLAUDE_AUTOCOMPACT_PCT_OVERRIDE in nod's environment, whatever the shell
-// running the tests has.
+const AUTOCOMPACT = ['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'NOD_AUTOCOMPACT_PCT'] as const
+
+// Runs `body` with neither CLAUDE_AUTOCOMPACT_PCT_OVERRIDE nor nod's mark of it in nod's
+// environment, whatever the shell running the tests has (a worker's has both).
 async function withoutAutocompact(body: () => unknown): Promise<void> {
-  const ambient = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-  delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+  const ambient = AUTOCOMPACT.map((name) => process.env[name])
+  for (const name of AUTOCOMPACT) delete process.env[name]
   try {
     await body()
   } finally {
-    if (ambient === undefined) delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-    else process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = ambient
+    AUTOCOMPACT.forEach((name, i) => {
+      const value = ambient[i]
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    })
   }
 }
 
@@ -2706,6 +2711,24 @@ test(
       expect(entries('launch').map((l) => [l.resumed, l.autocompact])).toEqual([
         [false, '60'],
         [true, '60'],
+      ])
+    }),
+  30_000,
+)
+
+test(
+  "a worker running when nod compact goes off compacts as Claude Code would once its Claude Code starts again, though it inherited nod's value",
+  () =>
+    withoutAutocompact(async () => {
+      const id = await add('first')
+      await reaches(id, 'succeeded')
+      await settled(id)
+      setCompact(home, false) // nod compact off
+      expect(await restart(ledger, home, terminals, id, 'nod restart')).toBe('restarted')
+      await until(() => entries('launch').length === 2)
+      expect(entries('launch').map((l) => [l.resumed, l.autocompact])).toEqual([
+        [false, '60'],
+        [true, null],
       ])
     }),
   30_000,

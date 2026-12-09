@@ -1,5 +1,6 @@
 // What the pages show, read from the ledger, and the messages they send to workers. Server only:
 // the routes reach it through server functions, so the ledger and tmux never ship to the browser.
+import { AUTOCOMPACT_PCT, compactOn } from '../../src/env'
 import { takesMessages } from '../../src/inbox'
 import {
   type Attempt,
@@ -238,6 +239,12 @@ export function rules(): RuleRow[] {
     retroTaskId: r.retroId === null ? null : (retroTask.get(r.retroId) ?? null),
   }))
 }
+
+// Whether the Claude Code nod starts compacts early (`nod compact`), and at what percent.
+export const compact = (): { on: boolean; pct: string } => ({
+  on: compactOn(home),
+  pct: AUTOCOMPACT_PCT,
+})
 
 // A name on its role's Settings page, by the session that stands for it. `projects`: those in its
 // charge, for an orchestrator.

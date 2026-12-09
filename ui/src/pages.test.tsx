@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { AnyRoute } from '@tanstack/react-router'
 import type { ITerminalAddon, Terminal as XTerm } from '@xterm/xterm'
+import { setCompact } from '../../src/env'
 import { Todos } from '../../src/todos'
 import { dialog } from '../../test/dialog'
 import { tempDirs } from '../../test/tmp'
@@ -105,8 +106,16 @@ const settingsPages = [
   [await import('./routes/settings.rules'), '/rules'],
   [await import('./routes/settings.orchestrators'), '/orchestrators'],
   [await import('./routes/settings.relays'), '/relays'],
+  [await import('./routes/settings.compact'), '/compact'],
 ] as const
-const { home, ledger, orchestrators, overview: sidebarData, relays } = await import('./nod.server')
+const {
+  compact,
+  home,
+  ledger,
+  orchestrators,
+  overview: sidebarData,
+  relays,
+} = await import('./nod.server')
 const { projectsPage, sessionPage, sessionScreen, sessionSend } = await import('./todos.server')
 const { sessionMessage, sessionRef } = await import('./input')
 // What tells a stopped Claude Code says each one here runs: ps may not run where the tests do (a
@@ -1781,8 +1790,8 @@ test('/settings goes to Rules, and each page of Settings has its own address and
   expect(document.querySelector('.layout h1')?.textContent).toBe('Settings')
   expect(document.querySelector('.muted')?.textContent).toBe('No rules yet.')
   const links = () => [...document.querySelectorAll<HTMLAnchorElement>('nav.tags a')]
-  expect(links().map((a) => a.textContent)).toEqual(['Rules', 'Orchestrators', 'Relays'])
-  for (const page of ['Orchestrators', 'Relays', 'Rules']) {
+  expect(links().map((a) => a.textContent)).toEqual(['Rules', 'Orchestrators', 'Relays', 'Compact'])
+  for (const page of ['Orchestrators', 'Relays', 'Compact', 'Rules']) {
     const link = links().find((a) => a.textContent === page)
     act(() => {
       link?.focus()
@@ -1836,7 +1845,7 @@ test('an address under Settings that is not there, or a page of it that fails as
       'Settings',
       title,
     ])
-    expect(document.querySelectorAll('nav.tags a')).toHaveLength(3)
+    expect(document.querySelectorAll('nav.tags a')).toHaveLength(4)
   }
   await go('/settings/nope')
   shows('Not found')
@@ -1845,6 +1854,22 @@ test('an address under Settings that is not there, or a page of it that fails as
   }
   await go('/settings/relays')
   shows('Something went wrong')
+})
+
+test('the Compact page shows whether nod compact is on, as the home has it, and the command that turns it the other way', async () => {
+  answer = () => compact()
+  const row = () => document.querySelector('.todo-row')?.textContent
+  await go('/settings/compact')
+  expect(row()).toBe('At 60% of its windowonnod compact offturns it off')
+  setCompact(home, false) // nod compact off
+  try {
+    await reload()
+    expect(row()).toBe('When Claude Code would on its ownoffnod compact onturns it on')
+  } finally {
+    setCompact(home, true)
+  }
+  await reload()
+  expect(row()).toBe('At 60% of its windowonnod compact offturns it off')
 })
 
 test('the Rules page lists every rule, one that is off faded, with what made it', async () => {

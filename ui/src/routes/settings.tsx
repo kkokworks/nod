@@ -19,6 +19,9 @@ function SettingsPage() {
         <Link to="/settings/relays" className="tag">
           Relays
         </Link>
+        <Link to="/settings/compact" className="tag">
+          Compact
+        </Link>
       </nav>
       <Outlet />
     </div>
