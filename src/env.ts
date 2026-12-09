@@ -1,3 +1,5 @@
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { configDir } from './account'
 import { socketsDir } from './place'
 
@@ -6,16 +8,46 @@ import { socketsDir } from './place'
 
 // How full, in percent of its auto-compact window, a conversation nod starts (a worker's, nod
 // open's) gets before Claude Code (CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) compacts it and goes on from a
-// summary: before a worker that takes on more work for hours fills up. Claude Code's own default
-// with a 1M window is about 967K tokens, and the variable can only lower it. A value the person set
-// stays: their shell's passes on (PASS_ENV), and `env` in their Claude Code settings replaces the
-// environment's. Measured on 2.1.310 with a 1M window, when this was 70 (60 is not measured): at 70
-// it compacted once the conversation was between 654,459 and 699,430 tokens; at 10, the turn went
-// on after compacting, in the same session.
-// ponytail: a nod command run inside a session nod started takes the value it inherits for the
-// person's, and `nod schedule on` or the UI server's install (savedEnv) there saves it; after
-// changing this, do both again from outside, or mark nod's own value if that bites.
+// summary, while `nod compact` is on: before a worker that takes on more work for hours fills up.
+// Claude Code's own default with a 1M window is about 967K tokens, and the variable can only lower
+// it. A value the person set stays, on or off: their shell's passes on (PASS_ENV), and `env` in
+// their Claude Code settings replaces the environment's. Measured on 2.1.310 with a 1M window, when
+// this was 70 (60 is not measured): at 70 it compacted once the conversation was between 654,459
+// and 699,430 tokens; at 10, the turn went on after compacting, in the same session.
 export const AUTOCOMPACT_PCT = '60'
+const AUTOCOMPACT = 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'
+// Set beside AUTOCOMPACT to the value nod puts there. A nod command run under a Claude Code nod
+// started inherits both, and takes a value equal to the mark for nod's, not the person's: what it
+// starts follows `nod compact` as it is now, and what `nod schedule on` or the UI server's install
+// saves there leaves it out, so the tick and UI server that run with that follow it too.
+// A value an earlier nod put there has no mark, so it is taken for the person's.
+// ponytail: a person who sets the very value nod put there, inside such a session, is taken for nod.
+const AUTOCOMPACT_MARK = 'NOD_AUTOCOMPACT_PCT'
+
+// `nod compact off` keeps this file in nod's home; none means on.
+const compactOffPath = (home: string): string => join(home, 'compact-off')
+
+export const compactOn = (home: string): boolean => !existsSync(compactOffPath(home))
+
+export function setCompact(home: string, on: boolean): void {
+  if (on) rmSync(compactOffPath(home), { force: true })
+  else writeFileSync(compactOffPath(home), '')
+}
+
+// Whether `env`'s AUTOCOMPACT is the one nod put there (AUTOCOMPACT_MARK).
+const nodsAutocompact = (env: Record<string, string | undefined>): boolean =>
+  env[AUTOCOMPACT] !== undefined && env[AUTOCOMPACT] === env[AUTOCOMPACT_MARK]
+
+// Sets in `env`, for a Claude Code nod starts, how early it compacts: the person's value stays;
+// else AUTOCOMPACT_PCT, marked, while `nod compact` is on, and none while it is off. One nod put
+// there before goes first, so a Claude Code started again takes the setting as it is now.
+export function compactEnv(env: Record<string, string | undefined>, home: string): void {
+  if (nodsAutocompact(env)) delete env[AUTOCOMPACT]
+  delete env[AUTOCOMPACT_MARK]
+  if (!env[AUTOCOMPACT] && compactOn(home)) {
+    env[AUTOCOMPACT] = env[AUTOCOMPACT_MARK] = AUTOCOMPACT_PCT
+  }
+}
 
 // What a worker keeps of the environment it starts from: these names only. A terminal or an agent
 // host marks each of its panes with variables of its own, and a worker that kept them would pass
@@ -44,14 +76,17 @@ const UNSAVED_ENV = new Set(['SSH_AUTH_SOCK'])
 const hasUser = (key: string, value: string): boolean =>
   USER_IN_URL.test(value) || (/_PROXY$/i.test(key) && value.includes('@'))
 
-// What PASS_ENV keeps of nod's environment.
+// What PASS_ENV keeps of nod's environment, but an AUTOCOMPACT nod put there.
 function passedEnv(): Record<string, string> {
   const env: Record<string, string> = {}
+  const nods = nodsAutocompact(process.env)
   // Sorted: the order process.env gives differs between processes once TZ comes from the shell
   // (bun test sets its own otherwise), and `nod open` and its test write these out as text.
   for (const key of [...new Set([...Object.keys(process.env), ...PROXY_ENV])].sort()) {
     const value = process.env[key]
-    if (value !== undefined && PASS_ENV.test(key)) env[key] = value
+    if (value !== undefined && PASS_ENV.test(key) && !(nods && key === AUTOCOMPACT)) {
+      env[key] = value
+    }
   }
   return env
 }
@@ -69,7 +104,7 @@ export function savedEnv(): Record<string, string> {
 }
 
 // The whole environment a worker starts with (Terminals.start passes nothing else): what PASS_ENV
-// keeps of nod's, nod's PATH, the account `config`, and AUTOCOMPACT_PCT unless nod's says. NOD_TASK
+// keeps of nod's, nod's PATH, the account `config`, and how early to compact (compactEnv). NOD_TASK
 // names the task, so a todo the worker changes records `worker:<task>` (todos.ts), and NOD_SOCKETS
 // tells its tests where they may keep Unix sockets (socketsDir).
 export function workerEnv(
@@ -85,6 +120,6 @@ export function workerEnv(
     env.NOD_SOCKETS = socketsDir(home, taskId)
   }
   if (config !== null) env.CLAUDE_CONFIG_DIR = config
-  env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE ||= AUTOCOMPACT_PCT
+  compactEnv(env, home)
   return env
 }

@@ -19,6 +19,7 @@ import { Route as SomedayRouteImport } from './routes/someday'
 import { Route as WaitingRouteImport } from './routes/waiting'
 import { Route as SessionsProjectRouteImport } from './routes/sessions.$project'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsCompactRouteImport } from './routes/settings.compact'
 import { Route as SettingsOrchestratorsRouteImport } from './routes/settings.orchestrators'
 import { Route as SettingsRelaysRouteImport } from './routes/settings.relays'
 import { Route as SettingsRulesRouteImport } from './routes/settings.rules'
@@ -75,6 +76,11 @@ const SettingsIndexRoute = SettingsIndexRouteImport.update({
   path: '/',
   getParentRoute: () => SettingsRoute,
 } as any)
+const SettingsCompactRoute = SettingsCompactRouteImport.update({
+  id: '/compact',
+  path: '/compact',
+  getParentRoute: () => SettingsRoute,
+} as any)
 const SettingsOrchestratorsRoute = SettingsOrchestratorsRouteImport.update({
   id: '/orchestrators',
   path: '/orchestrators',
@@ -111,6 +117,7 @@ export interface FileRoutesByFullPath {
   '/someday': typeof SomedayRoute
   '/waiting': typeof WaitingRoute
   '/sessions/$project': typeof SessionsProjectRoute
+  '/settings/compact': typeof SettingsCompactRoute
   '/settings/orchestrators': typeof SettingsOrchestratorsRoute
   '/settings/relays': typeof SettingsRelaysRoute
   '/settings/rules': typeof SettingsRulesRoute
@@ -127,6 +134,7 @@ export interface FileRoutesByTo {
   '/someday': typeof SomedayRoute
   '/waiting': typeof WaitingRoute
   '/sessions/$project': typeof SessionsProjectRoute
+  '/settings/compact': typeof SettingsCompactRoute
   '/settings/orchestrators': typeof SettingsOrchestratorsRoute
   '/settings/relays': typeof SettingsRelaysRoute
   '/settings/rules': typeof SettingsRulesRoute
@@ -145,6 +153,7 @@ export interface FileRoutesById {
   '/someday': typeof SomedayRoute
   '/waiting': typeof WaitingRoute
   '/sessions/$project': typeof SessionsProjectRoute
+  '/settings/compact': typeof SettingsCompactRoute
   '/settings/orchestrators': typeof SettingsOrchestratorsRoute
   '/settings/relays': typeof SettingsRelaysRoute
   '/settings/rules': typeof SettingsRulesRoute
@@ -164,6 +173,7 @@ export interface FileRouteTypes {
     | '/someday'
     | '/waiting'
     | '/sessions/$project'
+    | '/settings/compact'
     | '/settings/orchestrators'
     | '/settings/relays'
     | '/settings/rules'
@@ -180,6 +190,7 @@ export interface FileRouteTypes {
     | '/someday'
     | '/waiting'
     | '/sessions/$project'
+    | '/settings/compact'
     | '/settings/orchestrators'
     | '/settings/relays'
     | '/settings/rules'
@@ -197,6 +208,7 @@ export interface FileRouteTypes {
     | '/someday'
     | '/waiting'
     | '/sessions/$project'
+    | '/settings/compact'
     | '/settings/orchestrators'
     | '/settings/relays'
     | '/settings/rules'
@@ -291,6 +303,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsIndexRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/settings/compact': {
+      id: '/settings/compact'
+      path: '/compact'
+      fullPath: '/settings/compact'
+      preLoaderRoute: typeof SettingsCompactRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/settings/orchestrators': {
       id: '/settings/orchestrators'
       path: '/orchestrators'
@@ -330,6 +349,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface SettingsRouteChildren {
+  SettingsCompactRoute: typeof SettingsCompactRoute
   SettingsOrchestratorsRoute: typeof SettingsOrchestratorsRoute
   SettingsRelaysRoute: typeof SettingsRelaysRoute
   SettingsRulesRoute: typeof SettingsRulesRoute
@@ -337,6 +357,7 @@ interface SettingsRouteChildren {
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsCompactRoute: SettingsCompactRoute,
   SettingsOrchestratorsRoute: SettingsOrchestratorsRoute,
   SettingsRelaysRoute: SettingsRelaysRoute,
   SettingsRulesRoute: SettingsRulesRoute,

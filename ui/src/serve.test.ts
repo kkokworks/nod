@@ -101,6 +101,7 @@ test('the server sends /settings to Rules, and renders each page of Settings wit
       ['/settings/rules', 'No rules yet.'],
       ['/settings/orchestrators', 'No orchestrator sessions yet.'],
       ['/settings/relays', 'No relay sessions yet.'],
+      ['/settings/compact', 'At 60% of its window'],
     ] as const) {
       const res = await get(path)
       const html = await res.text()

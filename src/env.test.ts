@@ -1,30 +1,76 @@
-import { expect, it, test } from 'bun:test'
+import { afterAll, expect, it, test } from 'bun:test'
 import { join } from 'node:path'
-import { workerEnv } from './env'
+import { tempDirs } from '../test/tmp'
+import { compactOn, savedEnv, setCompact, workerEnv } from './env'
+
+const tmp = tempDirs()
+afterAll(tmp.removeAll)
 
 it('a worker learns its task through NOD_TASK, so the todos it changes name it', () => {
   expect(workerEnv('/h', 5)).toMatchObject({ NOD_HOME: '/h', NOD_TASK: '5' })
   expect(workerEnv('/h', null)).not.toHaveProperty('NOD_TASK')
 })
 
-// Runs `body` with no CLAUDE_AUTOCOMPACT_PCT_OVERRIDE in nod's environment, whatever the shell
-// running the tests has.
+const AUTOCOMPACT = ['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'NOD_AUTOCOMPACT_PCT'] as const
+
+// Runs `body` with neither CLAUDE_AUTOCOMPACT_PCT_OVERRIDE nor nod's mark of it in nod's
+// environment, whatever the shell running the tests has (a worker's has both).
 async function withoutAutocompact(body: () => unknown): Promise<void> {
-  const ambient = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-  delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+  const ambient = AUTOCOMPACT.map((name) => process.env[name])
+  for (const name of AUTOCOMPACT) delete process.env[name]
   try {
     await body()
   } finally {
-    if (ambient === undefined) delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-    else process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = ambient
+    AUTOCOMPACT.forEach((name, i) => {
+      const value = ambient[i]
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    })
   }
 }
 
-test('a worker compacts at 60% of its window, unless the environment nod starts from says how early', () =>
+test('a worker compacts at 60% of its window while nod compact is on, as it is with no file, and as Claude Code would while it is off', () =>
   withoutAutocompact(() => {
-    expect(workerEnv('/h', 5).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('60')
+    const home = tmp.make('nod-compact-')
+    expect(compactOn(home)).toBe(true)
+    expect(workerEnv(home, 5).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('60')
+    setCompact(home, false)
+    expect(compactOn(home)).toBe(false)
+    expect(workerEnv(home, 5)).not.toHaveProperty('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')
+    setCompact(home, true)
+    expect(compactOn(home)).toBe(true)
+    expect(workerEnv(home, 5).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('60')
+  }))
+
+test('a value the environment nod starts from has for how early to compact stays, on or off', () =>
+  withoutAutocompact(() => {
+    const home = tmp.make('nod-compact-own-')
     process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '50'
-    expect(workerEnv('/h', 5).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('50')
+    expect(workerEnv(home, 5).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('50')
+    setCompact(home, false)
+    expect(workerEnv(home, 5).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('50')
+    expect(savedEnv().CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('50')
+  }))
+
+test("under a Claude Code nod started, nod's own value is not the person's: none is saved, and while off a worker gets none", () =>
+  withoutAutocompact(() => {
+    const home = tmp.make('nod-compact-inherited-')
+    // What a worker's Claude Code, or nod open's, passes on to a nod command run in it.
+    const started = workerEnv(home, 5)
+    for (const name of AUTOCOMPACT) process.env[name] = started[name]
+    expect(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('60')
+    // `nod schedule on` and the UI server's install there save none, so the tick and UI server
+    // that run with what they saved start workers as nod compact says.
+    expect(savedEnv()).not.toHaveProperty('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')
+    expect(workerEnv(home, 6).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('60')
+    setCompact(home, false)
+    const off = workerEnv(home, 6)
+    expect(off).not.toHaveProperty('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')
+    expect(off).not.toHaveProperty('NOD_AUTOCOMPACT_PCT')
+    // One the person set there since is theirs.
+    process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '40'
+    expect(workerEnv(home, 6).CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('40')
+    expect(savedEnv().CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('40')
   }))
 
 it('a worker keeps only what it needs of the environment it starts from, and the account it is given', () => {

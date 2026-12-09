@@ -48,7 +48,7 @@ nod 는 여러 에이전트를 동시에 돌려 일을 처리하고, 사람에�
 | `src/allow.ts` | 워커의 권한 확인 가운데 nod 가 스스로 답하는 것. PermissionRequest 훅 처리: 그 작업의 폴더 안에서만 영향이 있고 다시 만들 수 있는 Bash 명령이면(`harmless`) 허락을 돌려주고 장부·프로젝트 세션 알림에 남김, 자동 모드가 판정하지 못한 호출이면(`unjudged`, 지우는 명령 `loses` 는 빼고) 거절하며 혼자 다시 보내라고 돌려보내고 장부에만 남김, 아니면 아무것도 돌려주지 않고 그 자리에서 결정을 엶(`hooks.ts` 의 `onPermissionAsk`). |
 | `src/account.ts` | 워커가 쓸 계정(Claude 설정 폴더) 규칙. 기본은 띄우는 셸의 `CLAUDE_CONFIG_DIR`, 그 밖에 파일에서 읽기와 명령 출력(`<홈>/account.json`). 설정 폴더에서 세션의 대화 기록 찾기(`transcriptPath`). |
 | `src/claude-tmp.ts` | Claude Code 가 세션마다 두는 임시 폴더. 그 뿌리(`tmpRoot`)와, 한 폴더에서 연 세션 가운데 고른 것의 임시 폴더 지우기(`removeTmp`). 어느 세션이 작업의 것인지는 `gc.ts`(`dropTemp`)가 장부로 고르고, 리뷰는 `verify.ts` 가 제 것을 지웁니다. |
-| `src/env.ts` | 워커 환경. 워커가 받는 환경 변수 전부(`workerEnv`: 허용 목록 `PASS_ENV` 로 고른 nod 의 환경, `PATH`, `NOD_HOME`·`NOD_TASK`·`NOD_SOCKETS`, 계정 `CLAUDE_CONFIG_DIR`, 자동 압축 경계 `AUTOCOMPACT_PCT`)와, OS 스케줄러와 화면 서버(`desktop/launchd/ui.sh`)가 저장해 두는 환경(`savedEnv`: 그 가운데 비밀과 SSH 에이전트를 뺀 것). nod 의 모듈 가운데 `account.ts`(`configDir`)와 `place.ts`(`socketsDir`)만 부릅니다. |
+| `src/env.ts` | 워커 환경. 워커가 받는 환경 변수 전부(`workerEnv`: 허용 목록 `PASS_ENV` 로 고른 nod 의 환경, `PATH`, `NOD_HOME`·`NOD_TASK`·`NOD_SOCKETS`, 계정 `CLAUDE_CONFIG_DIR`, `nod compact` 가 켜졌을 때 자동 압축 경계 `AUTOCOMPACT_PCT` 와 그 표시 `NOD_AUTOCOMPACT_PCT`)와, OS 스케줄러와 화면 서버(`desktop/launchd/ui.sh`)가 저장해 두는 환경(`savedEnv`: 그 가운데 비밀과 SSH 에이전트를 뺀 것). nod 의 모듈 가운데 `account.ts`(`configDir`)와 `place.ts`(`socketsDir`)만 부릅니다. |
 | `src/triggers.ts` | tick. 매분 사용 한도가 풀린 작업 다시 돌리기와 끝난 작업의 칸 닫기, 5분마다 대기 감시와 끝난 작업의 PR 알림(`pr-events.ts`)과 끝난 작업 정리, OS 스케줄러에 매분 tick 등록·해제. |
 | `src/pr-events.ts` | 끝났지만 정리하지 않은 작업에 링크한 열린 PR 의 리뷰(승인·변경 요청·댓글)와 지금 head 의 CI 실패를 그 작업의 알림을 받는 세션에 한 번씩 알립니다. 무엇을 알렸는지는 그 알림에 적은 키로 기억합니다(`addPrNotice`, 「PR 의 리뷰와 CI 실패 알리기」). |
 | `src/limit.ts` | Claude Code 의 사용 한도 줄(`You've hit your … · resets …`)에서 풀리는 순간 읽기(`limitReset`). 글자만 다루고 nod 의 다른 모듈을 부르지 않습니다. |
@@ -1532,12 +1532,22 @@ PC 의 메모리를 재 보니 nod 가 정리하지 못한 것이 다섯 갈래�
   다만 2.1.310 실행 파일에는 "fork 는 이 값을 따르지 않는다"는 기록 문구(`not compacting the … fork: it ignores CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`)가 있어, 어떤 에이전트는 기본 경계에서 압축하는 것으로 보입니다.
   어느 에이전트가 fork 인지는 재지 않았습니다.
   값은 `AUTOCOMPACT_PCT` 하나에 두고, 워커의 환경(`workerEnv`)과 `nod open` 이 띄우는 Claude Code 의 환경에 넣습니다.
-  워커가 다시 뜰 때(`keepWorker`)와, 워커의 Stop 훅 안에서 도는 독립 리뷰어(`claude -p`)는 그 환경을 물려받습니다.
+  워커가 다시 뜰 때(`keepWorker` 의 `nextRun`)는 아래 「켜고 끄기」의 `compactEnv` 로 지금 설정에 맞춰 다시 정합니다.
+  워커의 Stop 훅 안에서 도는 독립 리뷰어(`claude -p`)는 워커의 환경을 그대로 물려받아(`proc.ts` 의 `spawn`), 꺼짐으로 바꾼 뒤에도 워커가 다시 뜨기 전에는 60 을 받습니다.
   리뷰어는 한 번 판정하고 끝나므로 상관없습니다.
   Claude Code 설정의 `env` 대신 환경에 넣는 이유는 사람이 정한 값을 지키기 위해서입니다.
   Claude Code 는 설정 파일의 `env` 를 셸에서 받은 값 위에 덮어씁니다.
   그래서 nod 가 `--settings` 의 `env` 에 넣으면 사람이 자기 설정에 정한 값을 덮고, 환경에 넣으면 사람의 설정이 nod 의 값을 덮습니다.
   사람이 셸에 정한 값은 nod 가 넘겨받아 그대로 쓰고(`PASS_ENV` 에 넣어 스케줄·UI 서버가 저장하는 환경에도 남음), 빈 값은 정하지 않은 것으로 봅니다.
+- **켜고 끄기 (2026-12-09).**
+  `nod compact off` 는 nod 홈에 빈 파일 `compact-off` 를 두고, `nod compact on` 은 그 파일을 지웁니다. 파일이 없으면 켜짐(위의 60%)입니다.
+  꺼짐이면 nod 는 워커(`workerEnv`)와 `nod open` 의 환경에 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` 를 넣지 않아 Claude Code 의 기본 시점에 압축합니다. 사람이 정한 값은 켜짐·꺼짐과 관계없이 그대로 둡니다.
+  설정은 Claude Code 가 뜰 때 읽습니다. 그래서 워커는 keepWorker 가 Claude Code 를 다시 띄울 때(`nextRun`: `nod restart`, 계정 전환, 크래시)도 지금 설정으로 다시 정하고, 이미 도는 Claude Code 는 바꾸지 않습니다.
+  nod 가 넣은 값과 사람이 정한 값은 표시 변수로 가릅니다. nod 는 값을 넣을 때 `NOD_AUTOCOMPACT_PCT` 에 같은 값을 함께 넣고(`compactEnv`), 두 값이 같으면 nod 가 넣은 것으로 봅니다.
+  nod 가 띄운 Claude Code 안에서 돈 nod 명령은 둘 다 물려받습니다. 그 nod 명령이 워커나 `nod open` 을 띄우면 물려받은 값을 버리고 지금 설정으로 다시 정하고, 저장하는 환경(`savedEnv`: `nod schedule on`, UI 서버 설치)에는 남기지 않습니다. 표시 변수는 `PASS_ENV` 에 없어 저장되지 않으므로, 그 환경으로 도는 tick·UI 서버가 띄우는 워커도 지금 설정을 따릅니다.
+  값을 고치는 쪽(사람이 세션 안에서 다른 값을 정함)은 표시와 달라져 사람의 값이 됩니다. 세션 안에서 nod 와 똑같은 값을 정하면 nod 의 것으로 봅니다.
+  표시 변수 대신 값을 바꿔 표시하는 방법(`60.0` 등)은 Claude Code 가 그 글자를 어떻게 읽는지 재지 않아 쓰지 않았습니다.
+  화면은 Settings 의 Compact 페이지(`/settings/compact`)가 켜짐·꺼짐과 바꾸는 명령을 보입니다. 다른 Settings 페이지처럼 보기만 합니다.
 - **잰 것 (Claude Code 2.1.310, Haiku 5.5, 1M 창, 값이 70 일 때).**
   값을 70 으로 두고, 약 62만 토큰의 첫 메시지 뒤에 2만 토큰짜리 파일 다섯 개를 하나씩 읽게 했습니다.
   654,459 토큰을 보낸 호출 뒤에는 압축 없이 다음 호출(676,942 토큰)을 했고, 그 뒤 도구 결과가 붙은 다음 호출 전에 자동 압축을 시작했습니다(압축이 아래 이유로 실패해 그 호출은 699,430 토큰을 그대로 보냄).
@@ -1582,9 +1592,8 @@ PC 의 메모리를 재 보니 nod 가 정리하지 못한 것이 다섯 갈래�
   레포 작업의 신뢰 확인용 SessionStart 훅(`touch`)에는 matcher 를 붙이지 않아 압축 때도 표지 파일을 만듭니다.
   nod 는 Claude Code 를 띄우기 전에 늘 그 파일을 지우므로 두었습니다.
   사람이 자동 압축 창을 따로 정했으면(`autoCompactWindow` 등) 그 창의 60% 에서, 자동 압축을 껐으면 압축하지 않습니다.
-  nod 가 띄운 세션(`nod open`, 워커) 안에서 돈 nod 명령은 물려받은 값을 사람이 정한 값으로 여기고, 거기서 `nod schedule on` 을 하거나 UI 서버를 설치(`desktop/launchd/ui.sh`)하면 그 값을 저장합니다.
-  상수를 바꾸면 둘 다 세션 밖에서 다시 해야 합니다.
-  70 에서 60 으로 바꾼 뒤에도, 그 전에 세션 안에서 저장한 70 이 남아 있으면 그 스케줄·UI 서버가 띄운 워커는 70 에서 압축합니다.
+  표시 변수(위 「켜고 끄기」)가 없던 nod 가 넣은 70·60 은 표시가 없어 사람이 정한 값으로 읽힙니다. 그 nod 로 연 `nod open` 세션 안에서 돈 nod 명령이 띄우는 워커, 그 nod 가 연 워커 칸(칸의 `nod run` 이 그 값을 가진 채 옛 코드로 돌아 `nod restart` 도 그 값을 다시 줌), 그런 세션 안에서 `nod schedule on`·UI 서버 설치(`desktop/launchd/ui.sh`)로 저장한 환경이 그렇고, 꺼짐이어도 그 값에서 압축합니다.
+  그 세션은 이 버전의 `nod open` 으로 다시 열고, 워커는 그런 세션 밖에서 돈 nod 가 칸을 새로 열 때 바뀝니다. 스케줄·UI 서버는 그런 세션 밖에서 `nod schedule on`·`ui.sh install` 을 다시 하면 지워집니다.
   서브 에이전트의 대화가 압축될 때 Claude Code 가 워커의 세션 ID 로 SessionStart(`compact`)를 부르는지는 재지 않았습니다.
   그렇다면 그 서브 에이전트도 워커의 원문을 받습니다.
 
@@ -2781,7 +2790,7 @@ nod 는 프로젝트의 알림을 그 프로젝트의 최신 세션에만 보냅
 세션의 역할이 장부에 들어왔지만 화면에서는 볼 수 없었습니다. 그래서 규칙 목록 하나뿐이던 `/settings` 를 Rules, Orchestrators, Relays 페이지로 나눕니다. 모두 보기만 합니다.
 
 - **라우트.**
-  `ui/src/routes/settings.tsx` 는 제목과 페이지 링크(`.tags`, `.tag`)만 둔 틀이고, `settings.rules.tsx`, `settings.orchestrators.tsx`, `settings.relays.tsx` 가 그 안에 들어갑니다.
+  `ui/src/routes/settings.tsx` 는 제목과 페이지 링크(`.tags`, `.tag`)만 둔 틀이고, `settings.rules.tsx`, `settings.orchestrators.tsx`, `settings.relays.tsx` 가 그 안에 들어갑니다(2026-12-09 에 `settings.compact.tsx` 를 더함, 「일찍 압축하기」).
   `settings.index.tsx` 는 `/settings` 를 Rules 로 보냅니다(서버가 그릴 때는 307).
   사이드바 링크는 `/settings` 그대로이고, 아래 주소에서도 켜져 보입니다.
   Rules 는 옛 `settings.tsx` 의 내용을 옮긴 것입니다.

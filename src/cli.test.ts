@@ -1182,29 +1182,57 @@ test("a helper's description is given as nod open or nod session claim makes it,
   expect(helpers()).toHaveLength(5)
 }, 30_000)
 
-test('nod open has claude compact at 60% of its window, unless the shell says how early', () => {
+test('nod open has claude compact at 60% of its window while nod compact is on, and as Claude Code would while off, unless the shell says how early', () => {
   const home = tmp.make('nod-open-compact-')
   const bin = tmp.make('nod-open-compact-bin-')
   writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho "$CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"\n', {
     mode: 0o755,
   })
   new Todos(new Ledger(home)).addProject({ title: 'Release', outcome: null }, 'human')
-  // Whatever the shell running the tests has.
-  const { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: _, ...shell } = process.env
-  const open = (extra: Record<string, string>): string =>
-    Bun.spawnSync(['bun', cli, 'open', 'p1'], {
-      cwd: home,
-      env: {
-        ...shell,
-        NOD_HOME: home,
-        CLAUDE_CONFIG_DIR: join(home, 'account'),
-        PATH: `${bin}:${process.env.PATH}`,
-        ...extra,
-      },
-    }).stdout.toString()
-  expect(open({})).toBe('60\n')
+  // Whatever the shell running the tests has (a worker's has both).
+  const { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: _, NOD_AUTOCOMPACT_PCT: __, ...shell } = process.env
+  const env = (extra: Record<string, string>) => ({
+    ...shell,
+    NOD_HOME: home,
+    CLAUDE_CONFIG_DIR: join(home, 'account'),
+    PATH: `${bin}:${process.env.PATH}`,
+    ...extra,
+  })
+  const open = (extra: Record<string, string> = {}): string =>
+    Bun.spawnSync(['bun', cli, 'open', 'p1'], { cwd: home, env: env(extra) }).stdout.toString()
+  const compact = (...args: string[]) => {
+    const r = Bun.spawnSync(['bun', cli, 'compact', ...args], { env: env({}) })
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() }
+  }
+  // What nod open passes on to the nod commands run in the session it opened (nod open inside it).
+  const inherited = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '60', NOD_AUTOCOMPACT_PCT: '60' }
+  const takes =
+    '  workers running now take a change when their Claude Code starts again (nod restart)\n'
+  const on = `on: the Claude Code nod starts compacts at 60% of its window\n${takes}`
+  const off = `off: the Claude Code nod starts compacts when Claude Code would on its own\n${takes}`
+
+  expect(compact()).toEqual({ code: 0, out: on, err: '' })
+  expect(open()).toBe('60\n')
+  expect(open(inherited)).toBe('60\n')
   expect(open({ CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' })).toBe('50\n')
-})
+
+  expect(compact('off')).toEqual({ code: 0, out: off, err: '' })
+  expect(compact()).toEqual({ code: 0, out: off, err: '' })
+  expect(open()).toBe('\n')
+  expect(open(inherited)).toBe('\n')
+  expect(open({ CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' })).toBe('50\n')
+  // One the person set inside such a session is theirs.
+  expect(open({ ...inherited, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' })).toBe('50\n')
+
+  for (const args of [['maybe'], ['on', 'now'], ['60']]) {
+    const refused = compact(...args)
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('usage:')
+  }
+  expect(compact()).toEqual({ code: 0, out: off, err: '' })
+  expect(compact('on')).toEqual({ code: 0, out: on, err: '' })
+  expect(open()).toBe('60\n')
+}, 30_000)
 
 test('gc says which tasks collected before had temp folders left, and why one stays', () => {
   const home = tmp.make('nod-gc-temps-')
