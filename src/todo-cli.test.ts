@@ -864,7 +864,7 @@ test("nod open tells a helper's Claude what it is for, opened anew or resumed: t
     r.argv[r.argv.indexOf('--append-system-prompt') + 1] ?? ''
   const duties = `nod open opened this session as the helper review of project p${p.id} Release: nod add here puts work in that project, and nod tells this session of the project's tasks it adds or is handed (nod hand) while it takes messages; the project's own session hears of the rest, and of these while this one is off.`
   const line = (description: string) =>
-    `${duties} The work this helper takes on, and what it keeps to, as the person said: ${description}`
+    `${duties} The work this helper takes on, and what it keeps to: ${description}`
   const key = (): string => todos.latestNamed('review')?.sessionKey ?? ''
 
   const first = helps(false, 'Reviews pull requests\nand never merges one', 'helper')

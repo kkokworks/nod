@@ -190,16 +190,16 @@ const ROLE_DUTIES: Record<OpenRole, string> = {
 }
 export const roleLine = (role: OpenRole, name: string): string =>
   `the ${role} ${name}: ${ROLE_DUTIES[role]}`
-// What Claude in a helper session hears of it, as it opens or claims it: then what the person said
-// it is for (describeHelper), when anything is, with what would break a terminal kept out, as nod
-// session claim prints it.
+// What Claude in a helper session hears of it, as it opens or claims it: then what it is for
+// (describeHelper), when anything is, with what would break a terminal kept out, as nod session
+// claim prints it. Not said to be the person's: any session that runs nod may set it.
 const HELPER_DUTIES =
   "nod add here puts work in that project, and nod tells this session of the project's tasks it adds or is handed (nod hand) while it takes messages; the project's own session hears of the rest, and of these while this one is off."
 export const helperLine = (p: Project, name: string, description: string | null): string => {
   const line = `the helper ${name} of project p${p.id} ${p.title}: ${HELPER_DUTIES}`
   if (description === null) return line
   const said = description.split('\n').map(clean).join('\n')
-  return `${line} The work this helper takes on, and what it keeps to, as the person said: ${said}`
+  return `${line} The work this helper takes on, and what it keeps to: ${said}`
 }
 // What Claude in a project's own session hears of it, as it opens or claims it.
 export const projectSessionLine = (p: Project): string =>
@@ -792,14 +792,16 @@ export function helperText(h: ProjectHelper): string {
 
 // `nod session set <name> --description <text>`: what the helper of that name is for from now on;
 // an empty one clears it. It prints the helper as nod project shows it, then when its Claude hears
-// it: nod open tells it, and nod pushes nothing into a session already running.
+// it: nod open gives it, and nod pushes nothing into a session already running. Whether a resumed
+// conversation hears it before it compacts is unmeasured (docs/design.md).
 export function describeHelper(todos: Todos, name: string, description: string | null): string {
   const latest = todos.latestNamed(name)
   const place = latest?.role === 'helper' ? todos.sessionPlace(latest.sessionKey) : null
   if (place === null) throw new Error(`no helper is named ${name}; ${DESCRIBES}`)
   todos.describeHelper(place.project.id, name, description)
   const shown = todos.helpers(place.project.id).find((h) => h.session.name === name)
-  const heard = `its Claude hears this when nod open ${helperOpens(name, place.project.id)} opens it next; a session of it running now goes on with what it was told`
+  const what = todos.helperDescription(place.project.id, name) === null ? 'no description' : 'this'
+  const heard = `nod open ${helperOpens(name, place.project.id)} gives its Claude ${what} from its next open on (a resumed conversation may keep what it first heard until it compacts; --new opens one that has it); a session of it running now goes on with what it was told`
   return shown === undefined ? heard : `${helperText(shown)}\n${heard}`
 }
 // Why --description is refused but for a helper.

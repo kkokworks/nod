@@ -201,7 +201,7 @@ const USAGE = `usage:
                                    it does not. nod add there keeps to the project. A name another
                                    role or another project's helper has is refused. --description
                                    says what work is its, kept by the name for each session of it:
-                                   Claude in it hears it with its role as it opens, resumed too,
+                                   nod open gives it to Claude in it with its role, new or resumed,
                                    and nod project <project> shows it; an empty one clears it
   nod open <name> [--new]          the latest session of that name, as a project's is opened, when
                                    no project goes by it; a session of another name runs beside
@@ -224,7 +224,9 @@ const USAGE = `usage:
                                    description are as nod open's, which opens it again
   nod session set <name> --description <text>
                                    what the helper of that name is for from now on; an empty one
-                                   clears it. Its Claude hears it when nod open opens it next; nod
+                                   clears it. nod open gives it to the helper's Claude from its
+                                   next open on (a resumed conversation may keep what it first
+                                   heard until it compacts; --new opens one that has it); nod
                                    pushes nothing into a session of it already running
   nod hand <task> [<helper>]       hand a task in a project to the project's helper of that name,
                                    or with none back to the project's session: what nod has not
