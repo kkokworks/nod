@@ -868,9 +868,10 @@ export async function tell(
 // does that by itself only once a usage limit that stopped it resets (resumeDue). Until it has its
 // folder, its error names this process (restartMark), so one cut off before then is taken over by
 // the next resume, not left running with no workspace; what the cut-off start left in the repo goes
-// first (clearCutOff). One whose last report nod's check failed on with an error (a review that
-// gave no verdict, say) has its worker report again, as resumeDue does once a usage limit resets,
-// so nod checks that report anew, its terminal still open too; any other goes on.
+// first (clearCutOff). One that errored as nod took its last report (its Stop hook threw after
+// recording it: the check or review failing on an error, say) has its worker report again, as
+// resumeDue does once a usage limit resets, so nod checks that report anew, its terminal still open
+// too; any other goes on.
 export async function resume(
   ledger: Ledger,
   home: string,
