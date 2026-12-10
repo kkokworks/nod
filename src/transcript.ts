@@ -135,11 +135,11 @@ const DerivedFrom = z.object({
 })
 
 // The sessions Claude Code made the session of the transcript `file` from, and where in the file, in
-// bytes, the new session's own rows begin: its first `derived-from` row, which comes after the rows
-// it copied. Claude Code writes one (`via: branch`) as it goes on in a copy of a session another
-// account started, the choice its dialog "This session belongs to another account" offers, under a
-// new session ID (2.1.340, read from one worker's transcript). Null for a session made from none,
-// and for a file that cannot be read.
+// bytes, the new session's own rows begin: its last `derived-from` row, which comes after the rows
+// it copied, those of a copy too. Claude Code writes one (`via: branch`) as it goes on in a copy of a
+// session another account started, the choice its dialog "This session belongs to another account"
+// offers, under a new session ID (2.1.340, read from one worker's transcript, whose copied rows keep
+// the session ID they had). Null for a session made from none, and for a file that cannot be read.
 export function derivedFrom(file: string): { sessions: string[]; at: number } | null {
   let text: Buffer
   try {
@@ -149,7 +149,8 @@ export function derivedFrom(file: string): { sessions: string[]; at: number } | 
   }
   // Inside a message's text the words are escaped, so only a row's own type matches.
   const mark = '"type":"derived-from"'
-  for (let i = text.indexOf(mark); i !== -1; i = text.indexOf(mark, i + 1)) {
+  // From the end: lastIndexOf from -1 would start at the end again.
+  for (let i = text.lastIndexOf(mark); i !== -1; i = i === 0 ? -1 : text.lastIndexOf(mark, i - 1)) {
     const at = text.lastIndexOf('\n', i) + 1
     const end = text.indexOf('\n', i)
     const row = DerivedFrom.safeParse(

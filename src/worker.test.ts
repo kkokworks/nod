@@ -6947,6 +6947,15 @@ test('a message Claude Code started with that it takes in a copy of its session 
     transcript_path: stranger.path,
   })
   expect(ledger.taskOfSession(stranger.session)).toBeNull()
+  // A copy of that copy keeps the row that says what that one was made from, before its own.
+  const rows = readFileSync(path, 'utf8').trimEnd().split('\n').length
+  const later = copySession(session, rows)
+  await onPrompt(ledger, home, terminals, {
+    session_id: later.session,
+    prompt: 'go on',
+    transcript_path: later.path,
+  })
+  expect(ledger.openAttempt(id)?.sessionId).toBe(later.session)
 }, 40_000)
 
 test('an answer with words to a message Claude Code started with, resting in a copy of its session, sends only the words, and a done there ends the task', async () => {

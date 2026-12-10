@@ -125,8 +125,10 @@ export function taskOf(
   for (const from of made.sessions) {
     const taskId = ledger.taskOfSession(from)
     if (taskId === null) continue
-    ledger.moveSession(taskId, from, event.session_id)
+    // In this order: failed between the two, the next hook does both again, and movedTo skips what
+    // it moved.
     movedTo(ledger, home, taskId, from, event.session_id, made.at)
+    ledger.moveSession(taskId, from, event.session_id)
     return taskId
   }
   return null
