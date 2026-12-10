@@ -800,7 +800,8 @@ test("nod cancel stops a check going on with the task's session, and no review f
       throw error
     }
   }
-  await until(checkGone)
+  // Within a second alone, and once past 10 with other test runs beside it.
+  await until(checkGone, 20_000)
   expect(existsSync(checked)).toBe(false)
   expect(entries('review')).toEqual([])
   expect(status(id)).toBe('cancelled')
