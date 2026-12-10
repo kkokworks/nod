@@ -191,14 +191,15 @@ const ROLE_DUTIES: Record<OpenRole, string> = {
 export const roleLine = (role: OpenRole, name: string): string =>
   `the ${role} ${name}: ${ROLE_DUTIES[role]}`
 // What Claude in a helper session hears of it, as it opens or claims it: then what the person said
-// it is for (describeHelper), when anything is.
+// it is for (describeHelper), when anything is, with what would break a terminal kept out, as nod
+// session claim prints it.
 const HELPER_DUTIES =
   "nod add here puts work in that project, and nod tells this session of the project's tasks it adds or is handed (nod hand) while it takes messages; the project's own session hears of the rest, and of these while this one is off."
 export const helperLine = (p: Project, name: string, description: string | null): string => {
   const line = `the helper ${name} of project p${p.id} ${p.title}: ${HELPER_DUTIES}`
-  return description === null
-    ? line
-    : `${line} The work this helper takes on, and what it keeps to, as the person said: ${description}`
+  if (description === null) return line
+  const said = description.split('\n').map(clean).join('\n')
+  return `${line} The work this helper takes on, and what it keeps to, as the person said: ${said}`
 }
 // What Claude in a project's own session hears of it, as it opens or claims it.
 export const projectSessionLine = (p: Project): string =>
@@ -321,10 +322,10 @@ export function openSession(
   if (description !== undefined && helps === null) throw new Error(DESCRIBES)
   // The session's name is for the person; Claude in it learns its project or role from this line
   // alone, a helper what it is for too. Claude Code keeps a conversation's first system prompt on
-  // resume until it compacts, so a resume passes it too. Its hooks tell nod where it takes its notices (inbox.ts), and but for a
-  // relay's keep its question dialogs from hiding a draft (onAsk). Nod's MCP server (mcp.ts), for the
-  // session's ID, in every role but a relay's, which hears of no decision. An orchestrator's has
-  // the ledger in a pane beside it too (openBoard).
+  // resume until it compacts, so a resume passes it too. Its hooks tell nod where it takes its
+  // notices (inbox.ts), and but for a relay's keep its question dialogs from hiding a draft
+  // (onAsk). Nod's MCP server (mcp.ts), for the session's ID, in every role but a relay's, which
+  // hears of no decision. An orchestrator's has the ledger in a pane beside it too (openBoard).
   const relays = typeof owner === 'object' && owner.role === 'relay'
   const orchestrates = typeof owner === 'object' && owner.role === 'orchestrator'
   const told = (key: string): string[] => [

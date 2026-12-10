@@ -3135,9 +3135,9 @@ ponytail 로 남긴 틈은 `src/sending.ts` 에 적었습니다.
 
 설명은 장부에만 있고 `nod project` 화면에만 보여, 보조 세션의 Claude 는 받지 못했습니다. 사람은 `--description` 이 그 보조의 지침이 된다고 여기고 썼습니다.
 
-- **지시 줄에 붙이기.** `helperLine` 이 설명을 받아, 역할 줄 뒤에 `The work this helper takes on, and what it keeps to, as the person said: <설명>` 을 붙입니다. 설명이 없으면(지웠거나 처음부터 없음) 줄은 전과 같습니다. `nod open` 은 새로 열 때와 resume 때 모두 `--append-system-prompt` 로, `nod session claim` 은 출력의 `this session is …` 줄로 같은 줄을 줍니다. 프로젝트 세션·오케스트레이터·릴레이의 줄은 그대로입니다.
+- **지시 줄에 붙이기.** `helperLine` 이 설명을 받아, 역할 줄 뒤에 `The work this helper takes on, and what it keeps to, as the person said: <설명>` 을 붙입니다. 설명은 `nod project` 처럼 줄마다 `clean` 을 거쳐, 터미널을 깨는 글자가 claim 의 출력에 나가지 않습니다. 설명이 없으면(지웠거나 처음부터 없음) 줄은 전과 같습니다. `nod open` 은 새로 열 때와 resume 때 모두 `--append-system-prompt` 로, `nod session claim` 은 출력의 `this session is …` 줄로 같은 줄을 줍니다. 프로젝트 세션·오케스트레이터·릴레이의 줄은 그대로입니다.
 - **이번 명령의 설명.** `openSession` 은 설명을 장부에 둔 뒤에 줄을 읽습니다(`opening` 의 `line` 을 함수로). 이번에 준 설명이 있으면 그것이, 없으면 저장된 것이 들어가고, 앞뒤 공백을 떼는 규칙도 `describeHelper` 한 곳에 남습니다. claim 은 원래 설명을 둔 뒤에 줄을 만듭니다.
-- **떠 있는 세션에는 밀어 넣지 않기.** `nod session set` 은 장부만 바꾸고, 다음 `nod open` 에 들어간다는 한 줄을 출력과 help 에 적습니다. 떠 있는 세션은 처음 받은 지시를 지닙니다(Claude Code 는 resume 해도 첫 system prompt 를 압축 전까지 지닙니다, `openSession` 주석). 바뀐 설명을 지금 알리려면 사람이 `nod tell <이름>` 으로 보냅니다.
+- **떠 있는 세션에는 밀어 넣지 않기.** `nod session set` 은 장부만 바꾸고, 다음 `nod open` 에 들어간다는 한 줄을 출력과 help 에 적습니다. 이미 떠 있는 Claude Code 프로세스의 system prompt 는 밖에서 바꿀 길이 없어, 그 세션은 뜰 때 받은 지시를 지닙니다. 바뀐 설명을 지금 알리려면 사람이 `nod tell <이름>` 으로 보냅니다.
 - **시험.** `src/todo-cli.test.ts`: 설명을 준 `nod open --role helper` 의 새로 열기·resume 의 지시 줄, 설명 없이 다시 열면 저장된 설명, 지운 뒤에는 없음, 이름만으로 연 것과 `--new`. `src/cli.test.ts`: `nod session claim --role helper` 의 출력 줄, `nod session set` 의 안내 줄, 설명 없는 보조와 다른 역할의 줄.
 
 ## 사용 한도가 풀리면 다시 돌리기 (2026-11-18)

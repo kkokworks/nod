@@ -1148,7 +1148,7 @@ test("a helper's description is given as nod open or nod session claim makes it,
   expect(ok(null, 'session', 'set', 'docs', '--description', 'Do\x1b[2Kcs')).toBe(
     `helper docs off · 0 unfinished tasks\n  Do [2Kcs\n${next('docs')}`,
   )
-  expect(ok(null, 'open', 'docs')).toContain(`${forIt}Do\x1b[2Kcs --settings `)
+  expect(ok(null, 'open', 'docs')).toContain(`${forIt}Do [2Kcs --settings `)
   expect(ok(null, 'session', 'set', 'ops', '--description', '')).toBe(
     `helper ops on · 2 unfinished tasks · no description\n${next('ops')}`,
   )
