@@ -800,7 +800,8 @@ test("nod cancel stops a check going on with the task's session, and no review f
       throw error
     }
   }
-  await until(checkGone)
+  // Within a second alone, and once past 10 with other test runs beside it.
+  await until(checkGone, 20_000)
   expect(existsSync(checked)).toBe(false)
   expect(entries('review')).toEqual([])
   expect(status(id)).toBe('cancelled')
@@ -6793,6 +6794,215 @@ test('yes to a message Claude Code is starting with types nothing, and it runs o
   await settled(id)
   expect(entries('turn').map((t) => t.message)).toEqual(['the brief, once'])
   expect(ledger.decisions(id).every((d) => d.answer !== null)).toBe(true)
+})
+
+// A task whose Claude Code has not taken the message it started with, as a screen it does not get
+// past keeps it (fake-slow-start), and the decision that raises. `history`: rows its conversation
+// had, kept where the fake, still starting, does not look. `meanwhile`: what happens before nod
+// looks whether the message went in.
+async function startStuck(
+  brief: string,
+  history = 0,
+  meanwhile: (to: Worker) => void = () => {},
+): Promise<{ id: number; to: Worker; decisionId: number }> {
+  SENDING.startMs = 100
+  writeFileSync(join(home, 'fake-slow-start'), '')
+  const id = await add(brief)
+  const turn = ledger.openAttempt(id)
+  if (turn === null) throw new Error('no turn')
+  if (history > 0) {
+    const folder = join(process.env.CLAUDE_CONFIG_DIR ?? '', 'projects', 'elsewhere')
+    mkdirSync(folder, { recursive: true })
+    const step = (i: number) => ({
+      type: 'assistant',
+      message: { content: [{ type: 'text', text: `step ${i} of the work so far` }] },
+    })
+    const rows = Array.from({ length: history }, (_, i) => `${JSON.stringify(step(i))}\n`)
+    writeFileSync(join(folder, `${turn.sessionId}.jsonl`), rows.join(''))
+  }
+  const to: Worker = {
+    ledger,
+    home,
+    terminals,
+    taskId: id,
+    attemptId: turn.id,
+    sessionId: turn.sessionId,
+    gone: () => false,
+  }
+  meanwhile(to)
+  await watchStart(to, turn.prompt, listenFor(to, turn.prompt), () => false)
+  const [decision] = ledger.decisions(id)
+  if (decision?.reason !== 'stuck') throw new Error('no stuck decision')
+  return { id, to, decisionId: decision.id }
+}
+
+// Claude Code resting at its prompt, as a worker's copy of its session showed it (2.1.340): its
+// name cut short on the rule above, and Claude Code's suggestion in the prompt, dim on the terminal
+// and plain in what nod reads.
+const RESTING = [
+  '✻ Worked for 2m · done 5:44 PM',
+  '',
+  ' a session named after a long first message, cut short here… ─',
+  '❯ run the tests again',
+  '─'.repeat(60),
+  '  ⏵⏵ auto mode on (shift+tab to cycle)',
+].join('\n')
+
+const said = (content: string) => ({ type: 'user', message: { role: 'user', content } })
+const keep = (path: string, ...rows: object[]): void =>
+  appendFileSync(path, rows.map((r) => `${JSON.stringify(r)}\n`).join(''))
+
+// The copy Claude Code makes of the session `old` to go on in under a new ID, as the dialog of a
+// session another account started lets the person pick (2.1.340): its first `kept` rows, fewer than
+// the old one had, the row that says what it was made from, then `then`. Of a session with no
+// transcript, none.
+function copySession(
+  old: string,
+  kept: number,
+  ...then: object[]
+): { session: string; path: string } {
+  const config = process.env.CLAUDE_CONFIG_DIR ?? ''
+  const from = transcriptPath(config, old)
+  const folder = from === null ? join(config, 'projects', 'elsewhere') : dirname(from)
+  mkdirSync(folder, { recursive: true })
+  const session = crypto.randomUUID()
+  const path = join(folder, `${session}.jsonl`)
+  const copied = from === null ? [] : readFileSync(from, 'utf8').split('\n').slice(0, kept)
+  writeFileSync(path, copied.map((line) => `${line}\n`).join(''))
+  const made = {
+    type: 'derived-from',
+    v: 1,
+    sessionId: session,
+    sessions: [{ id: old, via: 'branch' }],
+  }
+  keep(path, made, ...then)
+  return { session, path }
+}
+
+test('yes to a message Claude Code started with asks no more once Claude Code rests at its prompt without it, a suggestion in it too, and types nothing', async () => {
+  const { id, decisionId } = await startStuck('the brief, once')
+  const { watched, sent } = typedInto(() => RESTING)
+  await answer(ledger, home, watched, decisionId, 'yes', 'human')
+  expect(sent).toEqual([])
+  expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['yes'])
+  expect(heldUp(ledger, id)).toBeNull()
+  expect(status(id)).toBe('running')
+  // Nor does the turn's end send it: had Claude Code kept it after all, it runs once.
+  rmSync(join(home, 'fake-slow-start'))
+  await reaches(id, 'succeeded')
+  await settled(id)
+  expect(entries('turn').map((t) => t.message)).toEqual(['the brief, once'])
+})
+
+test('yes to a message Claude Code started with asks no more once its transcript has a turn without it', async () => {
+  const { id, to, decisionId } = await startStuck('the brief, once', 1)
+  // The person typed something else there, and its turn ran.
+  const path = transcriptPath(process.env.CLAUDE_CONFIG_DIR ?? null, to.sessionId) ?? ''
+  keep(path, said('something else'), { type: 'system', subtype: 'turn_duration' })
+  const { watched, sent } = typedInto()
+  await answer(ledger, home, watched, decisionId, 'yes', 'human')
+  expect(sent).toEqual([])
+  expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['yes'])
+})
+
+test('a turn typed into the copy Claude Code made of a worker’s session ends the task with its done, and the message it started with, taken there, does not go again', async () => {
+  const { id, to, decisionId } = await startStuck('the brief, once', 40)
+  const { session, path } = copySession(to.sessionId, 10, said('the brief, once'))
+  // The person types a line there, and its turn ends with a done.
+  const prompt = { session_id: session, prompt: 'report what you did', transcript_path: path }
+  await onPrompt(ledger, home, terminals, prompt)
+  expect(ledger.openAttempt(id)?.sessionId).toBe(session)
+  keep(path, said('report what you did'))
+  const stop = {
+    session_id: session,
+    last_assistant_message: 'NOD: done | did it',
+    stop_hook_active: false,
+    transcript_path: path,
+  }
+  await onStop(ledger, home, terminals, stop)
+  await reaches(id, 'succeeded')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.sessionId, a.outcome])).toEqual([
+    ['start', session, 'succeeded'],
+  ])
+  expect(ledger.decision(decisionId).answer).toBe('(its turn ended)')
+  expect(readdirSync(join(home, 'work')).filter((f) => f.startsWith(`.stuck-${id}-`))).toEqual([])
+})
+
+test('a message Claude Code started with that it takes in a copy of its session closes its decision there, and the turn goes on in that session', async () => {
+  const { id, to, decisionId } = await startStuck('the brief, once', 40)
+  const { session, path } = copySession(to.sessionId, 10)
+  await onPrompt(ledger, home, terminals, {
+    session_id: session,
+    prompt: 'the brief, once',
+    transcript_path: path,
+  })
+  expect(ledger.decision(decisionId).answer).toBe('(the message went in)')
+  expect(ledger.openAttempt(id)?.sessionId).toBe(session)
+  expect(status(id)).toBe('running')
+  // Started again, its Claude Code goes on in that session.
+  endClaude(id)
+  const again = await until(() => entries('launch')[1], 20_000)
+  expect([again.sessionId, again.resumed]).toEqual([session, true])
+  // A session made from no task's is still none's.
+  const stranger = copySession(crypto.randomUUID(), 0)
+  await onPrompt(ledger, home, terminals, {
+    session_id: stranger.session,
+    prompt: 'hello',
+    transcript_path: stranger.path,
+  })
+  expect(ledger.taskOfSession(stranger.session)).toBeNull()
+  // A copy of that copy keeps the row that says what that one was made from, before its own.
+  const rows = readFileSync(path, 'utf8').trimEnd().split('\n').length
+  const later = copySession(session, rows)
+  await onPrompt(ledger, home, terminals, {
+    session_id: later.session,
+    prompt: 'go on',
+    transcript_path: later.path,
+  })
+  expect(ledger.openAttempt(id)?.sessionId).toBe(later.session)
+}, 40_000)
+
+test('a message Claude Code started with that it takes in a copy of its session as nod finds it not in reads as in there, its decision answered', async () => {
+  const { id, decisionId } = await startStuck('the brief, once', 40, (to) => {
+    // The copy's prompt hook moved the turn (taskOf), and has not said the message went in.
+    const { session } = copySession(to.sessionId, 10, said('the brief, once'))
+    ledger.moveSession(to.taskId, to.sessionId, session)
+  })
+  const { watched, sent } = typedInto(() => 'Loading the conversation…')
+  await answer(ledger, home, watched, decisionId, 'yes', 'human')
+  expect(sent).toEqual([])
+  expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['yes'])
+})
+
+test('an answer with words to a message Claude Code started with, resting in a copy of its session, sends only the words, and a done there ends the task', async () => {
+  const { id, to, decisionId } = await startStuck('the brief, once', 40)
+  const { session, path } = copySession(to.sessionId, 10, said('the brief, once'))
+  // What nod pastes goes in there, as that Claude Code's prompt hook says.
+  const { watched, sent } = typedInto(
+    () => RESTING,
+    undefined,
+    (text) =>
+      onPrompt(ledger, home, terminals, {
+        session_id: session,
+        prompt: text,
+        transcript_path: path,
+      }),
+  )
+  await answer(ledger, home, watched, decisionId, 'report again, with a done line', 'human')
+  expect(sent).toEqual(['Human decision: report again, with a done line'])
+  expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['report again, with a done line'])
+  keep(path, said(sent[0] ?? ''))
+  const stop = {
+    session_id: session,
+    last_assistant_message: 'NOD: done | did it',
+    stop_hook_active: false,
+    transcript_path: path,
+  }
+  await onStop(ledger, home, terminals, stop)
+  await reaches(id, 'succeeded')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.sessionId, a.outcome])).toEqual([
+    ['start', session, 'succeeded'],
+  ])
 })
 
 test('what a person types with the words of a stuck message in it is not that message, which still goes', async () => {

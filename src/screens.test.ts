@@ -9,7 +9,6 @@ import {
   DEFAULT_SCREENS,
   inTurn,
   PROCESS_STATE,
-  promptOn,
   readScreen,
   running,
   type ScreenPlugin,
@@ -20,6 +19,7 @@ import {
   TMUX_SCREEN,
   typeInto,
 } from './screens'
+import { promptOn } from './sending'
 import { type Session, Todos } from './todos'
 import { fileTail, lastTurnOver, turnOver } from './transcript'
 
@@ -852,6 +852,13 @@ test('Claude Code’s prompt shows when its first line is right under the last r
     IDLE.replace(RULE, labeled('a ─ b')),
     IDLE.replace(RULE, labeled('fast mode  demo')),
     IDLE.replace(RULE, labeled('fast mode')),
+    // A name too long for the line, cut short with no ─ before it, and Claude Code's suggestion in
+    // the prompt (dim on the terminal, plain in what nod reads), as a worker's copy of its session
+    // showed them (2.1.340).
+    IDLE.replace(RULE, ' 릴리스를 준비하고 문서를 고치는 긴 이름의 세션… ─').replace(
+      '❯ ',
+      '❯ run the tests again',
+    ),
   ]) {
     expect([shown, promptOn(shown)]).toEqual([shown, true])
   }
@@ -890,6 +897,9 @@ test('Claude Code’s prompt shows when its first line is right under the last r
     IDLE.replace(RULE, `─── History 2/5 ${'─'.repeat(44)}`),
     IDLE.replace(RULE, `${'─'.repeat(9)} demo ─`),
     IDLE.replace(RULE, `${'─'.repeat(20)} demo`),
+    // No ─ before a label that is not cut short, or one at the start of its line.
+    IDLE.replace(RULE, ' demo ─'),
+    IDLE.replace(RULE, 'demo… ─'),
   ]) {
     expect([shown, promptOn(shown)]).toEqual([shown, false])
   }

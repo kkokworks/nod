@@ -137,6 +137,21 @@ test('a task’s tokens are counted by part and model: a response once for its I
   ])
 })
 
+test('a task whose turn went on in a copy Claude Code made of its session counts what the copy left out', () => {
+  const { ledger, start, keep, count } = setup()
+  const id = start()
+  const s = `session-${id}`
+  ledger.moveSession(id, s, 'copy')
+  keep(`${s}.jsonl`, says('m1', 'big', 1), says('m2', 'big', 2), started('a1'))
+  keep(`${s}/subagents/agent-a1.jsonl`, says('m3', 'small', 4))
+  const made = { type: 'derived-from', sessions: [{ id: s, via: 'branch' }] }
+  keep('copy.jsonl', says('m1', 'big', 1), started('a1'), made, says('m4', 'big', 8))
+  expect(count(id)).toEqual({
+    tokens: { worker: { big: use(3, 11) }, subagents: { small: use(1, 4) }, review: null },
+    missing: [],
+  })
+})
+
 test('a model named as what every object has is counted as any other', () => {
   const { start, keep, count } = setup()
   const id = start()

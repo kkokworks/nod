@@ -5,7 +5,7 @@ import { FINISHED, type Ledger, type Task } from './ledger'
 import { message } from './proc'
 import { jsonOrNull } from './report'
 import { reviewedTask } from './review'
-import { subagentsOf, transcriptOf } from './transcript'
+import { derivedFrom, subagentsOf, transcriptOf } from './transcript'
 import { clean } from './view'
 
 // The tokens the model calls of tasks used, counted from Claude Code's transcripts each time they
@@ -127,10 +127,17 @@ function addTask(total: Tokens, ledger: Ledger, home: string, task: Task, since:
 
   const missing: string[] = []
   const workers: string[] = []
-  for (const session of new Set(ledger.attempts(task.id).map((a) => a.sessionId))) {
+  const sessions = new Set(ledger.attempts(task.id).map((a) => a.sessionId))
+  for (const session of sessions) {
     const file = transcriptOf(ledger, home, task.id, session)
-    if (file === null) missing.push(`session ${session}`)
-    else workers.push(file)
+    if (file === null) {
+      missing.push(`session ${session}`)
+      continue
+    }
+    workers.push(file)
+    // And the one a session went on from in a copy (taskOf in hooks.ts), which may be no turn's now:
+    // the copy holds not all of it, nor its subagents. A Set goes on to those added as it goes.
+    for (const from of derivedFrom(file)?.sessions ?? []) sessions.add(from)
   }
   // Adds the sessions' calls to `part` and their subagents' to `within`, and returns the subagents
   // with no transcript.
