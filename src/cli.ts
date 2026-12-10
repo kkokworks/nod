@@ -200,8 +200,9 @@ const USAGE = `usage:
                                    of them while it takes messages, the project's session while
                                    it does not. nod add there keeps to the project. A name another
                                    role or another project's helper has is refused. --description
-                                   says what work is its, kept by the name for each session of it
-                                   (nod project <project> shows it); an empty one clears it
+                                   says what work is its, kept by the name for each session of it:
+                                   nod open gives it to Claude in it with its role, new or resumed,
+                                   and nod project <project> shows it; an empty one clears it
   nod open <name> [--new]          the latest session of that name, as a project's is opened, when
                                    no project goes by it; a session of another name runs beside
                                    it. A helper's is as above. In a role of no project, its tasks
@@ -223,7 +224,10 @@ const USAGE = `usage:
                                    description are as nod open's, which opens it again
   nod session set <name> --description <text>
                                    what the helper of that name is for from now on; an empty one
-                                   clears it
+                                   clears it. nod open gives it to the helper's Claude from its
+                                   next open on (a resumed conversation may keep what it first
+                                   heard until it compacts; --new opens one that has it); nod
+                                   pushes nothing into a session of it already running
   nod hand <task> [<helper>]       hand a task in a project to the project's helper of that name,
                                    or with none back to the project's session: what nod has not
                                    told of it yet, and all after, goes there
@@ -1392,7 +1396,7 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
     typeof seat === 'number'
       ? projectSessionLine(todos.project(seat))
       : 'project' in seat
-        ? helperLine(todos.project(seat.project), name)
+        ? helperLine(todos.project(seat.project), name, todos.helperDescription(seat.project, name))
         : roleLine(seat.role, name)
   console.log(`this session is ${line}`)
   // A Claude already running keeps the name Claude Code gave it, not the one nod open would, so

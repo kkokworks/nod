@@ -1284,16 +1284,21 @@ export class Todos {
       .list()
       .filter((t) => UNFINISHED.includes(t.status) && this.projectOf(t) === projectId)
     return sessions.map((session) => {
-      const said = this.first(
-        q
-          .selectFrom('helperDescriptions')
-          .select('description')
-          .where('projectId', '=', projectId)
-          .where('name', '=', session.name),
-      )
       const unfinished = tasks.filter((t) => this.helperOf(t, projectId)?.id === session.id).length
-      return { session, description: said?.description ?? null, unfinished }
+      return { session, description: this.helperDescription(projectId, session.name), unfinished }
     })
+  }
+
+  // What the project's helper of that name is for (describeHelper), or null when nothing is said.
+  helperDescription(projectId: number, name: string): string | null {
+    const said = this.first(
+      q
+        .selectFrom('helperDescriptions')
+        .select('description')
+        .where('projectId', '=', projectId)
+        .where('name', '=', name),
+    )
+    return said?.description ?? null
   }
 
   // Where a Claude session belongs, a project's own or its helper; null for one of no project.

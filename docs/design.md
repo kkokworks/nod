@@ -3131,6 +3131,16 @@ ponytail 로 남긴 틈은 `src/sending.ts` 에 적었습니다.
 - **나누기는 스킬 규칙.** 일이 어느 설명에 드는지는 의미 판단이라 nod 가 가르지 않습니다. 프로젝트 세션이 시작할 때와 `nod add` 전마다 목록을 보고, 켜진 보조의 설명에 드는 일은 할 일 번호를 보내 보조가 맡게 하고, 이미 맡긴 자기 몫 작업은 `nod hand` 로 넘깁니다(열린 결정이 있으면 사용자에게 묻기). 애매하거나 보조가 꺼져 있거나 설명이 없으면 넘기지 않고, 보조는 설명 밖의 할 일을 돌려보냅니다(`skills/nod/delegate.md` 「일 나누기」). `nod add` 의 자동 배분은 스킬로 써 보고 놓치는 것이 보이면 그때 코드로 옮깁니다.
 - **시험.** `src/todos.test.ts`: 보조 없음, 이름 순, 보조 몫 안 끝난 작업 수(넣은 것·넘겨받은 것·되돌린 것·끝난 것), 설명 정하기·바꾸기·지우기, 앞뒤 공백과 공백뿐인 설명, 새 세션이 설명을 이어받는지, 다른 프로젝트·역할로 옮긴 이름과 같은 이름으로 돌아오면 앞 설명을 다시 쓰는지. `src/cli.test.ts`: `nod open`·`nod session claim` 의 `--description`, `nod session set`, 이름만으로 다시 연 `nod open` 과 `--new` 뒤에도 그대로인지, 켜짐·꺼짐과 작업 수, 여러 줄 설명과 터미널을 깨는 글자, 보조가 아닌 세션의 거절. `src/ledger.test.ts`: 옛 장부를 올리면 빈 `helper_descriptions` 가 생기는지.
 
+### 보조의 설명을 그 보조의 지시로 (2026-12-10)
+
+설명은 장부에만 있고 `nod project` 화면에만 보여, 보조 세션의 Claude 는 받지 못했습니다. 사람은 `--description` 이 그 보조의 지침이 된다고 여기고 썼습니다.
+
+- **지시 줄에 붙이기.** `helperLine` 이 설명을 받아, 역할 줄 뒤에 `The work this helper takes on, and what it keeps to: <설명>` 을 붙입니다. 설명은 `nod project` 처럼 줄마다 `clean` 을 거쳐, 설명의 터미널을 깨는 글자가 claim 의 출력에 나가지 않습니다(보조 이름과 프로젝트 제목은 전처럼 그대로). 사람의 말이라고 붙이지 않습니다. `nod session set`·`--description` 은 nod 를 돌리는 어느 Claude 세션도 쓸 수 있어서입니다(claim 이 세션 안에서 도는 명령이라 막지 않았습니다). 설명이 없으면(지웠거나 처음부터 없음) 줄은 전과 같습니다. `nod open` 은 새로 열 때와 resume 때 모두 `--append-system-prompt` 로, `nod session claim` 은 출력의 `this session is …` 줄로 같은 줄을 줍니다. 프로젝트 세션·오케스트레이터·릴레이의 줄은 그대로입니다.
+- **이번 명령의 설명.** `openSession` 은 설명을 장부에 둔 뒤에 줄을 읽습니다(`opening` 의 `line` 을 함수로). 이번에 준 설명이 있으면 그것이, 없으면 저장된 것이 들어가고, 앞뒤 공백을 떼는 규칙도 `describeHelper` 한 곳에 남습니다. claim 은 원래 설명을 둔 뒤에 줄을 만듭니다.
+- **떠 있는 세션에는 밀어 넣지 않기.** `nod session set` 은 장부만 바꾸고, 다음 `nod open` 에 들어간다는 한 줄을 출력과 help 에 적습니다. 이미 떠 있는 Claude Code 프로세스의 system prompt 는 밖에서 바꿀 길이 없어, 그 세션은 뜰 때 받은 지시를 지닙니다. 바뀐 설명을 지금 알리려면 사람이 `nod tell <이름>` 으로 보냅니다.
+- **resume 한 대화가 바뀐 설명을 곧바로 듣는지는 재지 않았습니다.** 레포 안의 두 기록이 어긋납니다. `nod open` 이 프로젝트 줄을 넣은 커밋과 `openSession` 주석은 Claude Code 가 resume 해도 대화의 첫 system prompt 를 압축 전까지 다시 쓴다고 적고, 「결과 올리기」의 워커 기록은 띄울 때마다 다시 지은 system prompt 를 되살린 세션도 받는다고 적습니다. 이번 작업의 샌드박스에서는 Claude Code 를 로그인한 채 띄울 수 없어 재지 못했습니다. 그래서 help 와 `nod session set` 의 출력은 nod 가 다음 `nod open` 부터 넣는다는 것만 말하고, 이어 연 대화는 압축 전까지 처음 받은 것을 지닐 수 있으며 `--new` 로 연 대화는 받는다고 적습니다.
+- **시험.** `src/todo-cli.test.ts`: 설명을 준 `nod open --role helper` 의 새로 열기·resume 의 지시 줄, 설명 없이 다시 열면 저장된 설명, 지운 뒤에는 없음, 이름만으로 연 것과 `--new`, 프로젝트 세션·오케스트레이터·릴레이의 줄. `src/cli.test.ts`: `nod open` 의 argv, `nod session claim --role helper` 의 출력 줄과 다시 claim 한 줄, `nod session set` 의 안내 줄(설명을 둘 때와 지울 때), 설명 없는 보조.
+
 ## 사용 한도가 풀리면 다시 돌리기 (2026-11-18)
 
 리뷰가 `the review exited with 1: You've hit your weekly limit · resets Nov 21 at 7pm (Asia/Seoul)` 로 실패한 작업이 며칠째 error 로 서 있었습니다. 풀리는 시각이 오류에 있는데도 사람이 기억했다가 `nod resume` 해야 했습니다. 다른 작업은 `Failed to authenticate. API Error: 403 Attention Required! | Cloudflare` 로 error 가 됐고, 이것은 풀리는 시각이 없습니다.

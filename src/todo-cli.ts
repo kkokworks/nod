@@ -190,11 +190,17 @@ const ROLE_DUTIES: Record<OpenRole, string> = {
 }
 export const roleLine = (role: OpenRole, name: string): string =>
   `the ${role} ${name}: ${ROLE_DUTIES[role]}`
-// What Claude in a helper session hears of it, as it opens or claims it.
+// What Claude in a helper session hears of it, as it opens or claims it: then what it is for
+// (describeHelper), when anything is, with what would break a terminal kept out, as nod session
+// claim prints it. Not said to be the person's: any session that runs nod may set it.
 const HELPER_DUTIES =
   "nod add here puts work in that project, and nod tells this session of the project's tasks it adds or is handed (nod hand) while it takes messages; the project's own session hears of the rest, and of these while this one is off."
-export const helperLine = (p: Project, name: string): string =>
-  `the helper ${name} of project p${p.id} ${p.title}: ${HELPER_DUTIES}`
+export const helperLine = (p: Project, name: string, description: string | null): string => {
+  const line = `the helper ${name} of project p${p.id} ${p.title}: ${HELPER_DUTIES}`
+  if (description === null) return line
+  const said = description.split('\n').map(clean).join('\n')
+  return `${line} The work this helper takes on, and what it keeps to: ${said}`
+}
 // What Claude in a project's own session hears of it, as it opens or claims it.
 export const projectSessionLine = (p: Project): string =>
   `for project p${p.id} ${p.title}: nod add here puts work in that project, and the project's tasks and decisions are this session's.`
@@ -225,8 +231,9 @@ export function namedSeat(
 
 // All nod open tells apart by what it opens: a session of no project with `role`, a project's
 // helper, or by its name when no project goes by `ref`, else a project. `of`: how nod names it,
-// `owner`: whose a new session is, `name`: the session's, `line`: what Claude in it hears,
-// `opens`: what nod open takes to open it again, `latest`: the one that stands for it.
+// `owner`: whose a new session is, `name`: the session's, `line`: what Claude in it hears, read once
+// nod open has kept a helper's description, `opens`: what nod open takes to open it again,
+// `latest`: the one that stands for it.
 function opening(
   todos: Todos,
   ref: string,
@@ -238,7 +245,7 @@ function opening(
     opens: ref,
     owner: { role: r, name: ref },
     name: ref,
-    line: `nod open opened this session as ${roleLine(r, ref)}`,
+    line: () => `nod open opened this session as ${roleLine(r, ref)}`,
     latest,
   })
   const helping = (p: Project, latest: Session | null) => ({
@@ -246,7 +253,8 @@ function opening(
     opens: helperOpens(ref, p.id),
     owner: { role: 'helper' as const, name: ref, project: p.id },
     name: helperTitle(p, ref),
-    line: `nod open opened this session as ${helperLine(p, ref)}`,
+    line: () =>
+      `nod open opened this session as ${helperLine(p, ref, todos.helperDescription(p.id, ref))}`,
     latest,
   })
   const seat = namedSeat(todos, 'nod open', ref, role, project)
@@ -274,7 +282,7 @@ function opening(
     opens: `p${p.id}`,
     owner: p.id,
     name: sessionTitle(p),
-    line: `nod open opened this session ${projectSessionLine(p)}`,
+    line: () => `nod open opened this session ${projectSessionLine(p)}`,
     latest: todos.latestSession(p.id),
   }
 }
@@ -313,16 +321,16 @@ export function openSession(
   const helps = typeof owner === 'object' && 'project' in owner ? owner.project : null
   if (description !== undefined && helps === null) throw new Error(DESCRIBES)
   // The session's name is for the person; Claude in it learns its project or role from this line
-  // alone. Claude Code keeps a conversation's first system prompt on resume until it compacts, so a
-  // resume passes it too. Its hooks tell nod where it takes its notices (inbox.ts), and but for a
-  // relay's keep its question dialogs from hiding a draft (onAsk). Nod's MCP server (mcp.ts), for the
-  // session's ID, in every role but a relay's, which hears of no decision. An orchestrator's has
-  // the ledger in a pane beside it too (openBoard).
+  // alone, a helper what it is for too. Claude Code keeps a conversation's first system prompt on
+  // resume until it compacts, so a resume passes it too. Its hooks tell nod where it takes its
+  // notices (inbox.ts), and but for a relay's keep its question dialogs from hiding a draft
+  // (onAsk). Nod's MCP server (mcp.ts), for the session's ID, in every role but a relay's, which
+  // hears of no decision. An orchestrator's has the ledger in a pane beside it too (openBoard).
   const relays = typeof owner === 'object' && owner.role === 'relay'
   const orchestrates = typeof owner === 'object' && owner.role === 'orchestrator'
   const told = (key: string): string[] => [
     '--append-system-prompt',
-    line,
+    line(),
     '--settings',
     openSettings(relays),
     ...(relays ? [] : openMcp(key)),
@@ -783,14 +791,18 @@ export function helperText(h: ProjectHelper): string {
 }
 
 // `nod session set <name> --description <text>`: what the helper of that name is for from now on;
-// an empty one clears it. It prints the helper as nod project shows it.
+// an empty one clears it. It prints the helper as nod project shows it, then when its Claude hears
+// it: nod open gives it, and nod pushes nothing into a session already running. Whether a resumed
+// conversation hears it before it compacts is unmeasured (docs/design.md).
 export function describeHelper(todos: Todos, name: string, description: string | null): string {
   const latest = todos.latestNamed(name)
   const place = latest?.role === 'helper' ? todos.sessionPlace(latest.sessionKey) : null
   if (place === null) throw new Error(`no helper is named ${name}; ${DESCRIBES}`)
   todos.describeHelper(place.project.id, name, description)
   const shown = todos.helpers(place.project.id).find((h) => h.session.name === name)
-  return shown === undefined ? '' : helperText(shown)
+  const what = todos.helperDescription(place.project.id, name) === null ? 'no description' : 'this'
+  const heard = `nod open ${helperOpens(name, place.project.id)} gives its Claude ${what} from its next open on (a resumed conversation may keep what it first heard until it compacts; --new opens one that has it); a session of it running now goes on with what it was told`
+  return shown === undefined ? heard : `${helperText(shown)}\n${heard}`
 }
 // Why --description is refused but for a helper.
 export const DESCRIBES =

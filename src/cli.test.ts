@@ -1094,22 +1094,22 @@ test("a helper's description is given as nod open or nod session claim makes it,
   }
   const describes = 'only a helper has a description'
 
+  // What Claude in a helper hears of what it is for, after what any helper hears of its role.
+  const forIt = 'The work this helper takes on, and what it keeps to: '
+  const claim = (...more: string[]) =>
+    ok('key-a', 'session', 'claim', 'ops', '--role', 'helper', '--project', `p${p.id}`, ...more)
+
   expect(helpers()).toEqual([])
-  ok(null, 'open', 'review', '--role', 'helper', '--project', `p${p.id}`, '--description', 'PRs')
-  ok(null, 'open', 'docs', '--role', 'helper', '--project', `p${p.id}`)
+  expect(
+    ok(null, 'open', 'review', '--role', 'helper', '--project', `p${p.id}`, '--description', 'PRs'),
+  ).toContain(`while this one is off. ${forIt}PRs --settings `)
+  expect(ok(null, 'open', 'docs', '--role', 'helper', '--project', `p${p.id}`)).not.toContain(forIt)
   // A session nod does not know, claimed with what it is for, on while its socket is there.
-  ok(
-    'key-a',
-    'session',
-    'claim',
-    'ops',
-    '--role',
-    'helper',
-    '--project',
-    `p${p.id}`,
-    '--description',
-    'Deploys\nand rollbacks',
+  expect(claim('--description', 'Deploys\nand rollbacks')).toStartWith(
+    `this session is the helper ops of project p${p.id} Release: nod add here puts work in that project, and nod tells this session of the project's tasks it adds or is handed (nod hand) while it takes messages; the project's own session hears of the rest, and of these while this one is off. ${forIt}Deploys\nand rollbacks\nother sessions send to this one with nod tell 'ops' <message...>`,
   )
+  // Claimed again, it hears the one kept.
+  expect(claim()).toContain(`${forIt}Deploys\nand rollbacks\n`)
   const socket = join(home, 'ops.sock')
   writeFileSync(socket, '')
   todos.setSocket('key-a', socket)
@@ -1141,16 +1141,23 @@ test("a helper's description is given as nod open or nod session claim makes it,
     '    PRs',
   ])
 
-  // Changed and cleared by its name; what would break a terminal stays out.
+  // Changed and cleared by its name, which nod open gives its Claude from its next open on; what
+  // would break a terminal stays out.
+  const next = (name: string, what: string) =>
+    `nod open '${name}' --role helper --project p${p.id} gives its Claude ${what} from its next open on (a resumed conversation may keep what it first heard until it compacts; --new opens one that has it); a session of it running now goes on with what it was told\n`
   expect(ok(null, 'session', 'set', 'docs', '--description', 'Do\x1b[2Kcs')).toBe(
-    'helper docs off · 0 unfinished tasks\n  Do [2Kcs\n',
+    `helper docs off · 0 unfinished tasks\n  Do [2Kcs\n${next('docs', 'this')}`,
   )
+  expect(ok(null, 'open', 'docs')).toContain(`${forIt}Do [2Kcs --settings `)
   expect(ok(null, 'session', 'set', 'ops', '--description', '')).toBe(
-    'helper ops on · 2 unfinished tasks · no description\n',
+    `helper ops on · 2 unfinished tasks · no description\n${next('ops', 'no description')}`,
   )
+  expect(ok(null, 'open', 'ops')).not.toContain(forIt)
   // nod open by the name alone changes it too, and a new session of the name keeps it.
-  ok(null, 'open', 'review', '--description', 'Reviews pull requests')
-  ok(null, 'open', 'review', '--new')
+  expect(ok(null, 'open', 'review', '--description', 'Reviews pull requests')).toContain(
+    `${forIt}Reviews pull requests --settings `,
+  )
+  expect(ok(null, 'open', 'review', '--new')).toContain(`${forIt}Reviews pull requests --settings `)
   expect(todos.latestNamed('review')?.sessionKey).not.toBe(review)
   expect(helpers()).toEqual([
     '  helper docs off · 0 unfinished tasks',
