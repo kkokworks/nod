@@ -6797,10 +6797,12 @@ test('yes to a message Claude Code is starting with types nothing, and it runs o
 
 // A task whose Claude Code has not taken the message it started with, as a screen it does not get
 // past keeps it (fake-slow-start), and the decision that raises. `history`: rows its conversation
-// had, kept where the fake, still starting, does not look.
+// had, kept where the fake, still starting, does not look. `meanwhile`: what happens before nod
+// looks whether the message went in.
 async function startStuck(
   brief: string,
   history = 0,
+  meanwhile: (to: Worker) => void = () => {},
 ): Promise<{ id: number; to: Worker; decisionId: number }> {
   SENDING.startMs = 100
   writeFileSync(join(home, 'fake-slow-start'), '')
@@ -6826,6 +6828,7 @@ async function startStuck(
     sessionId: turn.sessionId,
     gone: () => false,
   }
+  meanwhile(to)
   await watchStart(to, turn.prompt, listenFor(to, turn.prompt), () => false)
   const [decision] = ledger.decisions(id)
   if (decision?.reason !== 'stuck') throw new Error('no stuck decision')
@@ -6957,6 +6960,18 @@ test('a message Claude Code started with that it takes in a copy of its session 
   })
   expect(ledger.openAttempt(id)?.sessionId).toBe(later.session)
 }, 40_000)
+
+test('a message Claude Code started with that it takes in a copy of its session as nod finds it not in reads as in there, its decision answered', async () => {
+  const { id, decisionId } = await startStuck('the brief, once', 40, (to) => {
+    // The copy's prompt hook moved the turn (taskOf), and has not said the message went in.
+    const { session } = copySession(to.sessionId, 10, said('the brief, once'))
+    ledger.moveSession(to.taskId, to.sessionId, session)
+  })
+  const { watched, sent } = typedInto(() => 'Loading the conversation…')
+  await answer(ledger, home, watched, decisionId, 'yes', 'human')
+  expect(sent).toEqual([])
+  expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['yes'])
+})
 
 test('an answer with words to a message Claude Code started with, resting in a copy of its session, sends only the words, and a done there ends the task', async () => {
   const { id, to, decisionId } = await startStuck('the brief, once', 40)

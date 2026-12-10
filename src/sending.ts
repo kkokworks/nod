@@ -8,7 +8,16 @@ import { PROMPTED_OPTION, sessionName } from './place'
 import { message } from './proc'
 import { withoutRebuilt } from './review'
 import { pasted, type Terminals } from './tmux'
-import { heardOf, holds, promptMark, transcriptSince, transcriptSize, turnOver } from './transcript'
+import {
+  derivedFrom,
+  heardOf,
+  holds,
+  promptMark,
+  transcriptOf,
+  transcriptSince,
+  transcriptSize,
+  turnOver,
+} from './transcript'
 import { oneLine } from './view'
 
 // Knowing that a message nod typed into a worker's terminal went in (docs/design.md, 「안내 창에
@@ -296,6 +305,12 @@ async function stuck(
     const held: Unsent = { text, from, started, session: to.sessionId }
     writeFileSync(file, JSON.stringify(held), { mode: 0o600 })
   })
+  // The turn went on in a copy of its session as this asked (taskOf in hooks.ts, which moved the
+  // files there were): this one moves too.
+  const now = ledger.attempt(attemptId).sessionId
+  const copy = now === to.sessionId ? null : transcriptOf(ledger, home, taskId, now)
+  const made = copy === null ? null : derivedFrom(copy)
+  if (made !== null) movedTo(ledger, home, taskId, to.sessionId, now, made.at)
 }
 
 // Sends the message of a stuck decision a person answered, unless that can do harm; then raises it
