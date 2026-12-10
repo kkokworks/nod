@@ -6935,6 +6935,10 @@ test('a message Claude Code started with that it takes in a copy of its session 
   expect(ledger.decision(decisionId).answer).toBe('(the message went in)')
   expect(ledger.openAttempt(id)?.sessionId).toBe(session)
   expect(status(id)).toBe('running')
+  // Started again, its Claude Code goes on in that session.
+  endClaude(id)
+  const again = await until(() => entries('launch')[1], 20_000)
+  expect([again.sessionId, again.resumed]).toEqual([session, true])
   // A session made from no task's is still none's.
   const stranger = copySession(crypto.randomUUID(), 0)
   await onPrompt(ledger, home, terminals, {
@@ -6943,7 +6947,7 @@ test('a message Claude Code started with that it takes in a copy of its session 
     transcript_path: stranger.path,
   })
   expect(ledger.taskOfSession(stranger.session)).toBeNull()
-})
+}, 40_000)
 
 test('an answer with words to a message Claude Code started with, resting in a copy of its session, sends only the words, and a done there ends the task', async () => {
   const { id, to, decisionId } = await startStuck('the brief, once', 40)
