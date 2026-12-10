@@ -129,6 +129,37 @@ export function subagentsOf(path: string): string[] {
     .map((f) => join(beside, f))
 }
 
+const DerivedFrom = z.object({
+  type: z.literal('derived-from'),
+  sessions: z.array(z.object({ id: z.string() })),
+})
+
+// The sessions Claude Code made the session of the transcript `file` from, and where in the file, in
+// bytes, the new session's own rows begin: its first `derived-from` row, which comes after the rows
+// it copied. Claude Code writes one (`via: branch`) as it goes on in a copy of a session another
+// account started, the choice its dialog "This session belongs to another account" offers, under a
+// new session ID (2.1.340, read from one worker's transcript). Null for a session made from none,
+// and for a file that cannot be read.
+export function derivedFrom(file: string): { sessions: string[]; at: number } | null {
+  let text: Buffer
+  try {
+    text = readFileSync(file)
+  } catch {
+    return null
+  }
+  // Inside a message's text the words are escaped, so only a row's own type matches.
+  const mark = '"type":"derived-from"'
+  for (let i = text.indexOf(mark); i !== -1; i = text.indexOf(mark, i + 1)) {
+    const at = text.lastIndexOf('\n', i) + 1
+    const end = text.indexOf('\n', i)
+    const row = DerivedFrom.safeParse(
+      jsonOrNull(text.subarray(at, end === -1 ? undefined : end).toString()),
+    )
+    if (row.success) return { sessions: row.data.sessions.map((s) => s.id), at }
+  }
+  return null
+}
+
 // Whether Claude Code keeps a transcript of session `sessionId` in the config dir `config`.
 export function hasTranscript(config: string | null, sessionId: string): boolean {
   return transcriptPath(config, sessionId) !== null

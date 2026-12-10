@@ -1891,6 +1891,19 @@ export class Ledger {
     this.run(q.deleteFrom('messages').where('id', '=', id))
   }
 
+  // The task's open turn goes on in session `to`, which Claude Code made of the session `from` it was
+  // in (taskOf in hooks.ts); a turn in another session, or none open, stays as it is.
+  moveSession(taskId: number, from: string, to: string): void {
+    this.run(
+      q
+        .updateTable('attempts')
+        .set({ sessionId: to })
+        .where('taskId', '=', taskId)
+        .where('sessionId', '=', from)
+        .where('finishedAt', 'is', null),
+    )
+  }
+
   setPrompt(attemptId: number, prompt: string): void {
     this.run(q.updateTable('attempts').set({ prompt }).where('id', '=', attemptId))
   }

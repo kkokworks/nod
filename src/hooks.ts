@@ -24,10 +24,17 @@ import {
 } from './place'
 import { message } from './proc'
 import { askedAgain } from './review'
-import { wentIn } from './sending'
+import { movedTo, wentIn } from './sending'
 import { pasted, running, type Terminals } from './tmux'
 import { SELF } from './todos'
-import { HELD_BACK, PASTE_WRAP, promptMark, textsThisTurn, transcriptTail } from './transcript'
+import {
+  derivedFrom,
+  HELD_BACK,
+  PASTE_WRAP,
+  promptMark,
+  textsThisTurn,
+  transcriptTail,
+} from './transcript'
 import {
   currentTurn,
   cutOff,
@@ -77,7 +84,11 @@ export const StopFailureEvent = z.object({
 })
 // Sent as Claude Code takes in a message, before its turn (measured on 2.1.310 with `claude -p`:
 // session_id, transcript_path, cwd, prompt_id, permission_mode, hook_event_name, prompt).
-export const PromptEvent = z.object({ session_id: z.string(), prompt: z.string() })
+export const PromptEvent = z.object({
+  session_id: z.string(),
+  prompt: z.string(),
+  transcript_path: z.string().optional(),
+})
 
 // `source`: why the session starts: startup, resume, clear or compact. A compacted conversation
 // keeps its session ID (2.1.310).
@@ -92,6 +103,35 @@ export const ToolEvent = z.object({
   agent_id: z.string().optional(),
 })
 
+// The task of the worker whose hook passed `event`: the one its session is of, or, for a session nod
+// did not start, the one of the session Claude Code made it from (derivedFrom), whose open turn goes
+// on in it from now on (moveSession), its stuck messages looked for there (movedTo). Claude Code
+// makes one of a worker's session when the person picks to go on in a copy of it, as a session
+// another account started asks as it is resumed (a worker started again as the account now in use,
+// nod account): with nothing of its hooks in the ledger, its turns, their done too, went unrecorded,
+// and a stuck message it took read as never in. Only the prompt and Stop hooks look: each turn
+// starts with the one and ends with the other, and the hooks between go by the ledger as they left it.
+// ponytail: a session Claude Code started anew in the worker's terminal (/clear) says it was made
+// from none, and is still no task's.
+export function taskOf(
+  ledger: Ledger,
+  home: string,
+  event: { session_id: string; transcript_path?: string | undefined },
+): number | null {
+  const known = ledger.taskOfSession(event.session_id)
+  if (known !== null || event.transcript_path === undefined) return known
+  const made = derivedFrom(event.transcript_path)
+  if (made === null) return null
+  for (const from of made.sessions) {
+    const taskId = ledger.taskOfSession(from)
+    if (taskId === null) continue
+    ledger.moveSession(taskId, from, event.session_id)
+    movedTo(ledger, home, taskId, from, event.session_id, made.at)
+    return taskId
+  }
+  return null
+}
+
 // Called by the Stop hook. Returns the hook's stdout: a "block" that makes Claude Code continue the
 // same turn with a failed check's output, or null to let the worker stop.
 // `landNow`: how the task's landing goes on once this turn made it succeed (landSoon), but in tests.
@@ -102,7 +142,7 @@ export async function onStop(
   event: z.infer<typeof StopEvent>,
   landNow: (home: string, repo: string) => unknown = landSoon,
 ): Promise<string | null> {
-  const taskId = ledger.taskOfSession(event.session_id)
+  const taskId = taskOf(ledger, home, event)
   if (taskId === null) return null
   // Of a turn the task's end closed (nod cancel, a decision dropped): it ended, so nothing of that
   // turn goes in, not as one typed into the terminal either (currentAttempt would open it).
@@ -230,7 +270,7 @@ export async function onPrompt(
   terminals: Terminals,
   event: z.infer<typeof PromptEvent>,
 ): Promise<void> {
-  const taskId = ledger.taskOfSession(event.session_id)
+  const taskId = taskOf(ledger, home, event)
   if (taskId === null) return
   const name = sessionName(taskId)
   // First, and whatever else fails: what sent the message waits on this (listen in sending.ts).

@@ -239,6 +239,7 @@ export const StopEvent = z.object({
   session_id: z.string(),
   last_assistant_message: z.string(),
   stop_hook_active: z.boolean(),
+  transcript_path: z.string().optional(),
   // The session's background work still running or about to as the turn ends: agents (`subagent`),
   // shells, monitors (measured on 2.1.309; older versions leave it out). Only how much there is
   // counts, so an entry nod cannot read still counts, and a list it cannot read is none: it must

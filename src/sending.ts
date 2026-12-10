@@ -8,14 +8,16 @@ import { PROMPTED_OPTION, sessionName } from './place'
 import { message } from './proc'
 import { withoutRebuilt } from './review'
 import { pasted, type Terminals } from './tmux'
-import { heardOf, holds, promptMark, transcriptSince, transcriptSize } from './transcript'
+import { heardOf, holds, promptMark, transcriptSince, transcriptSize, turnOver } from './transcript'
 import { oneLine } from './view'
 
 // Knowing that a message nod typed into a worker's terminal went in (docs/design.md, 「안내 창에
 // 막힌 메시지」): a paste reports nothing, and a dialog on the screen takes its keys. So this closes a
 // dialog nod knows with Escape, the one key that picks nothing, and looks for the message in what
-// Claude Code shows of it; one that does not go in is a decision with the screen in it. It only
-// sends, looks and asks: which turn a message is for is worker.ts's.
+// Claude Code shows of it; one that does not go in is a decision with the screen in it. Whether
+// Claude Code's prompt shows (promptOn) is here too, which the session page's input also goes by. It
+// only sends, looks and asks: which turn a message is for is worker.ts's, and which task a session
+// is hooks.ts's (taskOf), which has what waits here follow a session Claude Code copied (movedTo).
 
 // In the open so a test can shorten them. `waitMs`: how long a pasted message has to show, past a
 // hook of the person's, which runs before Claude Code writes it down. `closeMs`: between looks while
@@ -57,6 +59,35 @@ export function knownDialog(screen: string): boolean {
     if (shown.slice(at + 1).some((line) => PROMPT_LINE.test(line))) return false
     return shown.slice(0, at).some((line) => line.includes(title))
   })
+}
+
+// A rule as wide as the terminal, as Claude Code draws them (dialogOn's).
+const RULE = /^─{10,}\s*$/
+// The rule above the prompt may end in a label, then one more ─: the session's name (--name,
+// /rename), its tags (fast mode, effort) or both, whatever their letters (2.1.331-334's binaries).
+// A label too long for the line is cut short with …, and no ─ is left before it (a worker's copy of
+// its session, named after its first message, 2.1.340). The rule under it gets none.
+const LABELED = /^(─{10,} .+| .+…) ─\s*$/
+
+// Whether Claude Code's prompt is the last thing `screen` shows, ready for words: its first line,
+// which starts with ❯, right under the rule above it (RULE or LABELED), the last rule (RULE) under
+// it, and under that only Claude Code's footer, whose lines it indents (2.1.33x draws its prompt
+// between two rules as wide as the terminal, dialog.test.ts). Not a shell, a pager or another
+// program, where what nod types would run as it is: neither under the last screen of a Claude Code
+// that ended or stopped there, as a shell's prompt starts its line; nor bash mode (!) or memory mode
+// (#), where Claude Code would run it or keep it; nor a dialog, under which Claude Code draws no
+// prompt (knownDialog).
+// ponytail: by how Claude Code draws it; one drawn otherwise reads as none, and the session page
+// says it cannot type there, and a message Claude Code started with is asked about again (pastStart):
+// also a rule whose label starts it (↑ or ↓ N more, of a draft taller than the prompt; History).
+export function promptOn(screen: string): boolean {
+  const lines = screen.split('\n')
+  const bottom = lines.findLastIndex((line) => RULE.test(line))
+  if (bottom === -1) return false
+  const top = lines.slice(0, bottom).findLastIndex((line) => RULE.test(line) || LABELED.test(line))
+  if (top === -1) return false
+  const footer = lines.slice(bottom + 1).every((line) => line.trim() === '' || /^\s/.test(line))
+  return footer && /^❯(\s|$)/.test(lines[top + 1] ?? '')
 }
 
 // Who a message goes to: the turn it is for, and the session that keeps its transcript. `gone`: that
@@ -208,13 +239,20 @@ export const lastLines = (terminals: Terminals, taskId: number): string => {
 
 // The message a stuck decision holds and where the transcript stood before it: only its first words
 // fit the question, and the same words may have gone in before. `started`: Claude Code has it from
-// its arguments (watchStart). One file per decision, found by its question: two messages sent into
-// one screen are two decisions. A file left is a message nod still owes, whatever closed its
-// decision (a turn cut off, a message that went on past it): the next turn's end sends it (owed).
+// its arguments (watchStart). `session`: the session whose transcript `from` is in (movedTo); none
+// in a file of before nod kept it, which is the turn's. One file per decision, found by its
+// question: two messages sent into one screen are two decisions. A file left is a message nod still
+// owes, whatever closed its decision (a turn cut off, a message that went on past it): the next
+// turn's end sends it (owed).
 const stuckPrefix = (taskId: number): string => `.stuck-${taskId}-`
 const stuckFile = (home: string, taskId: number, question: string): string =>
   join(home, 'work', `${stuckPrefix(taskId)}${Bun.hash(question).toString(36)}`)
-const StuckMessage = z.object({ text: z.string(), from: z.number(), started: z.boolean() })
+const StuckMessage = z.object({
+  text: z.string(),
+  from: z.number(),
+  started: z.boolean(),
+  session: z.string().optional(),
+})
 export type Unsent = z.infer<typeof StuckMessage>
 const stuckMessage = (file: string): Unsent | null =>
   existsSync(file) ? StuckMessage.parse(JSON.parse(readFileSync(file, 'utf8'))) : null
@@ -250,27 +288,44 @@ async function stuck(
 ): Promise<void> {
   const { ledger, home, terminals, taskId, attemptId } = to
   const then = started
-    ? '. Claude Code has this message from its start and takes it once it can, so nod types nothing, and asks again if it has not gone in'
+    ? '. Claude Code has this message from its start and takes it once it can, so nod types nothing. It asks again while the message has not gone in and Claude Code is not past its start; once Claude Code rests at its prompt without it, nod asks no more, and you send it again with nod tell if it never ran'
     : ', and nod sends the message again if it has not gone in. Into a screen that has not changed nod types nothing, and asks again; you may type the message there yourself'
   const question = `A message nod sent did not reach the worker: something on its screen is in the way. Look with nod attach n${taskId} and clear it, and do not pick anything in a dialog you do not know, as that may change the person's Claude Code settings. Then answer yes${then}. Anything else you answer goes to the worker as well.\nThe message: ${oneLine(withoutRebuilt(text), WORDS_SHOWN)}${SCREEN_HEAD}${lastLines(terminals, taskId)}`
   await decide(ledger, home, taskId, attemptId, 'stuck', question, () => {
     const file = stuckFile(home, taskId, question)
-    writeFileSync(file, JSON.stringify({ text, from, started }), { mode: 0o600 })
+    const held: Unsent = { text, from, started, session: to.sessionId }
+    writeFileSync(file, JSON.stringify(held), { mode: 0o600 })
   })
 }
 
 // Sends the message of a stuck decision a person answered, unless that can do harm; then raises it
 // anew, and returns false as sendWatched does. Not into the screen the decision showed, which nobody
 // cleared and where Enter may pick in a dialog, and not one Claude Code has from its arguments, which
-// it takes by itself: pasted too, it would run twice.
+// it takes by itself: pasted too, it would run twice. Nor is one of those raised again once Claude
+// Code is past its start without it (pastStart): asked again, it would be asked forever, as nothing
+// is left to take it in. It may have run where nod does not read, so the person sends it again.
 // ponytail: a screen with a clock in it reads as changed, and a person who typed nothing has to type
 // the message into a screen that did not change.
 export async function sendUnsent(to: Worker, decision: Decision, held: Unsent): Promise<boolean> {
   const screen = `${SCREEN_HEAD}${lastLines(to.terminals, to.taskId)}`
   if (!held.started && !decision.question.endsWith(screen)) return sendWatched(to, held.text)
-  await stuck(to, held.text, held.started, held.from)
+  const at = { ...to, sessionId: held.session ?? to.sessionId }
+  if (held.started && pastStart(at, held)) {
+    console.error(
+      `nod: n${to.taskId}'s Claude Code is past its start, and the message it started with shows nowhere nod reads; nod does not type it, as it may have run where nod cannot see. If it never ran, send it again with nod tell n${to.taskId}.`,
+    )
+    return true
+  }
+  await stuck(at, held.text, held.started, held.from)
   return false
 }
+
+// Whether the Claude Code that had `held` from its arguments is past its start without it: it rests
+// at its prompt (promptOn), where it would have taken a message it still had, or its transcript has
+// a turn since the decision (turnOver), which a message it still had would have come before.
+const pastStart = (to: Worker, held: Unsent): boolean =>
+  promptOn(to.terminals.screen(sessionName(to.taskId))) ||
+  turnOver(transcriptSince(to.ledger, to.home, to.taskId, to.sessionId, held.from)) !== null
 
 // The message in `file` if it has still not gone in. Reads and forgets the file: of two answers one
 // gets here (the decision closes first), and a message goes once.
@@ -287,7 +342,7 @@ function take(
   if (held === null) return null
   rmSync(file, { force: true })
   // Only what the transcript got since the decision: the same words may have gone in before.
-  const lines = transcriptSince(ledger, home, taskId, sessionId, held.from)
+  const lines = transcriptSince(ledger, home, taskId, held.session ?? sessionId, held.from)
   return heardOf(lines, held.text) === 'lost' ? held : null
 }
 
@@ -336,4 +391,27 @@ export async function wentIn(
   // Another dialog that came since still holds the task.
   if (ledger.decisions(taskId).every((d) => d.answer !== null)) goesOn(ledger, taskId, closed)
   await announce(home, ledger.get(taskId), closed, why)
+}
+
+// The task's worker goes on in session `to`, which Claude Code made of session `from` (taskOf in
+// hooks.ts), its own rows from `at` in its transcript: what a stuck decision waits on is looked for
+// there from now on, as the rows it copied of `from` hold only what came before. One that went in
+// before, in `from`, is owed no more.
+// ponytail: an answer that takes a file (take) as this rewrites it may have it back, and the message
+// owed at the turn's end, where take reads the new transcript.
+export function movedTo(
+  ledger: Ledger,
+  home: string,
+  taskId: number,
+  from: string,
+  to: string,
+  at: number,
+): void {
+  for (const file of stuckFiles(home, taskId)) {
+    const held = stuckMessage(file)
+    if (held === null || (held.session ?? from) !== from) continue
+    const lines = transcriptSince(ledger, home, taskId, from, held.from)
+    if (heardOf(lines, held.text) !== 'lost') rmSync(file, { force: true })
+    else writeFileSync(file, JSON.stringify({ ...held, from: at, session: to }), { mode: 0o600 })
+  }
 }
