@@ -886,9 +886,9 @@ export async function resume(
   return reopen(ledger, home, terminals, taskId, again ? CHECK_REPORT_AGAIN : RESUME_PROMPT)
 }
 
-// What the worker hears from nod resume once nod's check of its report ended in an error.
+// What the worker hears from nod resume once nod ended in an error as it took its report.
 const CHECK_REPORT_AGAIN =
-  "nod's check of your last report ended in an error, so nothing came of that report. Change nothing and skip the subagent review: report again as you did, with your NOD line, and nod checks it."
+  'nod ended in an error as it took your last report (its check or review, say), so nothing came of that report. Change nothing and skip the subagent review: report again as you did, with your NOD line, and nod checks it.'
 
 // What the worker of a task a usage limit stopped hears once nod resumes it (resumeDue): with its
 // report in, only nod's check of it failed (the review on the limit, say), so it reports again, as

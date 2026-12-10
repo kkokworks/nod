@@ -484,7 +484,7 @@ it('nod resume has the worker of a task whose review errored report again, its t
   writeFileSync(join(ledger.get(id).workspace ?? '', 'ok.txt'), '')
   expect(await resume(ledger, home, terminals, id)).toBe('reopened')
   expect(ledger.lastAttempt(id)?.prompt).toStartWith(
-    "nod's check of your last report ended in an error, so nothing came of that report.",
+    'nod ended in an error as it took your last report (its check or review, say), so nothing came of that report.',
   )
   await reaches(id, 'succeeded')
   expect(ledger.attempts(id).map((a) => [a.kind, a.outcome, a.checkResult])).toEqual([
@@ -7204,9 +7204,13 @@ it.each(['resume', 'cancel'])(
     await until(() => status(id) === 'error')
     if (how === 'resume') {
       writeFileSync(join(ledger.get(id).workspace ?? '', 'lifted'), '')
-      // nod resume reopens a closed terminal; an open one takes nod tell.
+      // Its terminal closed: nod resume reopens it, and the worker reports again, as only the review
+      // failed.
       await terminals.close(sessionName(id))
       expect(await resume(ledger, home, terminals, id)).toBe('reopened')
+      expect(ledger.lastAttempt(id)?.prompt).toStartWith(
+        'nod ended in an error as it took your last report',
+      )
       await reaches(id, 'succeeded')
     } else {
       await cancel(ledger, home, terminals, id, 'human')
