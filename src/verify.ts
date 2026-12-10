@@ -57,6 +57,16 @@ export const REVIEW_TIMED_OUT = 'the review hit its time limit'
 // What `claude -p` prints first when a hook blocks the message it was given (2.1.310).
 const BLOCKED = 'UserPromptSubmit operation blocked by hook:'
 
+// Whether a review that exited nonzero still passed the work: it exited 1, Claude Code's own error
+// exit, and what it printed ends with its `NOD: done` line, which it is told to end with. Claude
+// Code prints all of the final text, then exits 1, when auto mode could not check some tool calls
+// and refused them (`[auto_mode_unchecked]` on stderr, 2.1.340): a user's PreToolUse hook that
+// rewrites a Bash command after the check does that. A usage limit, a sign-in or network error
+// prints that error in place of the text, and output cut short ends before its verdict line, so
+// those still fail. A kill (137) and a pass verdict quoted higher up do not count.
+const passedAnyway = (code: number, stdout: string): boolean =>
+  code === 1 && parseReport(stdout.trimEnd().split('\n').at(-1) ?? '')?.status === 'done'
+
 // What nod checks itself before a "done" counts: the task's check command, then, in a repo, that
 // the work is committed, since later tasks start from the branch and gc keeps only commits, then
 // an independent review. Null for a retrospective, whose rule the human decides on instead.
@@ -148,7 +158,7 @@ async function review(
         `${REVIEW_TIMED_OUT} of ${REVIEW.timeoutMs / 60_000} minutes and nod killed it, so it gave no verdict\nIts last output: ${last}`,
       )
     }
-    if (code !== 0) {
+    if (code !== 0 && !passedAnyway(code, stdout)) {
       throw new Error(`the review exited with ${code}: ${output.slice(-OUTPUT_LIMIT)}`)
     }
     // A hook that blocks the first message (a user's UserPromptSubmit hook): no model runs, and
@@ -172,7 +182,12 @@ async function review(
     if (verdict === null || verdict.status === 'question') {
       throw new Error(`the review gave no verdict: ${stdout.slice(-OUTPUT_LIMIT)}`)
     }
-    if (verdict.status === 'done') return { passed: true, output: verdict.text }
+    if (verdict.status === 'done') {
+      // The exit and why, in the turn's check in the ledger: nod took the verdict despite it.
+      const why = output.slice(stdout.length).trim().slice(-OUTPUT_LIMIT) || '(nothing on stderr)'
+      const exit = code === 0 ? '' : `\n(The review exited with ${code} after its verdict: ${why})`
+      return { passed: true, output: verdict.text + exit }
+    }
     return { passed: false, output: stdout.trim().slice(-OUTPUT_LIMIT) }
   } finally {
     if (dir !== null) rmSync(dir, { recursive: true, force: true })

@@ -451,6 +451,55 @@ test('a review that gives no verdict errors the task instead of passing it', asy
   expect(ledger.get(id).error).toContain('the review gave no verdict')
 })
 
+// What the fake reviewer prints on stderr on `review-unchecked`, after its reply (fake-agent.ts).
+const UNCHECKED =
+  'Error: Auto mode could not check some actions Claude tried, so they did not run: Bash. To run them, try again or use another permission mode. [auto_mode_unchecked]'
+
+test('a review that exits 1 after its NOD: done line passes the work, and the check keeps the exit and why', async () => {
+  const id = await add('review-unchecked: write it')
+  await reaches(id, 'succeeded')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult, a.checkOutput])).toEqual([
+    [
+      'start',
+      'passed',
+      `Review: looks right\n(The review exited with 1 after its verdict: ${UNCHECKED})`,
+    ],
+  ])
+})
+
+test('a review that exits 1 with no verdict, or with a failed one, errors the task as before', async () => {
+  const mute = await add('review-unchecked review-mute: write it')
+  const failed = await add('review-unchecked review-strict: write it')
+  await until(() => status(mute) === 'error' && status(failed) === 'error')
+  expect(ledger.get(mute).error).toStartWith(`the review exited with 1: Looks fine.\n${UNCHECKED}`)
+  expect(ledger.get(failed).error).toStartWith(
+    `the review exited with 1: ok.txt is missing.\nNOD: failed | ok.txt is missing\n${UNCHECKED}`,
+  )
+})
+
+it('nod resume has the worker of a task whose review errored report again, its terminal still open, and nod checks that report anew', async () => {
+  const id = await add('review-unchecked review-strict: write it')
+  await until(() => status(id) === 'error')
+  expect(terminals.alive(sessionName(id))).toBe(true)
+  writeFileSync(join(ledger.get(id).workspace ?? '', 'ok.txt'), '')
+  expect(await resume(ledger, home, terminals, id)).toBe('reopened')
+  expect(ledger.lastAttempt(id)?.prompt).toStartWith(
+    "nod's check of your last report ended in an error, so nothing came of that report.",
+  )
+  await reaches(id, 'succeeded')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.outcome, a.checkResult])).toEqual([
+    ['start', 'error', null],
+    ['resume', 'succeeded', 'passed'],
+  ])
+  // A task whose turn errored in no check of a report goes on as before: its open terminal takes
+  // nod tell.
+  const other = await add('write it')
+  await reaches(other, 'succeeded')
+  expect(await failure(resume(ledger, home, terminals, other))).toBe(
+    `task n${other}'s session is still open; send it a message with \`nod tell\``,
+  )
+})
+
 it('a review past its time limit errors saying so, and its notice says nod tell goes on, as it does; a review that fails otherwise keeps its words and its notice', async () => {
   const todos = new Todos(ledger)
   const p = todos.addProject({ title: 'Release', outcome: null }, 'human')

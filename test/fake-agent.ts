@@ -37,6 +37,9 @@ type Hooks = Record<string, { matcher?: string; hooks: { command: string }[] }[]
 
 // A reset with its year, so a test knows it whenever it runs.
 const LIMITED = "You've hit your weekly limit · resets Jan 3, 2099 at 7pm (Asia/Seoul)"
+// What Claude Code prints on stderr once auto mode could not check some tool calls (2.1.340).
+const UNCHECKED =
+  'Error: Auto mode could not check some actions Claude tried, so they did not run: Bash. To run them, try again or use another permission mode. [auto_mode_unchecked]'
 const ENTER = '\r'
 const ESCAPE = '\x1b'
 const DOWN = '\x1b[B'
@@ -85,7 +88,9 @@ function keepTemp(name: string): void {
 // printed once. A brief with `review-strict` fails until ok.txt exists; `review-mute` gives no
 // verdict; `review-slow` takes a while; `review-hang` runs on until killed, unless ok.txt exists;
 // `review-killed` is killed outright; `review-limited` exits 1 on a weekly usage limit, as Claude
-// Code prints it, until a file `lifted` is in its folder. Like Claude Code under a user's UserPromptSubmit hook that
+// Code prints it, until a file `lifted` is in its folder; `review-unchecked` prints its reply, then
+// exits 1 with why on stderr, as Claude Code does once auto mode could not check some tool calls.
+// Like Claude Code under a user's UserPromptSubmit hook that
 // screens for personal data, a brief with a value shaped like a national ID number is blocked
 // before any model runs: it prints why, then the whole brief, and exits 0 (2.1.310). It logs the
 // diff file its brief names as it reads it then, the folder it may read (--add-dir), as given
@@ -126,6 +131,10 @@ if (args.includes('-p')) {
     reply = 'Looks fine.'
   }
   console.log(reply)
+  if (stdin.includes('review-unchecked')) {
+    console.error(UNCHECKED)
+    process.exit(1)
+  }
   process.exit(0)
 }
 
