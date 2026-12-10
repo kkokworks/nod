@@ -855,6 +855,56 @@ test("nod open <name> --role helper --project opens a project's helper beside it
   )
 })
 
+test("nod open tells a helper's Claude what it is for, opened anew or resumed: the description given now, else the one kept, none once cleared; other roles hear what they did", () => {
+  const { todos, config, here, keep, said } = opener()
+  const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  const helps = (fresh: boolean, description?: string | null, role?: NamedRole) =>
+    openSession(todos, 'review', fresh, here, config, role, role && `p${p.id}`, description)
+  const told = (r: { argv: string[] }): string =>
+    r.argv[r.argv.indexOf('--append-system-prompt') + 1] ?? ''
+  const duties = `nod open opened this session as the helper review of project p${p.id} Release: nod add here puts work in that project, and nod tells this session of the project's tasks it adds or is handed (nod hand) while it takes messages; the project's own session hears of the rest, and of these while this one is off.`
+  const line = (description: string) =>
+    `${duties} The work this helper takes on, and what it keeps to, as the person said: ${description}`
+  const key = (): string => todos.latestNamed('review')?.sessionKey ?? ''
+
+  const first = helps(false, 'Reviews pull requests\nand never merges one', 'helper')
+  expect(first.argv.slice(3, 5)).toEqual(['--session-id', key()])
+  expect(told(first)).toBe(line('Reviews pull requests\nand never merges one'))
+  // Resumed: the one kept, by its name alone or its role and project, then one given now.
+  keep(key(), here, said)
+  const resumed = helps(false)
+  expect(resumed.argv.slice(1, 3)).toEqual(['--resume', key()])
+  expect(told(resumed)).toBe(line('Reviews pull requests\nand never merges one'))
+  expect(told(helps(false, undefined, 'helper'))).toBe(
+    line('Reviews pull requests\nand never merges one'),
+  )
+  const given = helps(false, '  Reviews and merges pull requests ')
+  expect(given.argv.slice(1, 3)).toEqual(['--resume', key()])
+  expect(told(given)).toBe(line('Reviews and merges pull requests'))
+  // Cleared, or only blanks: the line is as it was without one.
+  expect(told(helps(false, null))).toBe(duties)
+  expect(told(helps(false))).toBe(duties)
+  expect(told(helps(false, '   '))).toBe(duties)
+  // A new session of the name hears the one given, or kept.
+  expect(told(helps(true, 'Fixes flaky tests'))).toBe(line('Fixes flaky tests'))
+  const newer = helps(true)
+  expect(newer.argv.slice(3, 5)).toEqual(['--session-id', key()])
+  expect(told(newer)).toBe(line('Fixes flaky tests'))
+
+  // The project's session and a role of no project hear what they did, the helper described.
+  expect(told(openSession(todos, `p${p.id}`, false, here, config))).toBe(
+    `nod open opened this session for project p${p.id} Release: nod add here puts work in that project, and the project's tasks and decisions are this session's.`,
+  )
+  for (const role of OPEN_ROLES) {
+    expect(told(openSession(todos, `north-${role}`, false, here, config, role))).toBe(
+      `nod open opened this session as ${roleLine(role, `north-${role}`)}`,
+    )
+  }
+  // Another helper of the project hears its own, not this one's.
+  const docs = openSession(todos, 'docs', false, here, config, 'helper', `p${p.id}`)
+  expect(told(docs)).not.toContain('The work this helper takes on')
+})
+
 test("nod open gives the ledger's pane, the mod in the folder nod runs from, to an orchestrator session alone, and none while that folder is not there", () => {
   const { todos, config, here, keep, said } = opener()
   const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
