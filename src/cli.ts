@@ -245,7 +245,10 @@ const USAGE = `usage:
                                    <project>
   nod resume <task>                reopen a task whose session ended, from its transcript; one that
                                    failed before its worker started starts again under the same
-                                   number and branch, once you fixed what stopped it
+                                   number and branch, once you fixed what stopped it; one that
+                                   errored as nod took its last report (its check or review, say)
+                                   has its worker report it again, its session still open too, and
+                                   nod checks it anew
   nod check <task> [<command>]     the task's acceptance check and who changed it when; with a
                                    command (one quoted argument, run with sh -c), its check from
                                    then on: the worker's next stop runs it (as the task lands, the

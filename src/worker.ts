@@ -868,18 +868,27 @@ export async function tell(
 // does that by itself only once a usage limit that stopped it resets (resumeDue). Until it has its
 // folder, its error names this process (restartMark), so one cut off before then is taken over by
 // the next resume, not left running with no workspace; what the cut-off start left in the repo goes
-// first (clearCutOff).
+// first (clearCutOff). One that errored as nod took its last report (its Stop hook threw after
+// recording it: the check or review failing on an error, say) has its worker report again, as
+// resumeDue does once a usage limit resets, so nod checks that report anew, its terminal still open
+// too; any other goes on.
 export async function resume(
   ledger: Ledger,
   home: string,
   terminals: Terminals,
   taskId: number,
 ): Promise<'reopened' | 'started'> {
-  if (terminals.alive(sessionName(taskId))) {
+  const last = ledger.lastAttempt(taskId)
+  const again = last?.outcome === 'error' && last.report !== null
+  if (!again && terminals.alive(sessionName(taskId))) {
     throw new Error(`task n${taskId}'s session is still open; send it a message with \`nod tell\``)
   }
-  return reopen(ledger, home, terminals, taskId, RESUME_PROMPT)
+  return reopen(ledger, home, terminals, taskId, again ? CHECK_REPORT_AGAIN : RESUME_PROMPT)
 }
+
+// What the worker hears from nod resume once nod ended in an error as it took its report.
+const CHECK_REPORT_AGAIN =
+  'nod ended in an error as it took your last report (its check or review, say), so nothing came of that report. Change nothing and skip the subagent review: report again as you did, with your NOD line, and nod checks it.'
 
 // What the worker of a task a usage limit stopped hears once nod resumes it (resumeDue): with its
 // report in, only nod's check of it failed (the review on the limit, say), so it reports again, as
