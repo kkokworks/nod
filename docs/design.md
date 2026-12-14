@@ -3526,6 +3526,10 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
   - Claude Code 의 훅 문서도 `transcript_path` 의 기록은 비동기로 적혀 훅이 돌 때 이 차례의 최근 메시지가 없을 수 있고, 이 차례의 마지막 글이 필요하면 Stop·SubagentStop 의 `last_assistant_message` 를 쓰라고 합니다. PreToolUse 입력은 공통 칸(`session_id`·`transcript_path`·`cwd`·`prompt_id`·`permission_mode`·`effort` 등)과 `tool_name`·`tool_input`·`tool_use_id` 뿐입니다. 훅 사건 가운데 도구 호출 전에 모델의 글을 넘기는 것은 MessageDisplay 하나였습니다.
   - 다른 안 둘의 값입니다. preview 없는 단일 선택 선택창을 늘 막으면, 이 PC 의 기록에 남은 메인 스레드 AskUserQuestion 532건(nod open 세션만이 아닌 모든 세션) 가운데 487건(92%)을 막습니다(2026-12-14 셈). 훅을 빼고 지침으로만 두면, 처음에 세션 메모로 막지 못한 문제로 돌아갑니다.
   - 그 대신 글 묶음마다 nod 를 한 번 띄웁니다. 이 PC 에서 `nod hook ask`·`nod hook shown` 한 번은 0.03~0.11초였고(다른 일과 함께 돌 때 더 걸림), 그동안 그 묶음은 화면에 나가지 않습니다. 그동안 줄이 더 끝나면 다음 묶음에 모입니다.
+  - 이 PC 의 기록에 남은 메인 스레드 AskUserQuestion 534건에서 처음 판과 지금 판의 판정을 견줬습니다(2026-12-14, 개수만 셈). 지금 판에는 기록의 행을 훅 사건으로 바꿔 넣었습니다. `turnOrigin` 행은 새 `turn_id` 의 UserPromptSubmit, `turn_duration` 행은 Stop, text 블록은 MessageDisplay 입니다. 531건이 같았고, 처음 판이 막은 17건은 모두 지금 판도 막습니다. 지금 판만 막은 3건은 이렇습니다.
+    - Stop 없이 끝난(멈춘) 차례의 초안 뒤, 사람이 한 시간 뒤 연 차례가 글 없이 연 선택창입니다(아래 한계의 Escape).
+    - 다른 세션의 메시지가 연 차례가 초안을 쓰고 끝난 0.044초 뒤, 사람이 연 차례입니다(아래 한계의 사람이 2초 안에 연 차례).
+    - 초안을 쓴 차례가 끝나고 0.03초 뒤 예약 실행이 연 차례(글도 `turn_duration` 도 없음)를 지나, 0.12초 뒤 연 다음 예약 실행 차례입니다. 처음 판은 사이의 끝 표시 없는 차례에서 끊었고, 지금 판은 2초 안이라 이어 셉니다.
   - MessageDisplay 의 `turn_id` 가 PreToolUse 의 `prompt_id` 와 같은 값인지는 문서에 없습니다. 그래서 둘을 대지 않고, 한 세션의 훅들이 차례대로 적은 것으로 차례를 가릅니다.
 - **처음 판에서 잰 것 (Claude Code 2.1.332).** 대화 기록을 읽던 판의 것입니다. deny 의 동작과 2초 규칙의 근거는 지금 판에도 쓰입니다.
   - `claude -p` 에는 AskUserQuestion 이 없습니다(바이너리: 화면 없는 실행에서는 `--permission-prompt-tool` 이 있어야 켜짐). `--permission-prompt-tool stdio --input-format stream-json` 으로 켜고, 이유를 돌려주는 deny 훅을 걸어 haiku 에게 인용 초안과 preview 없는 선택창을 시켰습니다.
