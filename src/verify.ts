@@ -92,14 +92,16 @@ export type Check = {
 }
 
 // The absolute paths a check command names, only where sh -c surely passes one on as written: a whole
-// word, bare or in one pair of quotes, with nothing a shell expands, not an output redirect's target.
-// ponytail: a path with a space or a variable in it ($TMPDIR/x), one past a cd, or one a script reads
-// goes unseen; parse sh's words if checks lean on those.
-export function pathsIn(cmd: string): string[] {
+// word, bare or in one pair of quotes, with nothing a shell expands. `outputs`: with the targets of a
+// redirect or tee too, which the check makes rather than needs.
+// ponytail: a path with a space or a variable in it ($TMPDIR/x), one past a cd, one a script reads, or
+// tee's past an option (tee -a /tmp/log) is not told apart; parse sh's words if checks lean on those.
+export function pathsIn(cmd: string, outputs: boolean): string[] {
   const words = cmd.split(/[\s;&|()]+/)
   const paths = words.flatMap((w, i) => {
-    if (words[i - 1]?.endsWith('>')) return []
-    const m = /^(['"]?)(\/[^'"`$\\*?[{~<>]*)\1$/.exec(w)
+    const redirect = /^\d*>>?/.exec(w)?.[0] ?? ''
+    if (!outputs && (redirect !== '' || /(>|^tee)$/.test(words[i - 1] ?? ''))) return []
+    const m = /^(['"]?)(\/[^'"`$\\*?[{~<>]*)\1$/.exec(w.slice(redirect.length))
     return m?.[2] === undefined ? [] : [m[2]]
   })
   return [...new Set(paths)]
@@ -114,7 +116,7 @@ const inTemp = (path: string): boolean =>
 // cleanup, the check fails whatever the work, so nod refuses such a check as it is set (cli.ts). Not a
 // dir or a path not there yet, which a check may make itself (mkdir -p /tmp/build).
 export function tempFiles(cmd: string): string[] {
-  return pathsIn(cmd).filter((p) => {
+  return pathsIn(cmd, false).filter((p) => {
     try {
       return statSync(p).isFile() && (inTemp(p) || inTemp(realpathSync(p)))
     } catch {
@@ -123,10 +125,14 @@ export function tempFiles(cmd: string): string[] {
   })
 }
 
-// The files a failed check names (pathsIn) that are not there, outside the workspace, and that its
-// output names too, so they are what failed: its worker cannot bring them back.
+// The files a failed check names (pathsIn, a redirect's in a folder gone too) that are not there,
+// outside the workspace, and that its output names too, so they are what failed: its worker cannot
+// bring them back.
+// ponytail: one the check meant to be gone and said so (rm without -f) counts too.
 export const missingFiles = (cmd: string, output: string, workspace: string): string[] =>
-  pathsIn(cmd).filter((p) => !p.startsWith(`${workspace}/`) && output.includes(p) && !existsSync(p))
+  pathsIn(cmd, true).filter(
+    (p) => !p.startsWith(`${workspace}/`) && output.includes(p) && !existsSync(p),
+  )
 
 // `checkCmd`: the task's, or as it lands the repo's (verifyLanding).
 export async function verify(
