@@ -417,9 +417,9 @@ export function onCompact(ledger: Ledger, event: z.infer<typeof SessionStartEven
   return taskId === null ? null : askedAgain(ledger, ledger.get(taskId))
 }
 
-// A session's ID as it names the file of the calls onAsk sent back (askedFile): a UUID, so no other
-// path.
-const SessionId = z.string().regex(/^[\w-]+$/)
+// A session's or prompt's ID as it names the file of the calls onAsk sent back, or heads it
+// (askedFile): a UUID, so no other path and no other line.
+const Id = z.string().regex(/^[\w-]+$/)
 
 // Sent before AskUserQuestion runs (PreToolUse; in an interactive session of 2.1.346, measured:
 // session_id, transcript_path, cwd, scratchpad_dir, prompt_id, permission_mode, effort, model,
@@ -428,8 +428,8 @@ const SessionId = z.string().regex(/^[\w-]+$/)
 // a shape for), so none of them shows a preview.
 const Option = z.object({ label: z.unknown(), description: z.unknown(), preview: z.unknown() })
 export const AskEvent = z.object({
-  session_id: SessionId,
-  prompt_id: z.string().optional(),
+  session_id: Id,
+  prompt_id: Id.optional(),
   tool_input: z.object({
     questions: z.array(
       z
@@ -456,8 +456,8 @@ export const SENT_BACK = {
   },
 }
 
-// Where the session `session` keeps the calls onAsk sent back in its latest prompt: that prompt's
-// ID on the first line, then a digest a call.
+// Where the session `session` keeps the calls onAsk sent back in its latest prompt and the model has
+// not called again: that prompt's ID on the first line, then a digest a call.
 const askedFile = (home: string, session: string): string => join(home, 'asked', session)
 
 // Called by the PreToolUse hook of AskUserQuestion in a session nod open opens: the dialog hides
@@ -466,11 +466,13 @@ const askedFile = (home: string, session: string): string => join(home, 'asked',
 // line runs beside it, 2.1.346, measured). So a dialog with no option's preview to show anything is
 // sent back once (SENT_BACK): the model, which knows what it wrote, puts a draft in a preview or
 // asks in plain text, or calls again with the same questions in the same prompt (`prompt_id`),
-// which shows. The same questions are the same words the dialog shows, in whatever key order or
-// with whatever default. A multi-select question's preview does not count: the tool shows previews
-// of single-select questions only (its description, 2.1.332). Anything else gets no answer, never
-// an allow. What is kept is a digest of each call sent back, no words of it.
-// ponytail: one file a session, never removed; it holds the latest prompt's digests only.
+// which shows, and is forgotten: each dialog is sent back once, one asked again later too. The same
+// questions are the same words the dialog shows, in whatever key order or with whatever default. A
+// multi-select question's preview does not count: the tool shows previews of single-select
+// questions only (its description, 2.1.332). Anything else gets no answer, never an allow. What is
+// kept is a digest of each call sent back, no words of it.
+// ponytail: one file a session, never removed; it holds the latest prompt's digests only. Two hooks
+// of a session at once may lose one, which sends that call back once more.
 export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SENT_BACK | null {
   const { questions } = event.tool_input
   const previews = questions
@@ -488,10 +490,10 @@ export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SEN
   const file = askedFile(home, event.session_id)
   const kept = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []
   const sent = kept[0] === prompt ? kept : [prompt]
-  if (sent.includes(digest, 1)) return null
+  const again = sent.indexOf(digest, 1)
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, [...sent, digest].join('\n'))
-  return SENT_BACK
+  writeFileSync(file, (again > 0 ? sent.toSpliced(again, 1) : [...sent, digest]).join('\n'))
+  return again > 0 ? null : SENT_BACK
 }
 
 // The attempt a hook event belongs to. A turn nod did not send, one a person typed straight into
