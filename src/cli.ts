@@ -403,10 +403,10 @@ const USAGE = `usage:
                                    (nod restart)
   nod hook stop|notification|permission|prompt|inbox|ask
                                    called by Claude Code hooks in worker sessions, and (inbox, ask)
-                                   in the sessions nod open opens. ask refuses a question dialog
-                                   (AskUserQuestion) with no preview on a single-select question's
-                                   option in a turn that wrote a draft (a quoted line or code
-                                   block): the dialog hides it.
+                                   in the sessions nod open opens. ask sends a question dialog
+                                   (AskUserQuestion) back once, as the dialog hides what was
+                                   written before it: the same questions asked again in the same
+                                   prompt show.
                                    permission allows a worker's
                                    command that only touches what its folder can make again:
                                    rm -rf of paths holding no uncommitted work in its worktree,
@@ -1275,15 +1275,15 @@ async function toolHook(): Promise<never> {
 }
 
 // The PreToolUse hook of AskUserQuestion in a session nod open opens (onAsk), the same way: it
-// prints Claude Code's deny for a dialog that would hide a draft, and else nothing, whatever goes
-// wrong (a transcript it cannot read, an input it does not know), so the dialog shows.
+// prints Claude Code's deny for a dialog it sends back once, and else nothing, whatever goes wrong
+// (a file it cannot read or write, an input it does not know), so the dialog shows.
 async function askHook(): Promise<never> {
   console.log = console.error
   try {
-    const answer = await onAsk(AskEvent.parse(JSON.parse(await Bun.stdin.text())))
+    const answer = onAsk(home, AskEvent.parse(JSON.parse(await Bun.stdin.text())))
     if (answer !== null) await Bun.write(Bun.stdout, `${JSON.stringify(answer)}\n`)
   } catch (error) {
-    console.error(`nod: could not check the question for a draft it hides: ${message(error)}`)
+    console.error(`nod: could not check the question dialog: ${message(error)}`)
   }
   process.exit(0)
 }

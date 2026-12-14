@@ -1,4 +1,6 @@
-import { readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import type { PermissionEvent } from './allow'
 import {
@@ -27,14 +29,7 @@ import { askedAgain } from './review'
 import { movedTo, wentIn } from './sending'
 import { pasted, running, type Terminals } from './tmux'
 import { SELF } from './todos'
-import {
-  derivedFrom,
-  HELD_BACK,
-  PASTE_WRAP,
-  promptMark,
-  textsThisTurn,
-  transcriptTail,
-} from './transcript'
+import { derivedFrom, HELD_BACK, PASTE_WRAP, promptMark, transcriptTail } from './transcript'
 import {
   currentTurn,
   cutOff,
@@ -422,84 +417,84 @@ export function onCompact(ledger: Ledger, event: z.infer<typeof SessionStartEven
   return taskId === null ? null : askedAgain(ledger, ledger.get(taskId))
 }
 
-// Sent before AskUserQuestion runs (PreToolUse, measured on 2.1.332 with `claude -p`: session_id,
-// transcript_path, cwd, prompt_id, permission_mode, effort, hook_event_name, tool_name, tool_input,
-// tool_use_id); only what onAsk reads. A question may come with no options (a typed answer, which
-// 2.1.332's binary has a shape for), so none of them shows a preview.
+// A session's or prompt's ID as it names the file of the calls onAsk sent back, or heads it
+// (askedFile): a UUID, so no other path and no other line.
+const Id = z.string().regex(/^[\w-]+$/)
+
+// Sent before AskUserQuestion runs (PreToolUse; in an interactive session of 2.1.346, measured:
+// session_id, transcript_path, cwd, scratchpad_dir, prompt_id, permission_mode, effort, model,
+// context_window, hook_event_name, tool_name, tool_input, tool_use_id); only what onAsk reads: the
+// words the dialog shows and the options' previews. A question may come with no options (a typed
+// answer, which 2.1.332's binary has a shape for), so none of them has a preview.
+const Option = z.object({ label: z.unknown(), description: z.unknown(), preview: z.unknown() })
 export const AskEvent = z.object({
-  transcript_path: z.string(),
-  tool_use_id: z.string(),
+  session_id: Id,
+  prompt_id: Id.optional(),
   tool_input: z.object({
     questions: z.array(
       z
         .object({
+          question: z.unknown(),
+          header: z.unknown(),
           multiSelect: z.unknown(),
-          options: z.array(z.object({ preview: z.unknown() }).partial()),
+          options: z.array(Option.partial()),
         })
         .partial(),
     ),
   }),
 })
 
-// A draft for someone else: a quoted line or a code block, as the model writes one in its reply.
-const DRAFT = /^\s*(>|```)/m
-// How often, 100 ms apart, onAsk reads the transcript again while the call is not in it yet.
-const UNWRITTEN_TRIES = 20
-// The hook's answer to a question dialog that would hide a draft: Claude Code runs no dialog for a
-// PreToolUse deny, and gives the model the reason as the call's result (2.1.332, `claude -p`).
-export const HIDES_DRAFT = {
+// The hook's answer to a question dialog it sends back once: Claude Code shows no dialog for a
+// PreToolUse deny, and gives the model the reason as the call's result, `PreToolUse:AskUserQuestion
+// hook error: <reason>` (2.1.332 with `claude -p`, and an interactive 2.1.346).
+export const SENT_BACK = {
   hookSpecificOutput: {
     hookEventName: 'PreToolUse',
     permissionDecision: 'deny',
     permissionDecisionReason:
-      'Not asked: while a question dialog is open the person sees only the dialog, and what you wrote earlier in this turn, the draft you quoted or put in a code block with it, is hidden from them. To have the draft approved, put its full text in the preview of an option of a single-select question, or ask in plain text without the dialog and end your turn.',
+      'Not asked yet: while a question dialog is open the person sees only the dialog, and what you wrote earlier in this turn is hidden from them. If you wrote something in this turn that they need to see to answer, such as a draft, ask in plain text without the dialog and end your turn. If you wrote nothing they need, call AskUserQuestion again with the same questions, unchanged, and it will be shown.',
   },
 }
 
+// Where the session `session` keeps the calls onAsk sent back in its latest prompt and the model has
+// not called again: that prompt's ID on the first line, then a digest a call.
+const askedFile = (home: string, session: string): string => join(home, 'asked', session)
+
 // Called by the PreToolUse hook of AskUserQuestion in a session nod open opens: the dialog hides
-// what the model wrote before it in the same turn, so one asked about a draft written there with no
-// option's preview to show it is denied (HIDES_DRAFT). A multi-select question's preview does not
-// count: the tool shows previews of single-select questions only (its description, 2.1.332).
-// Anything else gets no answer, never an allow:
-// a question with a preview, a turn with no draft, a transcript that does not read as one (the call
-// or the start of its turn not in it, textsThisTurn). `read` throws for a transcript it cannot read,
-// which the hook takes as no answer too. The call may not be written yet as the hook starts, so it
-// reads again for a while (UNWRITTEN_TRIES, `wait`), once it has grown (readGrown).
-// ponytail: measured with `claude -p`, whose transcript the sandbox kept from being written; not
-// whether an interactive session has the call written before this hook runs.
-export async function onAsk(
-  event: z.infer<typeof AskEvent>,
-  read: (path: string) => string = readGrown(),
-  wait: () => Promise<unknown> = () => Bun.sleep(100),
-): Promise<typeof HIDES_DRAFT | null> {
-  const previews = event.tool_input.questions
+// what the model wrote before it in the same turn, and no hook tells what that was before the dialog
+// shows (the transcript is written after this hook, and the MessageDisplay hook of the turn's last
+// line runs beside it, 2.1.346, measured). So a dialog is sent back once (SENT_BACK): the model,
+// which knows what it wrote, asks in plain text if it wrote a draft, or calls again with the same
+// questions in the same prompt (`prompt_id`), which shows, and is forgotten: each dialog is sent
+// back once, one asked again later too. The same questions are the same words the dialog shows, in
+// whatever key order or with whatever default. A call with an option's preview on a single-select
+// question gets no answer: an interactive session refuses it itself, `InputValidationError: Only an
+// option's label and description are shown here, not previews` (2.1.346, measured), and the tool
+// shows no preview of a multi-select question (its description, 2.1.332). Anything else gets no
+// answer, never an allow. What is kept is a digest of each call sent back, no words of it.
+// ponytail: one file a session, never removed; it holds the latest prompt's digests only. Two hooks
+// of a session at once may lose one, which sends that call back once more.
+export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SENT_BACK | null {
+  const { questions } = event.tool_input
+  const previews = questions
     .filter((q) => q.multiSelect !== true)
     .flatMap((q) => (q.options ?? []).map((o) => o.preview))
   if (previews.some((p) => typeof p === 'string' && p.trim() !== '')) return null
-  let text = read(event.transcript_path)
-  let written = text.includes(event.tool_use_id)
-  for (let i = 0; i < UNWRITTEN_TRIES && !written; i++) {
-    await wait()
-    const now = read(event.transcript_path)
-    if (now !== text) [text, written] = [now, now.includes(event.tool_use_id)]
-  }
-  // Not parsed whole for a call it would not find: a transcript of 379 MB took 7.7 s.
-  if (!written) return null
-  const texts = textsThisTurn(text.split('\n'), event.tool_use_id)
-  return texts?.some((t) => DRAFT.test(t)) ? HIDES_DRAFT : null
-}
-
-// A reader of a file that reads it again only once its size changed, and else gives what it read
-// last: reading a transcript of 476 MB 21 times while the call was not in it took 4.4 s (review).
-// For one file: what it keeps is not by path, so each onAsk makes its own.
-export function readGrown(): (path: string) => string {
-  let size = -1
-  let text = ''
-  return (path) => {
-    const now = statSync(path).size
-    if (now !== size) [size, text] = [now, readFileSync(path, 'utf8')]
-    return text
-  }
+  const shows = questions.map((q) => [
+    q.question,
+    q.header,
+    q.multiSelect === true,
+    (q.options ?? []).map((o) => [o.label, o.description]),
+  ])
+  const digest = createHash('sha256').update(JSON.stringify(shows)).digest('hex')
+  const prompt = event.prompt_id ?? ''
+  const file = askedFile(home, event.session_id)
+  const kept = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []
+  const sent = kept[0] === prompt ? kept : [prompt]
+  const again = sent.indexOf(digest, 1)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, (again > 0 ? sent.toSpliced(again, 1) : [...sent, digest]).join('\n'))
+  return again > 0 ? null : SENT_BACK
 }
 
 // The attempt a hook event belongs to. A turn nod did not send, one a person typed straight into
