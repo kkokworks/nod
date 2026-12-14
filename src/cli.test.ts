@@ -1902,7 +1902,7 @@ test('a check or gate that names a file in a temp dir is refused as it is set, c
   const refused = (r: { code: number | null; err: string }): void => {
     expect(r.code).not.toBe(0)
     expect(r.err).toContain(
-      `the command names files in a temp dir, which a reboot or a cleanup can take away: ${script}\nMove them into the repo or a folder that lasts, such as ${join(home, 'checks')}`,
+      `the command runs scripts in a temp dir, which a reboot or a cleanup can take away: ${script}\nMove them into the repo or a folder that lasts, such as ${join(home, 'checks')}`,
     )
   }
   // Added after a task that never starts here, so no worker runs.

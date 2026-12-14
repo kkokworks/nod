@@ -96,43 +96,27 @@ export type Check = {
 const pathOf = (word: string): string | null =>
   /^(['"]?)(\/[^'"`$\\*?[{~<>]*)\1$/.exec(word)?.[2] ?? null
 
-// A check command's words, with each quoted phrase that has a space in it, which no path of pathOf's
-// is, left out, so none of its words passes for one.
-const wordsOf = (cmd: string): string[] =>
-  cmd.replace(/'[^']*'|"[^"]*"/g, (q) => (/\s/.test(q) ? '_' : q)).split(/[\s;&|()]+/)
-
-// The absolute paths a check command needs (pathOf): not one it writes anywhere in it, a redirect's
-// or tee's target, nor a here-doc's word.
-// ponytail: a path with a space or a variable in it ($TMPDIR/x), one past a cd, one a script reads, or
-// tee's past an option (tee -a /tmp/log) is not told apart; parse sh's words if checks lean on those.
-export function pathsIn(cmd: string): string[] {
-  const words = wordsOf(cmd)
-  const needs: string[] = []
-  const writes = new Set<string>()
-  words.forEach((w, i) => {
-    const prev = words[i - 1] ?? ''
-    const redirect = /^\d*>>?/.exec(w)?.[0] ?? ''
-    const path = prev.startsWith('<<') ? null : pathOf(w.slice(redirect.length))
-    if (path === null) return
-    if (redirect !== '' || /(>|^tee)$/.test(prev)) writes.add(path)
-    else needs.push(path)
-  })
-  return [...new Set(needs)].filter((p) => !writes.has(p))
-}
-
-// The scripts a check command runs (pathOf): the first word of each of its commands, or the first
-// past an interpreter's options (sh -e /tmp/x.sh, bun '/tmp/x.ts').
-// ponytail: one past a subcommand (bun run /tmp/x.ts), VAR=…, env or exec goes unseen.
+// The scripts a check command runs (pathOf), the files it surely cannot do without: the first word of
+// each of its commands, or the first past an interpreter's options (sh -e /tmp/x.sh, bun '/tmp/x.ts').
+// Not other files it names, which it may read, write or make (a log, a lock, a fixture), and not the
+// words of a quoted phrase with a space in it (sh -c 'bash /tmp/x.sh'), which no path of pathOf's is.
+// ponytail: one past a subcommand (bun run /tmp/x.ts), an option's value, VAR=…, env, exec or timeout
+// goes unseen, and so does a path with a space or a variable in it ($TMPDIR/x.sh); parse sh's words
+// if checks lean on those.
 const RUNS = /^(?:\S*\/)?(?:sh|bash|zsh|dash|bun|node|python3?|ruby|perl|source|\.)$/
-function scriptsIn(cmd: string): string[] {
-  return cmd.split(/[;&|()\n]+/).flatMap((part) => {
-    const words = wordsOf(part.trim())
+export function scriptsIn(cmd: string): string[] {
+  const paths = cmd.split(/[;&|()\n]+/).flatMap((part) => {
+    const words = part
+      .trim()
+      .replace(/'[^']*'|"[^"]*"/g, (q) => (/\s/.test(q) ? '_' : q))
+      .split(/\s+/)
     const at = RUNS.test(words[0] ?? '')
       ? words.findIndex((w, i) => i > 0 && !w.startsWith('-'))
       : 0
     const path = pathOf(words[at] ?? '')
     return path === null ? [] : [path]
   })
+  return [...new Set(paths)]
 }
 
 // What a shell or an interpreter says of a script it cannot find, around its path: `<path>: No such
@@ -143,7 +127,9 @@ function saysMissing(output: string, path: string): boolean {
   const p = `['"]?${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?(?![\\w./-])`
   const before =
     "(?:not found|cannot find module|can't open(?: file)?|cannot open|no such file or directory:)"
-  return new RegExp(`${p}:? (?:no such file|not found)|${before} ${p}`, 'i').test(output)
+  // Without color, which one with FORCE_COLOR set puts around the path.
+  const plain = Bun.stripANSI(output)
+  return new RegExp(`${p}:? (?:no such file|not found)|${before} ${p}`, 'i').test(plain)
 }
 
 // The temp dirs a reboot or a cleanup empties, Claude Code's scratchpads among them.
@@ -151,11 +137,10 @@ const TEMP = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
 const inTemp = (path: string): boolean =>
   [...TEMP, tmpdir()].some((dir) => path.startsWith(`${dir.replace(/\/+$/, '')}/`))
 
-// The files in temp dirs a check command names (pathsIn) that are there now: gone after a reboot or a
-// cleanup, the check fails whatever the work, so nod refuses such a check as it is set (cli.ts). Not a
-// dir or a path not there yet, which a check may make itself (mkdir -p /tmp/build).
+// The scripts in temp dirs a check command runs (scriptsIn) that are there now: gone after a reboot or
+// a cleanup, the check fails whatever the work, so nod refuses such a check as it is set (cli.ts).
 export function tempFiles(cmd: string): string[] {
-  return pathsIn(cmd).filter((p) => {
+  return scriptsIn(cmd).filter((p) => {
     try {
       return statSync(p).isFile() && (inTemp(p) || inTemp(realpathSync(p)))
     } catch {
@@ -168,13 +153,10 @@ export function tempFiles(cmd: string): string[] {
 // output says it could not find (saysMissing): what failed is the check, and its worker cannot bring
 // them back. Not any other file it names (cat /tmp/out.json), which the worker's code may have been
 // what failed to make.
-export const missingFiles = (cmd: string, output: string, workspace: string): string[] => [
-  ...new Set(
-    scriptsIn(cmd).filter(
-      (p) => !p.startsWith(`${workspace}/`) && !existsSync(p) && saysMissing(output, p),
-    ),
-  ),
-]
+export const missingFiles = (cmd: string, output: string, workspace: string): string[] =>
+  scriptsIn(cmd).filter(
+    (p) => !p.startsWith(`${workspace}/`) && !existsSync(p) && saysMissing(output, p),
+  )
 
 // `checkCmd`: the task's, or as it lands the repo's (verifyLanding).
 export async function verify(

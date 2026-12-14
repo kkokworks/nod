@@ -899,7 +899,7 @@ function refuseTemp(cmd: string): void {
   const files = tempFiles(cmd)
   if (files.length === 0) return
   throw new Error(
-    `the command names files in a temp dir, which a reboot or a cleanup can take away: ${files.join(', ')}\nMove them into the repo or a folder that lasts, such as ${join(home, 'checks')}, and give the command again with their new paths`,
+    `the command runs scripts in a temp dir, which a reboot or a cleanup can take away: ${files.join(', ')}\nMove them into the repo or a folder that lasts, such as ${join(home, 'checks')}, and give the command again with their new paths`,
   )
 }
 
