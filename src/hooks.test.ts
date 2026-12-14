@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
-import { HIDES_DRAFT, onAsk } from './hooks'
+import { onAsk, SENT_BACK } from './hooks'
 import { openSettings, workerSettings } from './settings'
 
 const tmp = tempDirs()
@@ -16,11 +16,11 @@ const OTHER = 'f3a1c2d4-0000-4000-8000-000000000002'
 // read: its question's options with these previews, in the prompt `prompt`.
 const asked = (
   previews: (string | undefined)[] = [undefined, undefined],
-  prompt: string | undefined = 'prompt-1',
+  prompt: string | null = 'prompt-1',
   session = SESSION,
 ) => ({
   session_id: session,
-  ...(prompt === undefined ? {} : { prompt_id: prompt }),
+  ...(prompt === null ? {} : { prompt_id: prompt }),
   tool_input: {
     questions: [
       {
@@ -40,12 +40,12 @@ const DRAFT = '> Hi all, the release moves to Friday.'
 
 test('a question dialog with no preview on a single-select question is sent back once; asked again the same in the same prompt, it shows', () => {
   const home = tmp.make('nod-ask-')
-  expect(onAsk(home, asked())).toEqual(HIDES_DRAFT)
+  expect(onAsk(home, asked())).toEqual(SENT_BACK)
   expect(onAsk(home, asked())).toBeNull()
   expect(onAsk(home, asked())).toBeNull()
   // The deny is all the hook answers, never an allow, and it says how to have the dialog shown.
-  expect(HIDES_DRAFT.hookSpecificOutput.permissionDecision).toBe('deny')
-  expect(HIDES_DRAFT.hookSpecificOutput.permissionDecisionReason).toContain(
+  expect(SENT_BACK.hookSpecificOutput.permissionDecision).toBe('deny')
+  expect(SENT_BACK.hookSpecificOutput.permissionDecisionReason).toContain(
     'call AskUserQuestion again with the same questions, unchanged',
   )
 
@@ -55,7 +55,7 @@ test('a question dialog with no preview on a single-select question is sent back
   expect(onAsk(shown, asked([undefined, DRAFT]))).toBeNull()
   expect(readdirSync(shown)).toEqual([])
   // A blank preview shows nothing.
-  expect(onAsk(shown, asked([' \n', '']))).toEqual(HIDES_DRAFT)
+  expect(onAsk(shown, asked([' \n', '']))).toEqual(SENT_BACK)
   // A multi-select question shows no preview, and a question with no options (a typed answer) none
   // either: neither shows anything, beside a single-select one with a preview or alone.
   const mixed = (multiSelect: boolean, previews: (string | undefined)[]) => {
@@ -72,34 +72,48 @@ test('a question dialog with no preview on a single-select question is sent back
       },
     }
   }
-  expect(onAsk(tmp.make('nod-ask-'), mixed(true, [DRAFT, DRAFT]))).toEqual(HIDES_DRAFT)
+  expect(onAsk(tmp.make('nod-ask-'), mixed(true, [DRAFT, DRAFT]))).toEqual(SENT_BACK)
   expect(onAsk(tmp.make('nod-ask-'), mixed(false, [DRAFT, undefined]))).toBeNull()
-  expect(onAsk(tmp.make('nod-ask-'), mixed(false, [undefined]))).toEqual(HIDES_DRAFT)
+  expect(onAsk(tmp.make('nod-ask-'), mixed(false, [undefined]))).toEqual(SENT_BACK)
 })
 
 test('the same questions in another prompt, other questions, or another session are sent back once again; what is kept holds no words of them', () => {
   const home = tmp.make('nod-ask-')
-  expect(onAsk(home, asked())).toEqual(HIDES_DRAFT)
+  expect(onAsk(home, asked())).toEqual(SENT_BACK)
   expect(onAsk(home, asked())).toBeNull()
   // The next prompt asks the same: once more.
-  expect(onAsk(home, asked(undefined, 'prompt-2'))).toEqual(HIDES_DRAFT)
+  expect(onAsk(home, asked(undefined, 'prompt-2'))).toEqual(SENT_BACK)
   expect(onAsk(home, asked(undefined, 'prompt-2'))).toBeNull()
-  // Questions changed in anything, an option's words say: sent back, as is the earlier one after it.
+  // Questions changed in the words the dialog shows, an option's say: sent back, and the earlier
+  // one still shows; so do two asked by turns, or in one message.
   const changed = asked(undefined, 'prompt-2')
   const [question] = changed.tool_input.questions
   if (question === undefined) throw new Error('no question')
   question.options = [{ label: 'Post it', description: 'd' }]
-  expect(onAsk(home, changed)).toEqual(HIDES_DRAFT)
-  expect(onAsk(home, asked(undefined, 'prompt-2'))).toEqual(HIDES_DRAFT)
+  expect(onAsk(home, changed)).toEqual(SENT_BACK)
+  expect(onAsk(home, asked(undefined, 'prompt-2'))).toBeNull()
+  expect(onAsk(home, changed)).toBeNull()
+  // The same words in another key order, or with multiSelect left at its default, are the same.
+  const [shown] = asked(undefined, 'prompt-2').tool_input.questions
+  if (shown === undefined) throw new Error('no question')
+  const { multiSelect: _, ...unset } = shown
+  const reordered = Object.fromEntries(Object.entries(unset).reverse())
+  const again = { ...asked(undefined, 'prompt-2'), tool_input: { questions: [reordered] } }
+  expect(onAsk(home, again)).toBeNull()
   // Another session's are its own.
-  expect(onAsk(home, asked(undefined, 'prompt-2', OTHER))).toEqual(HIDES_DRAFT)
+  expect(onAsk(home, asked(undefined, 'prompt-2', OTHER))).toEqual(SENT_BACK)
   expect(onAsk(home, asked(undefined, 'prompt-2'))).toBeNull()
   // With no prompt_id (none before the first prompt), the same questions again show.
-  expect(onAsk(home, asked(undefined, undefined))).toEqual(HIDES_DRAFT)
-  expect(onAsk(home, asked(undefined, undefined))).toBeNull()
-  // One file a session, holding a digest only.
+  expect(onAsk(home, asked(undefined, null))).toEqual(SENT_BACK)
+  expect(onAsk(home, asked(undefined, null))).toBeNull()
+  // One file a session, holding the latest prompt's ID and a digest a call sent back, no words.
   expect(readdirSync(join(home, 'asked')).sort()).toEqual([SESSION, OTHER].sort())
-  expect(readFileSync(join(home, 'asked', SESSION), 'utf8')).toMatch(/^[0-9a-f]{64}$/)
+  const [prompt, ...digests] = readFileSync(join(home, 'asked', SESSION), 'utf8').split('\n')
+  expect(prompt).toBe('')
+  expect(digests).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)])
+  expect(readFileSync(join(home, 'asked', OTHER), 'utf8')).not.toContain('Post')
+  // Back in an earlier prompt, the same questions are sent back once again.
+  expect(onAsk(home, asked(undefined, 'prompt-1'))).toEqual(SENT_BACK)
 })
 
 test('nod hook ask prints the deny once and nothing else, exiting 0 whatever goes wrong', async () => {
@@ -123,7 +137,7 @@ test('nod hook ask prints the deny once and nothing else, exiting 0 whatever goe
       tool_name: 'AskUserQuestion',
       tool_use_id: 'toolu_ask',
     })
-  expect(JSON.parse(await run(event()))).toEqual(HIDES_DRAFT)
+  expect(JSON.parse(await run(event()))).toEqual(SENT_BACK)
   expect(await run(event())).toBe('')
   expect(await run(event(['a draft', undefined]))).toBe('')
   // A session ID that is no file name gets no answer, and keeps nothing.

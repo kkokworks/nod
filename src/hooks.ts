@@ -417,22 +417,29 @@ export function onCompact(ledger: Ledger, event: z.infer<typeof SessionStartEven
   return taskId === null ? null : askedAgain(ledger, ledger.get(taskId))
 }
 
-// A session's ID as it names the file of the call onAsk refused (askedFile): a UUID, so no other
+// A session's ID as it names the file of the calls onAsk sent back (askedFile): a UUID, so no other
 // path.
 const SessionId = z.string().regex(/^[\w-]+$/)
 
 // Sent before AskUserQuestion runs (PreToolUse; in an interactive session of 2.1.346, measured:
 // session_id, transcript_path, cwd, scratchpad_dir, prompt_id, permission_mode, effort, model,
-// context_window, hook_event_name, tool_name, tool_input, tool_use_id). The questions are kept
-// whole, all they hold, for onAsk to tell one call again. A question may come with no options (a
-// typed answer, which 2.1.332's binary has a shape for), so none of them shows a preview.
-const Option = z.looseObject({ preview: z.unknown() }).partial()
+// context_window, hook_event_name, tool_name, tool_input, tool_use_id); only what onAsk reads: what
+// the dialog shows. A question may come with no options (a typed answer, which 2.1.332's binary has
+// a shape for), so none of them shows a preview.
+const Option = z.object({ label: z.unknown(), description: z.unknown(), preview: z.unknown() })
 export const AskEvent = z.object({
   session_id: SessionId,
   prompt_id: z.string().optional(),
   tool_input: z.object({
     questions: z.array(
-      z.looseObject({ multiSelect: z.unknown(), options: z.array(Option) }).partial(),
+      z
+        .object({
+          question: z.unknown(),
+          header: z.unknown(),
+          multiSelect: z.unknown(),
+          options: z.array(Option.partial()),
+        })
+        .partial(),
     ),
   }),
 })
@@ -440,7 +447,7 @@ export const AskEvent = z.object({
 // The hook's answer to a question dialog it sends back once: Claude Code shows no dialog for a
 // PreToolUse deny, and gives the model the reason as the call's result, `PreToolUse:AskUserQuestion
 // hook error: <reason>` (2.1.332 with `claude -p`, and an interactive 2.1.346).
-export const HIDES_DRAFT = {
+export const SENT_BACK = {
   hookSpecificOutput: {
     hookEventName: 'PreToolUse',
     permissionDecision: 'deny',
@@ -449,31 +456,42 @@ export const HIDES_DRAFT = {
   },
 }
 
-// Where the session `session` keeps the call onAsk refused last, as its digest.
+// Where the session `session` keeps the calls onAsk sent back in its latest prompt: that prompt's
+// ID on the first line, then a digest a call.
 const askedFile = (home: string, session: string): string => join(home, 'asked', session)
 
 // Called by the PreToolUse hook of AskUserQuestion in a session nod open opens: the dialog hides
 // what the model wrote before it in the same turn, and no hook tells what that was before the dialog
 // shows (the transcript is written after this hook, and the MessageDisplay hook of the turn's last
 // line runs beside it, 2.1.346, measured). So a dialog with no option's preview to show anything is
-// sent back once (HIDES_DRAFT): the model, which knows what it wrote, puts a draft in a preview or
+// sent back once (SENT_BACK): the model, which knows what it wrote, puts a draft in a preview or
 // asks in plain text, or calls again with the same questions in the same prompt (`prompt_id`),
-// which shows. A multi-select question's preview does not count: the tool shows previews of
-// single-select questions only (its description, 2.1.332). Anything else gets no answer, never an
-// allow. What is kept is a digest of the call refused last, no words of it.
-// ponytail: one file a session, never removed: a digest, 64 bytes.
-export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof HIDES_DRAFT | null {
-  const previews = event.tool_input.questions
+// which shows. The same questions are the same words the dialog shows, in whatever key order or
+// with whatever default. A multi-select question's preview does not count: the tool shows previews
+// of single-select questions only (its description, 2.1.332). Anything else gets no answer, never
+// an allow. What is kept is a digest of each call sent back, no words of it.
+// ponytail: one file a session, never removed; it holds the latest prompt's digests only.
+export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SENT_BACK | null {
+  const { questions } = event.tool_input
+  const previews = questions
     .filter((q) => q.multiSelect !== true)
     .flatMap((q) => (q.options ?? []).map((o) => o.preview))
   if (previews.some((p) => typeof p === 'string' && p.trim() !== '')) return null
+  const shows = questions.map((q) => [
+    q.question,
+    q.header,
+    q.multiSelect === true,
+    (q.options ?? []).map((o) => [o.label, o.description]),
+  ])
+  const digest = createHash('sha256').update(JSON.stringify(shows)).digest('hex')
+  const prompt = event.prompt_id ?? ''
   const file = askedFile(home, event.session_id)
-  const call = JSON.stringify([event.prompt_id ?? null, event.tool_input.questions])
-  const digest = createHash('sha256').update(call).digest('hex')
-  if (existsSync(file) && readFileSync(file, 'utf8') === digest) return null
+  const kept = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []
+  const sent = kept[0] === prompt ? kept : [prompt]
+  if (sent.includes(digest, 1)) return null
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, digest)
-  return HIDES_DRAFT
+  writeFileSync(file, [...sent, digest].join('\n'))
+  return SENT_BACK
 }
 
 // The attempt a hook event belongs to. A turn nod did not send, one a person typed straight into
