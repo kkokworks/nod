@@ -3515,7 +3515,7 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
 
 - **하는 일 (`nod hook ask`, `onAsk`).**
   - `openSettings` 가 matcher `AskUserQuestion` 인 PreToolUse 훅을 줍니다. 릴레이(사람에게 묻지 않음)와 워커(질문을 NOD 줄로 올림)에는 주지 않습니다. 사람의 Claude 설정 파일은 바꾸지 않습니다.
-  - 선택창을 PreToolUse 의 deny 로 한 번 돌려보냅니다(`SENT_BACK`). 다만 어느 단일 선택 질문의 선택지에 빈칸이 아닌 `preview` 가 있는 호출은 판정하지 않습니다. 대화형 세션에서 Claude Code 가 그런 호출을 스스로 거절했기 때문입니다(2.1.346 에서 잼: `InputValidationError: Only an option's label and description are shown here, not previews. Write what the user needs to compare in your reply or in the descriptions, then ask again with those two fields alone.`). 다중 선택(`multiSelect`) 질문의 preview 는 세지 않습니다. 도구가 preview 를 단일 선택 질문에서만 보인다고 설명하기 때문입니다.
+  - 선택창을 PreToolUse 의 deny 로 한 번 돌려보냅니다(`SENT_BACK`). 다만 어느 단일 선택 질문의 선택지에 빈칸이 아닌 `preview` 가 있는 호출은 판정하지 않습니다. 대화형 세션에서 Claude Code 가 그런 호출을 스스로 거절했기 때문입니다(2.1.346 에서 잼: `InputValidationError: Only an option's label and description are shown here, not previews. Write what the user needs to compare in your reply or in the descriptions, then ask again with those two fields alone.`). 다중 선택(`multiSelect`) 질문의 preview 는 세지 않습니다. 처음 판에서 도구 설명(2.1.332)이 preview 를 단일 선택 질문에서만 보인다고 해서 둔 조건입니다. 위 오류 문구는 단일 선택으로 한정하지 않습니다.
   - 이유는 이렇습니다. «선택창이 열리면 이 차례에 앞서 쓴 글이 가려진다. 사람이 답하려면 봐야 할 글(초안 등)을 썼으면 선택창 없이 글로 묻고 차례를 끝내라. 그런 글이 없으면 같은 질문을 그대로 다시 불러라, 그러면 뜬다.» 초안을 썼는지는 모델이 압니다. 처음에는 «초안 전문을 선택지 preview 에 넣어라» 도 이유에 있었지만, 대화형 세션이 그 호출을 위 오류로 거절해 헛호출만 하나 늘었으므로 뺐습니다(2.1.346, 대화형 확인).
   - 같은 프롬프트(훅 입력의 `prompt_id`)에서 한 번 돌려보낸 질문을 다시 부르면 아무 판정도 내지 않아 선택창이 뜹니다. 같은 질문은 선택창에 보이는 글(질문, 머리말, 다중 선택인지, 선택지의 이름과 설명)이 같은 것입니다. 키 순서나 `multiSelect: false` 를 적었는지는 보지 않습니다. 한 프롬프트에서 돌려보낸 것을 모두 기억하므로, 질문 둘을 번갈아 불러도 다시 부른 것은 뜹니다(리뷰에서 찾은 것: 마지막 하나만 기억하면 둘 다 끝없이 돌아감). 뜬 것은 잊으므로 선택창마다 한 번씩 돌려보냅니다. 같은 질문을 나중에 또 부르면 다시 한 번 돌려보냅니다(리뷰에서 찾은 것: 잊지 않으면, 한 번 뜬 질문은 그 뒤 초안을 써도 늘 뜸). 다른 프롬프트이거나 보이는 글이 조금이라도 바뀌면 다시 한 번 돌려보냅니다. `prompt_id` 가 없으면(첫 입력 전) 없는 것끼리 한 프롬프트로 봅니다.
   - 돌려보낸 호출은 세션마다 `<home>/asked/<session_id>` 에 남깁니다. 첫 줄은 마지막 프롬프트의 ID, 그 뒤는 돌려보낸 뒤 아직 다시 부르지 않은 호출마다의 다이제스트(sha256)입니다. 질문의 글은 남기지 않습니다. 새 프롬프트가 오면 그 프롬프트의 것만 남기고, 세션마다 파일 하나라 지우지 않습니다. 세션 ID 나 프롬프트 ID 가 `[\w-]` 밖의 글자를 담으면(파일 이름이나 한 줄이 될 수 없음) 판정하지 않습니다.
@@ -3528,7 +3528,7 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
   - 고르지 않은 안: 선택창을 늘 막기(다시 부를 길이 없음), 짧게 기다렸다 읽기(경주라 보장 없음), 훅 없이 지침으로만(세션 메모로 막지 못한 처음 문제가 남음).
 - **잰 것.**
   - 대화형 2.1.346: deny 를 내는 훅이면 선택창이 뜨지 않고, 모델은 `PreToolUse:AskUserQuestion hook error: <이유>` 로 이유를 받습니다(늘 거절하는 훅으로 잼).
-  - 대화형 2.1.346, 이 훅으로: 초안 없이 부른 선택창은 첫 호출이 돌아오고, 같은 질문을 다시 부르자 떴습니다. 그 뒤 파일에는 프롬프트 ID 한 줄만 남았습니다. 인용 초안 한 줄 뒤에 부른 선택창도 첫 호출이 돌아왔습니다. 이때의 이유는 preview 도 권하던 앞 판이라, 모델은 preview 를 넣어 다시 불렀다가 Claude Code 에 거절된 뒤 초안을 글로 보이고 묻고 차례를 끝냈습니다.
+  - 대화형 2.1.346, 이 훅의 앞 판(이유가 preview 도 권하던 판)으로: 초안 없이 부른 선택창은 첫 호출이 돌아오고, 같은 질문을 다시 부르자 떴습니다. 그 뒤 파일에는 프롬프트 ID 한 줄만 남았습니다. 인용 초안 한 줄 뒤에 부른 선택창도 첫 호출이 돌아왔습니다. 모델은 preview 를 넣어 다시 불렀다가 Claude Code 에 거절된 뒤 초안을 글로 보이고 묻고 차례를 끝냈습니다.
   - `claude -p` 2.1.332: `claude -p` 에는 AskUserQuestion 이 없습니다(바이너리: 화면 없는 실행에서는 `--permission-prompt-tool` 이 있어야 켜짐). `--permission-prompt-tool stdio --input-format stream-json` 으로 켜고 deny 훅을 걸자 도구는 돌지 않았고, SDK 쪽에 묻는 요청(`can_use_tool`)도 가지 않았습니다. preview 를 비운 선택지에는 `preview` 칸이 없었습니다.
 - **재지 못한 것.**
   - 지금 이유(preview 를 권하지 않음)를 받은 모델이 초안이 있을 때 바로 글로 묻는지.

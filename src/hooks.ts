@@ -423,9 +423,9 @@ const Id = z.string().regex(/^[\w-]+$/)
 
 // Sent before AskUserQuestion runs (PreToolUse; in an interactive session of 2.1.346, measured:
 // session_id, transcript_path, cwd, scratchpad_dir, prompt_id, permission_mode, effort, model,
-// context_window, hook_event_name, tool_name, tool_input, tool_use_id); only what onAsk reads: what
-// the dialog shows. A question may come with no options (a typed answer, which 2.1.332's binary has
-// a shape for), so none of them shows a preview.
+// context_window, hook_event_name, tool_name, tool_input, tool_use_id); only what onAsk reads: the
+// words the dialog shows and the options' previews. A question may come with no options (a typed
+// answer, which 2.1.332's binary has a shape for), so none of them has a preview.
 const Option = z.object({ label: z.unknown(), description: z.unknown(), preview: z.unknown() })
 export const AskEvent = z.object({
   session_id: Id,
@@ -464,14 +464,14 @@ const askedFile = (home: string, session: string): string => join(home, 'asked',
 // what the model wrote before it in the same turn, and no hook tells what that was before the dialog
 // shows (the transcript is written after this hook, and the MessageDisplay hook of the turn's last
 // line runs beside it, 2.1.346, measured). So a dialog is sent back once (SENT_BACK): the model,
-// which knows what it wrote, asks a draft in plain text, or calls again with the same questions in
-// the same prompt (`prompt_id`), which shows, and is forgotten: each dialog is sent back once, one
-// asked again later too. The same questions are the same words the dialog shows, in whatever key
-// order or with whatever default. A call with an option's preview on a single-select question gets
-// no answer: an interactive session refuses it itself, `InputValidationError: Only an option's
-// label and description are shown here, not previews` (2.1.346, measured), and the tool shows no
-// preview of a multi-select question (its description, 2.1.332). Anything else gets no answer,
-// never an allow. What is kept is a digest of each call sent back, no words of it.
+// which knows what it wrote, asks in plain text if it wrote a draft, or calls again with the same
+// questions in the same prompt (`prompt_id`), which shows, and is forgotten: each dialog is sent
+// back once, one asked again later too. The same questions are the same words the dialog shows, in
+// whatever key order or with whatever default. A call with an option's preview on a single-select
+// question gets no answer: an interactive session refuses it itself, `InputValidationError: Only an
+// option's label and description are shown here, not previews` (2.1.346, measured), and the tool
+// shows no preview of a multi-select question (its description, 2.1.332). Anything else gets no
+// answer, never an allow. What is kept is a digest of each call sent back, no words of it.
 // ponytail: one file a session, never removed; it holds the latest prompt's digests only. Two hooks
 // of a session at once may lose one, which sends that call back once more.
 export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SENT_BACK | null {
