@@ -50,16 +50,18 @@ test('a question dialog with no preview on a single-select question is sent back
   expect(SENT_BACK.hookSpecificOutput.permissionDecisionReason).toContain(
     'call AskUserQuestion again with the same questions, unchanged',
   )
+  // Not to put a draft in a preview: an interactive session refuses a call with one (2.1.346).
+  expect(SENT_BACK.hookSpecificOutput.permissionDecisionReason).not.toContain('preview')
 
-  // A preview on any option of any single-select question shows what the person needs: no answer,
-  // and nothing kept, so a dialog with none after it is still sent back.
+  // A call with a preview on any option of any single-select question, which an interactive session
+  // refuses itself: no answer, and nothing kept, so a dialog with none after it is still sent back.
   const shown = tmp.make('nod-ask-')
   expect(onAsk(shown, asked([undefined, DRAFT]))).toBeNull()
   expect(readdirSync(shown)).toEqual([])
   // A blank preview shows nothing.
   expect(onAsk(shown, asked([' \n', '']))).toEqual(SENT_BACK)
-  // A multi-select question shows no preview, and a question with no options (a typed answer) none
-  // either: neither shows anything, beside a single-select one with a preview or alone.
+  // A multi-select question's preview does not count, nor does a question with no options (a typed
+  // answer) make one, beside a single-select one with a preview or alone.
   const mixed = (multiSelect: boolean, previews: (string | undefined)[]) => {
     const event = asked(previews)
     const [question] = event.tool_input.questions

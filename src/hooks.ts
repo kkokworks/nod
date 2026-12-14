@@ -452,7 +452,7 @@ export const SENT_BACK = {
     hookEventName: 'PreToolUse',
     permissionDecision: 'deny',
     permissionDecisionReason:
-      'Not asked yet: while a question dialog is open the person sees only the dialog, and what you wrote earlier in this turn is hidden from them. If you wrote something in this turn that they need to see to answer, such as a draft, put its full text in the preview of an option of a single-select question, or ask in plain text without the dialog and end your turn. If you wrote nothing they need, call AskUserQuestion again with the same questions, unchanged, and it will be shown.',
+      'Not asked yet: while a question dialog is open the person sees only the dialog, and what you wrote earlier in this turn is hidden from them. If you wrote something in this turn that they need to see to answer, such as a draft, ask in plain text without the dialog and end your turn. If you wrote nothing they need, call AskUserQuestion again with the same questions, unchanged, and it will be shown.',
   },
 }
 
@@ -463,14 +463,15 @@ const askedFile = (home: string, session: string): string => join(home, 'asked',
 // Called by the PreToolUse hook of AskUserQuestion in a session nod open opens: the dialog hides
 // what the model wrote before it in the same turn, and no hook tells what that was before the dialog
 // shows (the transcript is written after this hook, and the MessageDisplay hook of the turn's last
-// line runs beside it, 2.1.346, measured). So a dialog with no option's preview to show anything is
-// sent back once (SENT_BACK): the model, which knows what it wrote, puts a draft in a preview or
-// asks in plain text, or calls again with the same questions in the same prompt (`prompt_id`),
-// which shows, and is forgotten: each dialog is sent back once, one asked again later too. The same
-// questions are the same words the dialog shows, in whatever key order or with whatever default. A
-// multi-select question's preview does not count: the tool shows previews of single-select
-// questions only (its description, 2.1.332). Anything else gets no answer, never an allow. What is
-// kept is a digest of each call sent back, no words of it.
+// line runs beside it, 2.1.346, measured). So a dialog is sent back once (SENT_BACK): the model,
+// which knows what it wrote, asks a draft in plain text, or calls again with the same questions in
+// the same prompt (`prompt_id`), which shows, and is forgotten: each dialog is sent back once, one
+// asked again later too. The same questions are the same words the dialog shows, in whatever key
+// order or with whatever default. A call with an option's preview on a single-select question gets
+// no answer: an interactive session refuses it itself, `InputValidationError: Only an option's
+// label and description are shown here, not previews` (2.1.346, measured), and the tool shows no
+// preview of a multi-select question (its description, 2.1.332). Anything else gets no answer,
+// never an allow. What is kept is a digest of each call sent back, no words of it.
 // ponytail: one file a session, never removed; it holds the latest prompt's digests only. Two hooks
 // of a session at once may lose one, which sends that call back once more.
 export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SENT_BACK | null {
