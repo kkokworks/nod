@@ -404,9 +404,9 @@ const USAGE = `usage:
   nod hook stop|notification|permission|prompt|inbox|ask
                                    called by Claude Code hooks in worker sessions, and (inbox, ask)
                                    in the sessions nod open opens. ask sends a question dialog
-                                   (AskUserQuestion) with no preview on a single-select question's
-                                   option back once, as the dialog hides what was written before
-                                   it: the same questions asked again in the same prompt show.
+                                   (AskUserQuestion) back once, as the dialog hides what was
+                                   written before it: the same questions asked again in the same
+                                   prompt show.
                                    permission allows a worker's
                                    command that only touches what its folder can make again:
                                    rm -rf of paths holding no uncommitted work in its worktree,
