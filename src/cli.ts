@@ -91,6 +91,7 @@ import {
 import { cleared, type Found, NAMED_ROLES, oneOf, parseRef, SELF, Todos } from './todos'
 import { taskTokens, tokenLines, tokensSince } from './tokens'
 import { scheduleEnv, scheduleOff, scheduleOn, tick } from './triggers'
+import { tempFiles } from './verify'
 import {
   clean,
   helperOpens,
@@ -791,6 +792,7 @@ async function add(args: string[]): Promise<void> {
   if (values.todo !== undefined && values.project !== undefined) {
     throw new Error('--project places a new todo; the one given with --todo keeps its own')
   }
+  if (values.check !== undefined) refuseTemp(values.check)
   const todos = new Todos(ledger)
   const todo = values.todo === undefined ? null : todos.get(parseRef(values.todo, 't'))
   const rootSession = sessionFromEnv()
@@ -881,12 +883,24 @@ function checkCommand([ref, ...cmd]: string[]): void {
   const id = taskRef(ref)
   if (cmd[0] !== undefined) {
     if (process.env.NOD_TASK !== undefined) throw new Error("a worker cannot change a task's check")
+    refuseTemp(cmd[0])
     // An empty command takes it away, as nod repo --check '' does.
     ledger.setCheck(id, cmd[0].trim() || null, actorFromEnv())
   }
   const { checkCmd } = ledger.get(id)
   console.log(checkCmd === null ? `n${id} has no check` : `n${id} check: ${checkCmd}`)
   for (const line of checkChanges(id)) console.log(`  ${line}`)
+}
+
+// A check (or gate) that runs a file in a temp dir fails once a reboot or a cleanup takes the file
+// away, whatever the work, and its worker would spend its retries on what it cannot bring back
+// (tempFiles finds such files only where the command surely names them).
+function refuseTemp(cmd: string): void {
+  const files = tempFiles(cmd)
+  if (files.length === 0) return
+  throw new Error(
+    `the command runs scripts in a temp dir, which a reboot or a cleanup can take away: ${files.join(', ')}\nMove them into the repo or a folder that lasts, such as ${join(home, 'checks')}, and give the command again with their new paths`,
+  )
 }
 
 // `nod hand`: a task in a project goes to the project's helper of that name, or with none back to
@@ -969,6 +983,7 @@ function repoCommand(args: string[]): void {
     edit.land = level as LandLevel
   }
   // An empty command clears it.
+  for (const cmd of [values.check, values.gate]) if (cmd !== undefined) refuseTemp(cmd)
   if (values.check !== undefined) edit.checkCmd = values.check.trim() || null
   if (values.gate !== undefined) edit.gateCmd = values.gate.trim() || null
   const runs = (values.run ?? []).map(runEdit)

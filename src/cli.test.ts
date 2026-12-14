@@ -1882,6 +1882,53 @@ test("nod check shows a task's check, changes it as whoever runs it, ended or no
   expect(run({}, 'check').code).not.toBe(0)
 })
 
+test('a check or gate that names a file in a temp dir is refused as it is set, changing nothing', () => {
+  const home = tmp.make('nod-temp-check-')
+  const ledger = new Ledger(home)
+  const {
+    NOD_TASK: _,
+    NOD_ACTOR: __,
+    CLAUDECODE: ___,
+    CLAUDE_CODE_SESSION_ID: ____,
+    ...env
+  } = process.env
+  const run = (...args: string[]) => {
+    const p = Bun.spawnSync(['bun', cli, ...args], { env: { ...env, NOD_HOME: home } })
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }
+  }
+  // As a Claude session's scratchpad has it.
+  const script = join(tmp.make('nod-scratch-'), 'check.sh')
+  writeFileSync(script, 'exit 0\n')
+  const refused = (r: { code: number | null; err: string }): void => {
+    expect(r.code).not.toBe(0)
+    expect(r.err).toContain(
+      `the command runs scripts in a temp dir, which a reboot or a cleanup can take away: ${script}\nMove them into the repo or a folder that lasts, such as ${join(home, 'checks')}`,
+    )
+  }
+  // Added after a task that never starts here, so no worker runs.
+  const never = ledger.add({
+    brief: 'never starts',
+    repo: null,
+    branch: null,
+    checkCmd: 'false',
+    model: null,
+    after: [],
+    issue: null,
+  })
+  refused(run('add', 'write it', '--check', `bash '${script}'`, '--after', String(never)))
+  expect(ledger.list().map((t) => t.id)).toEqual([never])
+  refused(run('check', `n${never}`, `sh ${script} && bun test`))
+  expect(ledger.get(never).checkCmd).toBe('false')
+  const repo = tmp.make('nod-temp-repo-')
+  mkdirSync(join(repo, '.git')) // all nod repo looks for
+  refused(run('repo', repo, 'pr', '--check', script))
+  refused(run('repo', repo, '--gate', `sh "${script}"`))
+  expect(ledger.repos()).toEqual([])
+  // A check that names no file there is set as before.
+  expect(run('check', `n${never}`, 'test -x /bin/sh').code).toBe(0)
+  expect(ledger.get(never).checkCmd).toBe('test -x /bin/sh')
+})
+
 test('hook stop waits on the background work Claude Code says still runs, and tick asks once that has taken an hour', () => {
   const home = tmp.make('nod-wait-')
   const ledger = new Ledger(home)

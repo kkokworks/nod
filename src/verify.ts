@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -72,8 +80,83 @@ const passedAnyway = (code: number, stdout: string): boolean =>
 // an independent review. Null for a retrospective, whose rule the human decides on instead.
 // What a check of a done came to. `next`: the landing goes on with more work for the worker, not a
 // failure (verifyLanding): a rebase nod went on with stopped at another conflict, or the pull
-// request's text is due; `head`: the head that passed.
-export type Check = { passed: boolean; output: string; next?: boolean; head?: string }
+// request's text is due; `head`: the head that passed; `missing`: the files a failed check names
+// that are not there (missingFiles), which no retry brings back, so the person decides at once
+// (settle in worker.ts).
+export type Check = {
+  passed: boolean
+  output: string
+  next?: boolean
+  head?: string
+  missing?: string[]
+}
+
+// The absolute path one word of a check command is, where sh -c surely passes it on as written: bare
+// or in one pair of quotes, with nothing a shell expands.
+const pathOf = (word: string): string | null =>
+  /^(['"]?)(\/[^'"`$\\*?[{~<>]*)\1$/.exec(word)?.[2] ?? null
+
+// The scripts a check command runs (pathOf), the files it surely cannot do without: the first word of
+// each of its commands, or the first past an interpreter's options (sh -e /tmp/x.sh, bun '/tmp/x.ts').
+// Not other files it names, which it may read, write or make (a log, a lock, a fixture), and not the
+// words of a quoted phrase with a space in it (sh -c 'bash /tmp/x.sh'), which no path of pathOf's is.
+// ponytail: one past a subcommand (bun run /tmp/x.ts), an option's value, VAR=…, env, exec or timeout
+// goes unseen, and so does a path with a space or a variable in it ($TMPDIR/x.sh); parse sh's words
+// if checks lean on those.
+const RUNS = /^(?:\S*\/)?(?:sh|bash|zsh|dash|bun|node|python3?|ruby|perl|source|\.)$/
+export function scriptsIn(cmd: string): string[] {
+  const paths = cmd.split(/[;&|()\n]+/).flatMap((part) => {
+    const words = part
+      .trim()
+      .replace(/'[^']*'|"[^"]*"/g, (q) => (/\s/.test(q) ? '_' : q))
+      .split(/\s+/)
+    const at = RUNS.test(words[0] ?? '')
+      ? words.findIndex((w, i) => i > 0 && !w.startsWith('-'))
+      : 0
+    const path = pathOf(words[at] ?? '')
+    return path === null ? [] : [path]
+  })
+  return [...new Set(paths)]
+}
+
+// What a shell or an interpreter says of a script it cannot find, around its path: `<path>: No such
+// file` (sh, bash, cat), `<path>: not found` (dash), `cannot open <path>` (dash), `no such file or
+// directory: <path>` (zsh), `Module not found "<path>"` (bun), `Cannot find module '<path>'` (node),
+// `can't open file '<path>'` (python).
+function saysMissing(output: string, path: string): boolean {
+  const p = `['"]?${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?(?![\\w./-])`
+  const before =
+    "(?:not found|cannot find module|can't open(?: file)?|cannot open|no such file or directory:)"
+  // Without color, which one with FORCE_COLOR set puts around the path.
+  const plain = Bun.stripANSI(output)
+  return new RegExp(`${p}:? (?:no such file|not found)|${before} ${p}`, 'i').test(plain)
+}
+
+// The temp dirs a reboot or a cleanup empties, Claude Code's scratchpads among them.
+const TEMP = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
+const inTemp = (path: string): boolean =>
+  [...TEMP, tmpdir()].some((dir) => path.startsWith(`${dir.replace(/\/+$/, '')}/`))
+
+// The scripts in temp dirs a check command runs (scriptsIn) that are there now: gone after a reboot or
+// a cleanup, the check fails whatever the work, so nod refuses such a check as it is set (cli.ts).
+export function tempFiles(cmd: string): string[] {
+  return scriptsIn(cmd).filter((p) => {
+    try {
+      return statSync(p).isFile() && (inTemp(p) || inTemp(realpathSync(p)))
+    } catch {
+      return false
+    }
+  })
+}
+
+// The scripts a failed check runs (scriptsIn) that are not there, outside the workspace, which its
+// output says it could not find (saysMissing): what failed is the check, and its worker cannot bring
+// them back. Not any other file it names (cat /tmp/out.json), which the worker's code may have been
+// what failed to make.
+export const missingFiles = (cmd: string, output: string, workspace: string): string[] =>
+  scriptsIn(cmd).filter(
+    (p) => !p.startsWith(`${workspace}/`) && !existsSync(p) && saysMissing(output, p),
+  )
 
 // `checkCmd`: the task's, or as it lands the repo's (verifyLanding).
 export async function verify(
@@ -83,24 +166,26 @@ export async function verify(
   checkCmd: string | null = task.checkCmd,
 ): Promise<Check | null> {
   if (task.retroId !== null) return null
-  if (task.workspace === null) throw new Error(`task n${task.id} has no workspace`)
+  const ws = task.workspace
+  if (ws === null) throw new Error(`task n${task.id} has no workspace`)
   // ponytail: the check runs unsandboxed because a human wrote it; sandbox it once the planner
   // starts generating checks.
-  const check = checkCmd === null ? null : await runCheck(checkCmd, task.workspace)
-  if (check !== null && !check.passed) {
+  const check = checkCmd === null ? null : await runCheck(checkCmd, ws)
+  if (checkCmd !== null && check !== null && !check.passed) {
     return {
       passed: false,
       output: `The acceptance check \`${checkCmd}\` failed:\n${check.output}`,
+      missing: missingFiles(checkCmd, check.output, ws),
     }
   }
-  const uncommitted = task.repo === null ? '' : await uncommittedChanges(task.workspace)
+  const uncommitted = task.repo === null ? '' : await uncommittedChanges(ws)
   if (uncommitted) {
     return {
       passed: false,
       output: `These changes are not committed:\n${uncommitted}\nCommit them on this branch.`,
     }
   }
-  const verdict = await review(ledger, task, task.workspace, report)
+  const verdict = await review(ledger, task, ws, report)
   if (!verdict.passed) {
     return {
       passed: false,

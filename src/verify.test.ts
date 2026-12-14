@@ -8,7 +8,7 @@ import { tempDirs } from '../test/tmp'
 import { sharedGitDenies } from './branch'
 import { Ledger, type Task } from './ledger'
 import { OUTPUT_LIMIT } from './proc'
-import { reviewSettings, SANDBOX, verify } from './verify'
+import { missingFiles, reviewSettings, SANDBOX, scriptsIn, tempFiles, verify } from './verify'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -138,7 +138,77 @@ test("a check that is not bun's test runner keeps the end of its output alone, w
   const check = await verify(ledger, taskIn(tmp.make('nod-verify-')), 'NOD: done | did it', cmd)
   const lines = Array.from({ length: 300 }, (_, i) => `Warning: a noisy render ${i + 1}\n`)
   const all = `(fail) the one that fails\nerror: it failed\n${lines.join('')}`
-  expect(check).toEqual({ passed: false, output: said(cmd) + all.slice(-OUTPUT_LIMIT) })
+  expect(check).toEqual({
+    passed: false,
+    output: said(cmd) + all.slice(-OUTPUT_LIMIT),
+    missing: [],
+  })
+})
+
+test('a check runs the scripts a shell surely passes on as written, and needs no other file it names', () => {
+  const cmd = `sh -e /a/check.sh && bun '/b/c.ts' && "/d/e" > /out; /usr/bin/python3 /f.py | x /g; . /h`
+  expect(scriptsIn(cmd)).toEqual(['/a/check.sh', '/b/c.ts', '/d/e', '/f.py', '/h'])
+  // A file it reads, writes or makes, a lock, a comment, an echo, a here-doc.
+  const others = `bun test --reporter-outfile /o && grep -q x /o; flock /l bun test; rm -f /s; cat << /e; bun test # see /c; echo /p; bun test | tee /t`
+  expect(scriptsIn(others)).toEqual([])
+  // A variable, a home, a glob, an escape, a space, a quote left open, a word of a quoted phrase.
+  for (const unsure of [
+    'sh $TMPDIR/x.sh',
+    'sh ~/x.sh',
+    'sh /x/*.sh',
+    'sh /a\\ b',
+    "sh '/c d'",
+    "sh '/j",
+    "sh -c 'bash /k.sh'",
+  ]) {
+    expect([unsure, scriptsIn(unsure)]).toEqual([unsure, []])
+  }
+})
+
+test('a check runs scripts in a temp dir only when they are there now, as files', () => {
+  const dir = tmp.make('nod-verify-scratch-')
+  const script = join(dir, 'check.sh')
+  writeFileSync(script, 'exit 0\n')
+  const gone = join(dir, 'gone.sh')
+  expect(tempFiles(`sh ${script} && test -x /bin/sh && sh ${dir} && sh ${gone}`)).toEqual([script])
+  // Not a file there that it names otherwise: one it writes, then reads, a lock.
+  const log = join(dir, 'test.log')
+  writeFileSync(log, '')
+  expect(
+    tempFiles(`bun test --reporter-outfile ${log} && grep -q ok ${log}; flock ${log} bun test`),
+  ).toEqual([])
+})
+
+test('a failed check names the scripts it runs that are not there, as the shell or interpreter says, outside its workspace', async () => {
+  const ws = tmp.make('nod-verify-ws-')
+  const gone = join(tmp.make('nod-verify-gone-'), 'check.sh')
+  // What sh and bun themselves say, through verify.
+  for (const cmd of [`sh ${gone}`, gone, `true && bun ${gone}`]) {
+    const check = await verify(ledger, taskIn(ws), 'NOD: done | did it', cmd)
+    expect([cmd, check]).toMatchObject([cmd, { passed: false, missing: [gone] }])
+  }
+  // What others say.
+  for (const said of [
+    `zsh: no such file or directory: ${gone}`,
+    `Error: Cannot find module '${gone}'`,
+    `python3: can't open file '${gone}': [Errno 2] No such file or directory`,
+    // bun with FORCE_COLOR set.
+    `error: Module not found "\x1b[1m${gone}\x1b[0m"`,
+  ]) {
+    expect(missingFiles(`python3 -I ${gone}`, said, ws)).toEqual([gone])
+  }
+  // Not a script whose output only names it (a stack trace of one the check made, then removed), nor
+  // a file the check reads, which the worker's code may have failed to make, nor a word like a path
+  // it echoes, nor one that is there, nor one in the workspace, which the worker can make.
+  expect(missingFiles(`bun ${gone}`, `error: boom\n    at ${gone}:3:9`, ws)).toEqual([])
+  expect(missingFiles(`bun ${gone}`, `Cannot find module './util' from '${gone}'`, ws)).toEqual([])
+  expect(missingFiles(`cat ${gone}`, `cat: ${gone}: No such file or directory`, ws)).toEqual([])
+  expect(missingFiles(`test -f ${gone}`, '', ws)).toEqual([])
+  expect(missingFiles('bun x.ts /api/users', 'route /api/users not found', ws)).toEqual([])
+  expect(missingFiles(`sh ${gone}`, `sh: ${gone}-v2: No such file or directory`, ws)).toEqual([])
+  expect(missingFiles('sh /bin/sh', 'sh: /bin/sh: No such file or directory', ws)).toEqual([])
+  const own = join(ws, 'check.sh')
+  expect(missingFiles(`sh ${own}`, `sh: ${own}: No such file or directory`, ws)).toEqual([])
 })
 
 test('verify runs none of the commands named in the config of a submodule its worker made', async () => {
