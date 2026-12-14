@@ -409,7 +409,8 @@ const USAGE = `usage:
                                    dialog (AskUserQuestion) with no preview on a single-select
                                    question's option in a turn that showed a draft (a quoted line
                                    or code block): the dialog hides it. shown keeps the text the
-                                   turn shows for it, in <home>/shown until the session ends.
+                                   turn shows for it, in <home>/shown until the session ends or opens
+                                   again.
                                    permission allows a worker's
                                    command that only touches what its folder can make again:
                                    rm -rf of paths holding no uncommitted work in its worktree,

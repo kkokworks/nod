@@ -82,10 +82,13 @@ export function openSettings(relays = false): string {
   const inbox = [{ hooks: [{ type: 'command', command: hook('inbox'), timeout: INBOX_HOOK_SECS }] }]
   if (relays) return JSON.stringify({ hooks: { SessionStart: inbox, SessionEnd: inbox } })
   const ask = [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hook('ask') }] }]
-  const shown = [{ hooks: [{ type: 'command', command: hook('shown') }] }]
+  const keeps = [{ type: 'command', command: hook('shown') }]
+  const shown = [{ hooks: keeps }]
+  // Not as it compacts, which a turn may do midway.
+  const starts = [{ matcher: 'startup|resume', hooks: keeps }]
   return JSON.stringify({
     hooks: {
-      SessionStart: inbox,
+      SessionStart: [...inbox, ...starts],
       SessionEnd: [...inbox, ...shown],
       PreToolUse: ask,
       MessageDisplay: shown,

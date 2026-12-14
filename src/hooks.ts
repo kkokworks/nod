@@ -491,13 +491,15 @@ const carriesOn = (shown: Shown, now: number): boolean =>
 // transcript may lag. What it shows, it shows through the MessageDisplay hook as the model writes
 // it, so that keeps the text of the turn: a new turn (turn_id) starts it again, but for one that goes
 // on (carriesOn). The Stop or StopFailure that ends a turn, and the UserPromptSubmit that starts the
-// next, keep their times for that; SessionEnd removes the file. The file is written whole, by a
-// rename, so onAsk never reads half of it.
+// next, keep their times for that. SessionEnd removes the file, and so does a SessionStart, which
+// settings.ts gives at startup and resume only: a session killed with no SessionEnd leaves it until
+// then. The file is written whole, by a rename, so onAsk never reads half of it.
 // ponytail: a turn the person stopped (Escape) runs no Stop, so a dialog that the next turn opens
-// before it shows a word counts that turn's text.
+// before it shows a word counts that turn's text; and a turn another Stop hook keeps going, past
+// QUEUED_TURN_MS, counts what it showed before that Stop only once it shows more.
 export function onShown(home: string, event: z.infer<typeof ShownEvent>, now = Date.now()): void {
   const file = shownFile(home, event.session_id)
-  if (event.hook_event_name === 'SessionEnd') {
+  if (event.hook_event_name === 'SessionEnd' || event.hook_event_name === 'SessionStart') {
     rmSync(file, { force: true })
     return
   }
@@ -512,15 +514,18 @@ export function onShown(home: string, event: z.infer<typeof ShownEvent>, now = D
   } else if (shown === null) {
     return
   } else if (event.hook_event_name === 'Stop' || event.hook_event_name === 'StopFailure') {
+    // A turn that showed nothing keeps the text it went on with only (carriesOn).
+    const kept = shown.ended === undefined || carriesOn(shown, now)
     const end = { at: now, stopped: event.hook_event_name === 'Stop' }
-    next = { turn: shown.turn, texts: shown.texts, ended: end }
+    next = { turn: shown.turn, texts: kept ? shown.texts : [], ended: end }
   } else if (event.hook_event_name === 'UserPromptSubmit') {
     if (shown.ended !== undefined && shown.started === undefined) next = { ...shown, started: now }
   }
   if (next === null) return
-  mkdirSync(dirname(file), { recursive: true })
+  // The person's alone, as what the model wrote may be anything.
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const written = `${file}.${process.pid}.new`
-  writeFileSync(written, JSON.stringify(next))
+  writeFileSync(written, JSON.stringify(next), { mode: 0o600 })
   renameSync(written, file)
 }
 

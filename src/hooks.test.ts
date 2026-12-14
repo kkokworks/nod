@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
 import { HIDES_DRAFT, onAsk, onShown, QUEUED_TURN_MS } from './hooks'
@@ -158,9 +158,27 @@ test("a turn that starts right after the previous one's Stop goes on from it: th
   comes(failed, 'StopFailure', T)
   comes(failed, 'UserPromptSubmit', T + 190)
   expect(onAsk(failed, asked(), T + 1_000)).toBeNull()
+  // A turn that started later and ended with no words of its own hands on nothing: the turn after
+  // it, though quick, does not go back to the draft the person saw before (with its
+  // UserPromptSubmit or with none).
+  for (const prompted of [true, false]) {
+    const quiet = drafted()
+    if (prompted) comes(quiet, 'UserPromptSubmit', T + 60_000)
+    comes(quiet, 'Stop', T + 70_000)
+    if (prompted) comes(quiet, 'UserPromptSubmit', T + 70_500)
+    expect(onAsk(quiet, asked(), T + 75_000)).toBeNull()
+    shows(quiet, 'Posting it?\n', 'turn-3', T + 76_000)
+    expect(onAsk(quiet, asked(), T + 77_000)).toBeNull()
+  }
+  // One that went on from it, though quiet, hands the draft on.
+  const onward = drafted()
+  comes(onward, 'UserPromptSubmit', T + 190)
+  comes(onward, 'Stop', T + 10_000)
+  comes(onward, 'UserPromptSubmit', T + 10_500)
+  expect(onAsk(onward, asked(), T + 30_000)).toEqual(HIDES_DRAFT)
 })
 
-test('a session that showed nothing nod kept gets no answer, and its end removes what was kept', () => {
+test('a session that showed nothing nod kept gets no answer; its end, start and resume remove what was kept, which only the person may read', () => {
   const home = tmp.make('nod-shown-')
   expect(onAsk(home, asked(), T)).toBeNull()
   // A Stop or a prompt with nothing shown yet keeps nothing.
@@ -169,7 +187,13 @@ test('a session that showed nothing nod kept gets no answer, and its end removes
   expect(existsSync(join(home, 'shown'))).toBe(false)
   shows(home, DRAFT)
   expect(readdirSync(join(home, 'shown'))).toEqual([`${SESSION}.json`])
+  expect(statSync(join(home, 'shown')).mode & 0o777).toBe(0o700)
+  expect(statSync(join(home, 'shown', `${SESSION}.json`)).mode & 0o777).toBe(0o600)
   comes(home, 'SessionEnd', T)
+  expect(readdirSync(join(home, 'shown'))).toEqual([])
+  // A session killed with no SessionEnd: its start or resume removes it.
+  shows(home, DRAFT)
+  comes(home, 'SessionStart', T)
   expect(readdirSync(join(home, 'shown'))).toEqual([])
   expect(onAsk(home, asked(), T)).toBeNull()
   // A file that does not read as what was kept counts as none.
@@ -240,7 +264,10 @@ test("nod open's sessions get the hooks on AskUserQuestion and on what they show
     ...shown,
   ])
   expect(Object.keys(hooks(openSettings(true))).sort()).toEqual(['SessionEnd', 'SessionStart'])
-  expect(hooks(openSettings(true)).SessionStart).toEqual(hooks(openSettings()).SessionStart)
+  expect(hooks(openSettings()).SessionStart).toEqual([
+    ...hooks(openSettings(true)).SessionStart,
+    { matcher: 'startup|resume', hooks: shown[0]?.hooks },
+  ])
   expect(workerSettings(null, '/sockets', [])).not.toContain('AskUserQuestion')
   expect(workerSettings(null, '/sockets', [])).not.toContain('MessageDisplay')
 })
