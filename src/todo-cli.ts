@@ -36,7 +36,7 @@ import {
   withLine,
 } from './todos'
 import { SCHEDULE_OFF, scheduleEnv, tryWatch } from './triggers'
-import { nudgeLine, STALE_DAYS, type Trust, UNTOLD_HOURS } from './trust'
+import { NO_DUE_SHOWN, noDue, nudgeLine, STALE_DAYS, type Trust, UNTOLD_HOURS } from './trust'
 import { changeText, clean, cutLine, helperOpens, indent, oneLine } from './view'
 
 // How much of a description a list shows: a sentence or two, enough to pick a project by.
@@ -75,20 +75,23 @@ export const TODO_USAGE = `  nod in <what...> [--notes <text>] [--source <channe
                                    run, is refused. When it last ran and how it ended show with
                                    the todo. Keep secrets out of it: it is kept in the notes and
                                    history. A <day> is YYYY-MM-DD, today or tomorrow; --due and
-                                   --on also take a time, '<day> HH:MM'. --on is a day- or
-                                   time-specific action, --start leaves it out of the lists until
-                                   that day, and --focus picks it for that day. Done makes a
-                                   repeating todo's next one, its dates whole periods on from the
-                                   schedule
+                                   --on also take a time, '<day> HH:MM'. --due is the day it is
+                                   to be done by: every next action and waiting todo gets one,
+                                   and an edit that leaves one with neither --due nor --on says
+                                   so, though it goes in. --on is a day- or time-specific action,
+                                   --start leaves it out of the lists until that day, and --focus
+                                   picks it for that day. Done makes a repeating todo's next one,
+                                   its dates whole periods on from the schedule
   nod today [<day>] [--days <n>]   the day's events, read from macOS Calendar, then its open
                                    todos: overdue, scheduled, due, and picked for its focus.
                                    --days goes on for n days, showing those that hold something
   nod todo check [--nudge|--json]  whether the lists can be trusted: the inbox and its oldest
                                    todo, overdue, today, projects with no next action, people
-                                   waited on with nothing recorded for ${STALE_DAYS} days, projects with
-                                   notices not delivered for over ${UNTOLD_HOURS} hours, days since
-                                   the last weekly review (the last done todo from --source
-                                   review). --nudge prints it once a day as a Claude Code
+                                   waited on with nothing recorded for ${STALE_DAYS} days, next actions and
+                                   waiting todos with no due date (the oldest ${NO_DUE_SHOWN} named),
+                                   projects with notices not delivered for over ${UNTOLD_HOURS} hours,
+                                   days since the last weekly review (the last done todo from
+                                   --source review). --nudge prints it once a day as a Claude Code
                                    SessionStart message, and nothing when all is well; --json
                                    prints it all as JSON
   nod todo done|drop <todo...> [--from <s>]
@@ -558,12 +561,15 @@ function trustLines(t: Trust): string[] {
   const todo = (x: Todo) => `t${x.id} ${oneLine(x.title, 40)}`
   const review =
     t.sinceReview === null ? 'none done yet' : `the last was ${t.sinceReview} day(s) ago`
+  // A hundred of these would not read, so the oldest few and how many more.
+  const more = t.noDue.length - NO_DUE_SHOWN
   return [
     `inbox    ${t.inbox}${t.oldestInbox === null ? '' : `, the oldest captured ${t.oldestInbox}`}`,
     `overdue  ${t.overdue.length}${listed(t.overdue.map(todo))}`,
     `today    ${t.today.length}${listed(t.today.map(todo))}`,
     `stuck    ${t.stuck.length} active project(s) with no next action${listed(t.stuck.map((p) => `p${p.id} ${p.title}`))}`,
     `waiting  ${t.stale.length} on a person or a watch, unchanged for ${STALE_DAYS}+ days${listed(t.stale.map((x) => `${todo(x.todo)} (${x.todo.waitingOn ?? 'watched'}, ${x.days} days)`))}`,
+    `no due   ${t.noDue.length} next or waiting with no due date${listed(t.noDue.slice(0, NO_DUE_SHOWN).map(todo))}${more > 0 ? ` and ${more} more` : ''}`,
     ...t.untold.map(
       (u) =>
         `untold   p${u.project.id} ${u.project.title}: ${u.count} since ${u.since}, ${u.words} of them words (nod tell)`,
@@ -627,6 +633,8 @@ async function setTodo(todos: Todos, home: string, args: string[]): Promise<void
   const todo = todos.set(id, { ...edit, notes }, actorFromEnv(), values.link ?? [], from)
   if (tried !== null) todos.recordCheck(id, tried.watch, tried.code, tried.output)
   console.log(line(todos, todo))
+  // Said, not refused: the edit stands. Capturing (nod in) is not clarifying, so it says nothing.
+  if (noDue(todo)) console.error(`t${todo.id} has no due date; every todo gets one: --due <day>`)
   // Its tasks go with the todo, and so does who hears of them (Todos.listener): say who no longer
   // can, as nod add does (unheardWork). The edit stands whatever goes wrong here.
   if (project !== undefined) {

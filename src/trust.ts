@@ -15,6 +15,15 @@ const REVIEW_DAYS = 7
 // What nod tells a project went within 18.2 hours where a session heard (measured, docs/design.md
 // 「전하지 못한 알림 보이기」); what waits longer than this is for a session, or helper, that is off.
 export const UNTOLD_HOURS = 24
+// How many todos with no due date `nod todo check` and the web's Focus page name, the oldest
+// first; the rest they count.
+export const NO_DUE_SHOWN = 3
+
+// A todo decided on, done by the person or waited on, with no day it is due or scheduled for.
+// Every one gets a due date: nod says so, and the gtd skills ask for one. The inbox is not
+// clarified yet, someday is not decided on, and one scheduled (--on) has its day.
+export const noDue = (t: Todo): boolean =>
+  (t.status === 'next' || t.status === 'waiting') && t.due === null && t.scheduled === null
 
 export type Trust = {
   inbox: number
@@ -28,6 +37,8 @@ export type Trust = {
   // Waiting on a person or a watch, with no change to the todo since `since`, STALE_DAYS or more
   // ago.
   stale: { todo: Todo; since: string; days: number }[]
+  // Next actions and waiting todos with no due date (noDue), the oldest first.
+  noDue: Todo[]
   // Days since the last weekly review; null before the first.
   sinceReview: number | null
   // Each project, not done or dropped, nod has had something to tell for over UNTOLD_HOURS: how many
@@ -36,6 +47,7 @@ export type Trust = {
 }
 
 export type TrustInput = {
+  // In id order, the oldest first.
   open: Todo[]
   projects: (Project & { next: number })[]
   // When each todo last changed, as recorded in its changes.
@@ -65,6 +77,7 @@ export function trust(s: TrustInput, today: string, now: Date): Trust {
         return { todo, since: localDay(new Date(last)), days: daysSince(last) }
       })
       .filter((x) => x.days >= STALE_DAYS),
+    noDue: s.open.filter(noDue),
     sinceReview: s.lastReview === null ? null : daysSince(s.lastReview),
     untold: [...Map.groupBy(s.unsent, (n) => n.project.id).values()].flatMap((ns) => {
       const [oldest] = ns
@@ -94,6 +107,7 @@ export function nudgeLine(t: Trust, today: string): string | null {
     since === null ? null : `inbox ${t.inbox} since ${since.slice(5)}`,
     t.stuck.length > 0 ? `no next action ${t.stuck.length}` : null,
     t.stale.length > 0 ? `waiting long ${t.stale.length}` : null,
+    t.noDue.length > 0 ? `no due ${t.noDue.length}` : null,
     t.untold.length > 0
       ? `not told ${t.untold.map((u) => `p${u.project.id} ${u.count}`).join(', ')}`
       : null,

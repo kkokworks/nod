@@ -47,12 +47,17 @@ function nod(home: string) {
   }
 }
 
+// What nod todo set says of a todo it leaves with no due date, which its own test checks; the
+// other tests let it by.
+const noDueSaid = (id: number) => `t${id} has no due date; every todo gets one: --due <day>\n`
+const unsaid = (err: string) => err.replace(/^t\d+ has no due date; .*\n/gm, '')
+
 const runner = () => {
   const home = tmp.make('nod-todo-cli-')
   const run = nod(home)
   const ok = async (...args: string[]) => {
     const r = await run(...args)
-    expect(r.err).toBe('')
+    expect(unsaid(r.err)).toBe('')
     expect(r.code).toBe(0)
     return r.out
   }
@@ -61,7 +66,7 @@ const runner = () => {
     expect(r.code).not.toBe(0)
     return r.err
   }
-  return { ok, fails, home }
+  return { ok, fails, run, home }
 }
 
 test('a description is set, changed and cleared apart from the outcome, and a list shows it on the next line', async () => {
@@ -564,7 +569,7 @@ test('moving a todo out of its project says so when no session hears its going t
   const move = async (todo: string, project: string): Promise<string> => {
     const r = await run('todo', 'set', todo, '--project', project)
     expect(r.code).toBe(0)
-    return r.err
+    return unsaid(r.err)
   }
   expect(await move(going.todo, '')).toBe(
     `nod: no session hears of the decisions and ends of n${going.id}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them\n`,
@@ -1239,3 +1244,62 @@ test('nod todo check, its JSON and its nudge show what nod could not tell a proj
     'nod · no next action 1 · not told p1 2 → /gtd:today',
   )
 })
+
+test('nod todo set says when it leaves a next action or waiting todo with no due date, and changes it all the same', async () => {
+  const { run } = runner()
+  // Capturing is not clarifying: nothing is said.
+  expect((await run('in', 'Call the dentist')).err).toBe('')
+  const set = async (...args: string[]) => {
+    const r = await run('todo', 'set', 't1', ...args)
+    expect(r.code).toBe(0)
+    return { line: r.out[0], err: r.err }
+  }
+  expect(await set('--status', 'next')).toEqual({
+    line: 't1    next      Call the dentist',
+    err: noDueSaid(1),
+  })
+  expect(await set('--due', '2099-01-01')).toEqual({
+    line: 't1    next      Call the dentist  · due 2099-01-01',
+    err: '',
+  })
+  expect(await set('--due', '')).toEqual({
+    line: 't1    next      Call the dentist',
+    err: noDueSaid(1),
+  })
+  // A day scheduled is its day.
+  expect((await set('--on', '2099-01-01')).err).toBe('')
+  expect(await set('--on', '', '--status', 'waiting', '--waiting-on', 'Kim')).toEqual({
+    line: 't1    waiting   Call the dentist  · waiting on Kim · since <time>',
+    err: noDueSaid(1),
+  })
+  // Someday is not decided on yet, and a done todo is done with.
+  expect((await set('--status', 'someday')).err).toBe('')
+  expect((await set('--status', 'done')).err).toBe('')
+}, 15_000) // 8 runs of nod
+
+test('nod todo check names the oldest few next actions and waiting todos with no due date, and counts the rest', async () => {
+  const { ok, home } = runner()
+  const todos = new Todos(new Ledger(home))
+  const titles = ['Sort later', 'Book the flight', 'Pay the rent', 'Call the bank', 'Mend the door']
+  for (const title of [...titles, 'Hear from Kim']) {
+    todos.capture({ title, notes: null, source: 'cli', sourceKey: null, url: null }, 'human')
+  }
+  for (const id of [2, 3, 4, 5]) todos.set(id, { status: 'next' }, 'human')
+  todos.set(3, { due: '2099-01-01' }, 'human')
+  todos.set(6, { status: 'waiting', waitingOn: 'Kim' }, 'human')
+  const line = async () => (await ok('todo', 'check')).find((l) => l.startsWith('no due'))
+  expect(await line()).toBe(
+    'no due   4 next or waiting with no due date: t2 Book the flight, t4 Call the bank, t5 Mend the door and 1 more',
+  )
+  const json = JSON.parse((await ok('todo', 'check', '--json')).join(''))
+  expect(json.noDue.map((t: { id: number }) => t.id)).toEqual([2, 4, 5, 6])
+  expect(JSON.parse((await ok('todo', 'check', '--nudge')).join('')).systemMessage).toBe(
+    'nod · no due 4 → /gtd:today',
+  )
+  todos.set(6, { due: '2099-01-01' }, 'human')
+  expect(await line()).toBe(
+    'no due   3 next or waiting with no due date: t2 Book the flight, t4 Call the bank, t5 Mend the door',
+  )
+  for (const id of [2, 4, 5]) todos.set(id, { due: '2099-01-01' }, 'human')
+  expect(await line()).toBe('no due   0 next or waiting with no due date')
+}, 15_000) // 5 runs of nod

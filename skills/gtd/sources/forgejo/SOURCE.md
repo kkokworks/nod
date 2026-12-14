@@ -15,7 +15,7 @@ Forgejo(또는 Gitea)의 PR 과 내가 맡은 레포의 CI 를 `tea` CLI 로 읽
 
 ## 모으기
 
-`bun <gtd 폴더>/sources/forgejo/forgejo.ts` 를 실행합니다. 원본 ID 는 PR 주소입니다(`--source forgejo --key <PR 주소>`).
+`bun <gtd 폴더>/sources/forgejo/forgejo.ts` 를 실행합니다. 원본 ID 는 PR 주소입니다(`--source forgejo --key <PR 주소>`). PR 에는 마감이 없으니, 넣는 할 일마다 언제까지 끝낼지 기한을 제안합니다.
 - 리뷰 후보는 나를 직접 리뷰어로 지정한 PR 뿐입니다. 스크립트가 팀으로만 지정된 PR 은 걸러 냅니다.
 - 내가 연 열린 PR 은 대기 할 일입니다. 상태 `waiting`, `--waiting-on` 은 리뷰어입니다. 오래 멈춘 것은 재촉할지 묻습니다.
 - 내가 맡은 레포는 기본 브랜치 CI 실패를 후보로 둡니다. 다른 사람이 연 PR 은 나를 직접 지정했을 때만 리뷰 후보입니다. 이 칸의 "review requested" 에는 이미 리뷰를 남긴 사람도 남아 있으므로, 리뷰할 차례인지는 위의 "나를 직접 리뷰어로 지정한 PR" 목록으로 판단합니다.

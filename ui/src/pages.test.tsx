@@ -1519,8 +1519,49 @@ test('a task or todo that is not there, an unknown page and a page that fails sh
   expect(document.querySelector('.layout .task-title')?.textContent).toBe('task 3')
 })
 
-test("Focus shows each project nod could not tell, with how much waits, linked to the project's card, and nothing when none waits", async () => {
+test('Focus names the oldest next actions and waiting todos with no due date, linked to each, and counts the rest', async () => {
   const trust = { inbox: 0, oldestInbox: null, overdue: [], today: [], stuck: [], stale: [] }
+  const page = (n: number) => ({
+    today: '2026-10-23',
+    limit: 6,
+    events: { kind: 'none' },
+    trust: {
+      ...trust,
+      noDue: Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `todo ${i + 1}` })),
+      sinceReview: null,
+      untold: [],
+    },
+    focus: [],
+    day: [],
+    next: [],
+    upcoming: [],
+  })
+  answer = () => page(5)
+  await go('/focus')
+  expect(document.querySelector('.needs')?.textContent).toBe(
+    'No due date: todo 1, todo 2, todo 3 and 2 more',
+  )
+  const links = [...document.querySelectorAll('.needs a')].map((a) => a.getAttribute('href'))
+  expect(links).toEqual(['/todos/1', '/todos/2', '/todos/3'])
+  answer = () => page(3)
+  await reload()
+  expect(document.querySelector('.needs')?.textContent).toBe('No due date: todo 1, todo 2, todo 3')
+  answer = () => page(0)
+  await reload()
+  expect(document.querySelector('.title')?.textContent).toBe('Focus')
+  expect(document.querySelector('.needs')).toBeNull()
+})
+
+test("Focus shows each project nod could not tell, with how much waits, linked to the project's card, and nothing when none waits", async () => {
+  const trust = {
+    inbox: 0,
+    oldestInbox: null,
+    overdue: [],
+    today: [],
+    stuck: [],
+    stale: [],
+    noDue: [],
+  }
   const page = (untold: unknown[]) => ({
     today: '2026-10-23',
     limit: 6,

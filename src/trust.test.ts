@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Project, Todo } from './todos'
-import { nudgeLine, trust } from './trust'
+import { noDue, nudgeLine, trust } from './trust'
 
 // A moment written as local time, so it falls on the day written in every time zone.
 const at = (local: string): string => new Date(local).toISOString()
@@ -79,18 +79,54 @@ test('the numbers that say whether the lists can be trusted', () => {
       { todo: kim, since: '2026-10-20', days: 8 },
       { todo: watched, since: '2026-10-20', days: 8 },
     ],
+    noDue: [kim, lee, watched, delegated],
     sinceReview: 12,
   })
   expect(nudgeLine(t, '2026-10-28')).toBe(
-    'nod · overdue 1 · today 1 · inbox 2 since 10-14 · no next action 1 · waiting long 2 · weekly review 12 days ago',
+    'nod · overdue 1 · today 1 · inbox 2 since 10-14 · no next action 1 · waiting long 2 · no due 4 · weekly review 12 days ago',
   )
   const calm = trust(
     { open: [], projects: [], lastChange: new Map(), lastReview: null, day: none, unsent: [] },
     '2026-10-28',
     new Date('2026-10-28T12:00'),
   )
-  expect(calm).toMatchObject({ inbox: 0, oldestInbox: null, sinceReview: null, untold: [] })
+  expect(calm).toMatchObject({
+    inbox: 0,
+    oldestInbox: null,
+    noDue: [],
+    sinceReview: null,
+    untold: [],
+  })
   expect(nudgeLine(calm, '2026-10-28')).toBeNull()
+})
+
+test('every next action and waiting todo needs a due date, or a day scheduled; the inbox and someday do not', () => {
+  const open = [
+    todo(1, { status: 'inbox', createdAt: at('2026-10-28T09:00') }),
+    todo(2, { status: 'someday' }),
+    todo(3, { scheduled: '2026-10-29 15:00' }),
+    todo(4, { status: 'waiting', due: '2026-11-02' }),
+    todo(5, {}),
+    todo(6, { status: 'waiting', waitingOn: 'Kim' }),
+    // Out of the lists until then, it still gets one.
+    todo(7, { start: '2026-11-01' }),
+    todo(8, { status: 'done' }),
+  ]
+  expect(open.filter(noDue).map((x) => x.id)).toEqual([5, 6, 7])
+  const t = trust(
+    {
+      open,
+      projects: [],
+      lastChange: new Map([[6, at('2026-10-27T10:00')]]),
+      lastReview: null,
+      day: none,
+      unsent: [],
+    },
+    '2026-10-28',
+    new Date('2026-10-28T12:00'),
+  )
+  expect(t.noDue.map((x) => x.id)).toEqual([5, 6, 7])
+  expect(nudgeLine(t, '2026-10-28')).toBe('nod · no due 3')
 })
 
 test('a project nod could not tell for over a day shows all that waits for it', () => {
