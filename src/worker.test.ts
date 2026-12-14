@@ -1319,6 +1319,30 @@ test('a task that comes after another starts once that one succeeds, and hears i
   expect(message).toContain(`- n${first} ask-first: did it`)
 })
 
+test('a task that comes after another and fails to start is heard as an error, once', async () => {
+  const first = await finished('plain')
+  const next = ledger.add({
+    brief: 'then this',
+    repo: null,
+    branch: null,
+    checkCmd: null,
+    model: null,
+    after: [first],
+    issue: null,
+  })
+  writeFileSync(workspaceOf(home, ledger.get(next)), '') // a file where its folder goes
+  const events = listen()
+  expect(await startReady(ledger, home, terminals)).toEqual([next])
+  expect(status(next)).toBe('error')
+  expect(events().filter((e) => e.event === 'error')).toEqual([
+    {
+      event: 'error',
+      task: { id: next, brief: 'then this', issue: null },
+      error: ledger.get(next).error ?? '',
+    },
+  ])
+})
+
 test('in a repo, done needs the work committed, and the next task starts from that branch', async () => {
   const repo = newRepo()
   const first = ledger.add({

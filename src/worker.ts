@@ -354,14 +354,17 @@ export async function startTask(
 }
 
 // Starts the waiting tasks whose earlier tasks have all succeeded. A task that fails to start has
-// the error recorded on it by startTask, and the others still start.
+// the error recorded on it by startTask, the person hears it (notifyError), and the others still
+// start.
 export async function startReady(
   ledger: Ledger,
   home: string,
   terminals: Terminals,
 ): Promise<number[]> {
   const ids = ledger.claimReady()
-  await Promise.allSettled(ids.map((id) => startTask(ledger, home, terminals, id)))
+  await Promise.allSettled(
+    ids.map((id) => startTask(ledger, home, terminals, id).catch(notifyError(ledger, home, id))),
+  )
   return ids
 }
 
