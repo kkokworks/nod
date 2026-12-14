@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { realpathSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { marking, workerSubmodules } from '../test/git-commands'
 import { bunTest, NOISY_FAILURE } from '../test/noisy-failure'
 import { git } from '../test/remote'
@@ -145,22 +145,17 @@ test("a check that is not bun's test runner keeps the end of its output alone, w
   })
 })
 
-test('a check names the paths a shell surely passes on as written, and no others', () => {
+test('a check needs the paths a shell surely passes on as written, and not those it writes', () => {
   const cmd = `sh /a/check.sh && bun '/b/c.ts' "/d/e" >/out 2> /err; cat < /in | tee /log | x /a/check.sh`
-  expect(pathsIn(cmd, false)).toEqual(['/a/check.sh', '/b/c.ts', '/d/e', '/in'])
-  // With what the check writes: a redirect's target, tee's.
-  expect(pathsIn(cmd, true)).toEqual([
-    '/a/check.sh',
-    '/b/c.ts',
-    '/d/e',
-    '/out',
-    '/err',
-    '/in',
-    '/log',
-  ])
-  // A variable, a home, a glob, an escape, a space, a flag's value, a quote left open.
-  const unsure = `sh $TMPDIR/x.sh ~/x.sh /x/*.sh /a\\ b '/c d' --f=/g "/h$i" '/j`
-  expect(pathsIn(unsure, true)).toEqual([])
+  expect(pathsIn(cmd)).toEqual(['/a/check.sh', '/b/c.ts', '/d/e', '/in'])
+  // One it writes, then reads: it makes it itself.
+  expect(
+    pathsIn('bun test 2>&1 | tee /log; grep -q " 0 fail" /log || cat /out; true >/out'),
+  ).toEqual([])
+  // A variable, a home, a glob, an escape, a space, a flag's value, a quote left open, a word of a
+  // quoted phrase, a here-doc's word.
+  const unsure = `sh $TMPDIR/x.sh ~/x.sh /x/*.sh /a\\ b '/c d' --f=/g "/h$i" '/j echo "see /k here" cat << /l`
+  expect(pathsIn(unsure)).toEqual([])
 })
 
 test('a check names files in a temp dir only when they are there now, as files', () => {
@@ -169,28 +164,40 @@ test('a check names files in a temp dir only when they are there now, as files',
   writeFileSync(script, 'exit 0\n')
   const gone = join(dir, 'gone.sh')
   expect(tempFiles(`sh ${script} && test -x /bin/sh && ls ${dir} && sh ${gone}`)).toEqual([script])
-  // Nor one the check writes, there from a run before.
+  // Nor one the check writes, there from a run before, whatever it then does with it.
   const log = join(dir, 'test.log')
   writeFileSync(log, '')
-  expect(tempFiles(`bun test > ${log} && bun test | tee ${log}`)).toEqual([])
+  expect(tempFiles(`bun test > ${log} && bun test | tee ${log}; grep -q ok ${log}`)).toEqual([])
 })
 
-test('a failed check names files that are not there when its output names them too, outside its workspace', async () => {
+test('a failed check names the scripts it runs that are not there, as the shell or interpreter says, outside its workspace', async () => {
   const ws = tmp.make('nod-verify-ws-')
   const gone = join(tmp.make('nod-verify-gone-'), 'check.sh')
-  // What sh itself says, through verify.
-  const check = await verify(ledger, taskIn(ws), 'NOD: done | did it', `sh ${gone}`)
-  expect(check).toMatchObject({ passed: false, missing: [gone] })
-  // A redirect into a folder that is gone.
-  const log = join(dirname(gone), 'log', 'test.log')
-  const into = await verify(ledger, taskIn(ws), 'NOD: done | did it', `true > ${log}`)
-  expect(into).toMatchObject({ passed: false, missing: [log] })
-  // Not when the output does not name it (it may not be what failed), nor one that is there, nor one
-  // in the workspace, which the worker can make.
+  // What sh and bun themselves say, through verify.
+  for (const cmd of [`sh ${gone}`, gone, `true && bun ${gone}`]) {
+    const check = await verify(ledger, taskIn(ws), 'NOD: done | did it', cmd)
+    expect([cmd, check]).toMatchObject([cmd, { passed: false, missing: [gone] }])
+  }
+  // What others say.
+  for (const said of [
+    `zsh: no such file or directory: ${gone}`,
+    `Error: Cannot find module '${gone}'`,
+    `python3: can't open file '${gone}': [Errno 2] No such file or directory`,
+  ]) {
+    expect(missingFiles(`python3 -I ${gone}`, said, ws)).toEqual([gone])
+  }
+  // Not a script whose output only names it (a stack trace of one the check made, then removed), nor
+  // a file the check reads, which the worker's code may have failed to make, nor a word like a path
+  // it echoes, nor one that is there, nor one in the workspace, which the worker can make.
+  expect(missingFiles(`bun ${gone}`, `error: boom\n    at ${gone}:3:9`, ws)).toEqual([])
+  expect(missingFiles(`bun ${gone}`, `Cannot find module './util' from '${gone}'`, ws)).toEqual([])
+  expect(missingFiles(`cat ${gone}`, `cat: ${gone}: No such file or directory`, ws)).toEqual([])
   expect(missingFiles(`test -f ${gone}`, '', ws)).toEqual([])
-  expect(missingFiles('sh /bin/sh', 'sh: /bin/sh: cannot execute binary file', ws)).toEqual([])
-  const own = join(ws, 'out.txt')
-  expect(missingFiles(`cat ${own}`, `cat: ${own}: No such file or directory`, ws)).toEqual([])
+  expect(missingFiles('bun x.ts /api/users', 'route /api/users not found', ws)).toEqual([])
+  expect(missingFiles(`sh ${gone}`, `sh: ${gone}-v2: No such file or directory`, ws)).toEqual([])
+  expect(missingFiles('sh /bin/sh', 'sh: /bin/sh: No such file or directory', ws)).toEqual([])
+  const own = join(ws, 'check.sh')
+  expect(missingFiles(`sh ${own}`, `sh: ${own}: No such file or directory`, ws)).toEqual([])
 })
 
 test('verify runs none of the commands named in the config of a submodule its worker made', async () => {
