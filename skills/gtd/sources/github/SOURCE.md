@@ -10,7 +10,7 @@
 
 ## 모으기
 
-최근 30일 안에 움직인 열린 PR 만 봅니다. 그보다 오래 멈춘 PR 은 사용자가 따로 물을 때만 봅니다. 원본 ID 는 PR 주소입니다(`--source github --key <PR 주소>`).
+최근 30일 안에 움직인 열린 PR 만 봅니다. 그보다 오래 멈춘 PR 은 사용자가 따로 물을 때만 봅니다. 원본 ID 는 PR 주소입니다(`--source github --key <PR 주소>`). PR 에는 마감이 없으니, 넣는 할 일마다 언제까지 끝낼지 기한을 제안합니다.
 
 - 나를 직접 리뷰어로 지정한 PR:
   `gh search prs --state=open "user-review-requested:@me" --updated ">=$(date -v-30d +%F)" --json repository,number,title,url,updatedAt`
