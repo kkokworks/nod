@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -72,8 +80,53 @@ const passedAnyway = (code: number, stdout: string): boolean =>
 // an independent review. Null for a retrospective, whose rule the human decides on instead.
 // What a check of a done came to. `next`: the landing goes on with more work for the worker, not a
 // failure (verifyLanding): a rebase nod went on with stopped at another conflict, or the pull
-// request's text is due; `head`: the head that passed.
-export type Check = { passed: boolean; output: string; next?: boolean; head?: string }
+// request's text is due; `head`: the head that passed; `missing`: the files a failed check names
+// that are not there (missingFiles), which no retry brings back, so the person decides at once
+// (settle in worker.ts).
+export type Check = {
+  passed: boolean
+  output: string
+  next?: boolean
+  head?: string
+  missing?: string[]
+}
+
+// The absolute paths a check command names, only where sh -c surely passes one on as written: a whole
+// word, bare or in one pair of quotes, with nothing a shell expands, not an output redirect's target.
+// ponytail: a path with a space or a variable in it ($TMPDIR/x), one past a cd, or one a script reads
+// goes unseen; parse sh's words if checks lean on those.
+export function pathsIn(cmd: string): string[] {
+  const words = cmd.split(/[\s;&|()]+/)
+  const paths = words.flatMap((w, i) => {
+    if (words[i - 1]?.endsWith('>')) return []
+    const m = /^(['"]?)(\/[^'"`$\\*?[{~<>]*)\1$/.exec(w)
+    return m?.[2] === undefined ? [] : [m[2]]
+  })
+  return [...new Set(paths)]
+}
+
+// The temp dirs a reboot or a cleanup empties, Claude Code's scratchpads among them.
+const TEMP = ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
+const inTemp = (path: string): boolean =>
+  [...TEMP, tmpdir()].some((dir) => path.startsWith(`${dir.replace(/\/+$/, '')}/`))
+
+// The files in temp dirs a check command names (pathsIn) that are there now: gone after a reboot or a
+// cleanup, the check fails whatever the work, so nod refuses such a check as it is set (cli.ts). Not a
+// dir or a path not there yet, which a check may make itself (mkdir -p /tmp/build).
+export function tempFiles(cmd: string): string[] {
+  return pathsIn(cmd).filter((p) => {
+    try {
+      return statSync(p).isFile() && (inTemp(p) || inTemp(realpathSync(p)))
+    } catch {
+      return false
+    }
+  })
+}
+
+// The files a failed check names (pathsIn) that are not there, outside the workspace, and that its
+// output names too, so they are what failed: its worker cannot bring them back.
+export const missingFiles = (cmd: string, output: string, workspace: string): string[] =>
+  pathsIn(cmd).filter((p) => !p.startsWith(`${workspace}/`) && output.includes(p) && !existsSync(p))
 
 // `checkCmd`: the task's, or as it lands the repo's (verifyLanding).
 export async function verify(
@@ -83,24 +136,26 @@ export async function verify(
   checkCmd: string | null = task.checkCmd,
 ): Promise<Check | null> {
   if (task.retroId !== null) return null
-  if (task.workspace === null) throw new Error(`task n${task.id} has no workspace`)
+  const ws = task.workspace
+  if (ws === null) throw new Error(`task n${task.id} has no workspace`)
   // ponytail: the check runs unsandboxed because a human wrote it; sandbox it once the planner
   // starts generating checks.
-  const check = checkCmd === null ? null : await runCheck(checkCmd, task.workspace)
-  if (check !== null && !check.passed) {
+  const check = checkCmd === null ? null : await runCheck(checkCmd, ws)
+  if (checkCmd !== null && check !== null && !check.passed) {
     return {
       passed: false,
       output: `The acceptance check \`${checkCmd}\` failed:\n${check.output}`,
+      missing: missingFiles(checkCmd, check.output, ws),
     }
   }
-  const uncommitted = task.repo === null ? '' : await uncommittedChanges(task.workspace)
+  const uncommitted = task.repo === null ? '' : await uncommittedChanges(ws)
   if (uncommitted) {
     return {
       passed: false,
       output: `These changes are not committed:\n${uncommitted}\nCommit them on this branch.`,
     }
   }
-  const verdict = await review(ledger, task, task.workspace, report)
+  const verdict = await review(ledger, task, ws, report)
   if (!verdict.passed) {
     return {
       passed: false,

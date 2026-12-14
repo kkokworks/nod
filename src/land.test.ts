@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { marking, textconvSubmodule, workerSubmodules } from '../test/git-commands'
 import { NOISY_FAILURE } from '../test/noisy-failure'
 import { projectFolder } from '../test/projects'
@@ -1013,6 +1013,29 @@ test("a check that keeps failing as the branch lands names nod check only when i
     '\n\nnod check changed the acceptance check: when you stop, nod runs `true`.',
   )
 }, 30_000)
+
+test('a check that names a file that is not there as the branch lands asks the person, not its worker, and yes once it is back checks again', async () => {
+  // As a check in a scratchpad a reboot emptied.
+  const gone = join(home, 'scratchpad', 'check.sh')
+  setRepo('pr', { checkCmd: `sh ${gone}` })
+  const id = finished('feat/gone', { 'g.txt': 'g\n' })
+  const said = `The check \`sh ${gone}\` names files that are not there, which its worker cannot bring back: ${gone}`
+  expect(await land(ledger, home, Tmux.of(home), { send })).toEqual([{ id, did: `asked: ${said}` }])
+  expect(handed).toEqual([])
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  expect(asked?.reason).toBe('land')
+  expect(asked?.question).toStartWith(`${said}\n`)
+  expect(asked?.question).toEndWith(
+    '\nPut them back or change the check, then answer yes; anything else stops landing it.',
+  )
+
+  mkdirSync(dirname(gone))
+  writeFileSync(gone, 'exit 0\n')
+  await answer(ledger, home, Tmux.of(home), asked?.id ?? 0, 'yes', 'human')
+  expect(await land(ledger, home, Tmux.of(home), { send })).toEqual([
+    { id, did: 'its worker writes the pull request' },
+  ])
+})
 
 test("a question in landing work names the check its done runs: the repo's, which nod check does not change", async () => {
   setRepo('pr', { checkCmd: 'test -f ok.txt' })

@@ -8,7 +8,7 @@ import { tempDirs } from '../test/tmp'
 import { sharedGitDenies } from './branch'
 import { Ledger, type Task } from './ledger'
 import { OUTPUT_LIMIT } from './proc'
-import { reviewSettings, SANDBOX, verify } from './verify'
+import { missingFiles, pathsIn, reviewSettings, SANDBOX, tempFiles, verify } from './verify'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -138,7 +138,41 @@ test("a check that is not bun's test runner keeps the end of its output alone, w
   const check = await verify(ledger, taskIn(tmp.make('nod-verify-')), 'NOD: done | did it', cmd)
   const lines = Array.from({ length: 300 }, (_, i) => `Warning: a noisy render ${i + 1}\n`)
   const all = `(fail) the one that fails\nerror: it failed\n${lines.join('')}`
-  expect(check).toEqual({ passed: false, output: said(cmd) + all.slice(-OUTPUT_LIMIT) })
+  expect(check).toEqual({
+    passed: false,
+    output: said(cmd) + all.slice(-OUTPUT_LIMIT),
+    missing: [],
+  })
+})
+
+test('a check names the paths a shell surely passes on as written, and no others', () => {
+  expect(
+    pathsIn(`sh /a/check.sh && bun '/b/c.ts' "/d/e" >/out 2> /err; cat < /in | x /a/check.sh`),
+  ).toEqual(['/a/check.sh', '/b/c.ts', '/d/e', '/in'])
+  // A variable, a home, a glob, an escape, a space, a flag's value, a quote left open.
+  expect(pathsIn(`sh $TMPDIR/x.sh ~/x.sh /x/*.sh /a\\ b '/c d' --f=/g "/h$i" '/j`)).toEqual([])
+})
+
+test('a check names files in a temp dir only when they are there now, as files', () => {
+  const dir = tmp.make('nod-verify-scratch-')
+  const script = join(dir, 'check.sh')
+  writeFileSync(script, 'exit 0\n')
+  const gone = join(dir, 'gone.sh')
+  expect(tempFiles(`sh ${script} && test -x /bin/sh && ls ${dir} && sh ${gone}`)).toEqual([script])
+})
+
+test('a failed check names files that are not there when its output names them too, outside its workspace', async () => {
+  const ws = tmp.make('nod-verify-ws-')
+  const gone = join(tmp.make('nod-verify-gone-'), 'check.sh')
+  // What sh itself says, through verify.
+  const check = await verify(ledger, taskIn(ws), 'NOD: done | did it', `sh ${gone}`)
+  expect(check).toMatchObject({ passed: false, missing: [gone] })
+  // Not when the output does not name it (it may not be what failed), nor one that is there, nor one
+  // in the workspace, which the worker can make.
+  expect(missingFiles(`test -f ${gone}`, '', ws)).toEqual([])
+  expect(missingFiles('sh /bin/sh', 'sh: /bin/sh: cannot execute binary file', ws)).toEqual([])
+  const own = join(ws, 'out.txt')
+  expect(missingFiles(`cat ${own}`, `cat: ${own}: No such file or directory`, ws)).toEqual([])
 })
 
 test('verify runs none of the commands named in the config of a submodule its worker made', async () => {

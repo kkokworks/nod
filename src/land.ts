@@ -22,7 +22,7 @@ import { type GitService, type OwnPr, serviceOf } from './prs'
 import { PR_TEXT, TEXT_ONLY } from './report'
 import { CLI } from './settings'
 import { running, type Terminals } from './tmux'
-import { runCheck } from './verify'
+import { missingFiles, runCheck } from './verify'
 import { baseOf, handOff, restore, type Send } from './worker'
 
 // Lands what the person lets nod land (`nod repo`): a repo task that succeeded goes onto the repo's
@@ -306,6 +306,13 @@ async function landTask(
       // In a group of its own, as the remote's git calls, so the timeout ends what it started.
       const run = await runCheck(check, ws, CHECK_TIMEOUT_MS)
       ledger.setLanding(task.id, { busy: null })
+      // Files the check names that are not there: no worker brings them back, so the person.
+      const gone = run.passed ? [] : missingFiles(check, run.output, ws)
+      if (gone.length > 0) {
+        return ask(
+          `The check \`${check}\` names files that are not there, which its worker cannot bring back: ${gone.join(', ')}\n${run.output}\nPut them back or change the check, then answer yes; anything else stops landing it.`,
+        )
+      }
       if (!run.passed) failed = run.output
     }
     if (failed === null) {

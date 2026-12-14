@@ -1257,20 +1257,26 @@ export async function settle(
     await startRetro(ledger, home, terminals, task)
     return null
   }
-  // The next conflict of a rebase going on is the landing going on, not a failure to fix.
-  if (!check.next && trailingRetries(ledger, task.id) >= CHECK_RETRIES) {
+  // The next conflict of a rebase going on is the landing going on, not a failure to fix. A check
+  // that names files that are not there goes to the person at once: no retry brings them back.
+  const gone = check.missing ?? []
+  if (!check.next && (gone.length > 0 || trailingRetries(ledger, task.id) >= CHECK_RETRIES)) {
     // When the check is what failed (as verify words it): an answer goes to the worker and leaves the
     // check as it is.
     const unchanged = check.output.startsWith('The acceptance check ')
       ? `\nAn answer does not change the check.${byAnother(ledger, task)}`
       : ''
+    const why =
+      gone.length > 0
+        ? `The acceptance check names files that are not there, which its worker cannot bring back, so nod sent it no retry: ${gone.join(', ')}`
+        : `Still failing after ${CHECK_RETRIES} retries:`
     await decide(
       ledger,
       home,
       task.id,
       attemptId,
       'check_failed',
-      `Still failing after ${CHECK_RETRIES} retries:\n${check.output}${unchanged}`,
+      `${why}\n${check.output}${unchanged}`,
     )
     return null
   }

@@ -343,6 +343,22 @@ test('a check that keeps failing becomes a decision after the retry budget', asy
   expect(ledger.attempts(id).map((a) => a.kind)).toEqual(['start', 'retry', 'retry'])
 })
 
+test('a check that names a file that is not there becomes a decision at once, naming the file', async () => {
+  // As a check in a scratchpad a reboot emptied.
+  const gone = join(home, 'scratchpad', 'check.sh')
+  const id = await add('never good enough', `sh ${gone}`)
+  await reaches(id, 'needs_decision')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult])).toEqual([['start', 'failed']])
+  const [decision] = ledger.decisions(id)
+  expect(decision?.reason).toBe('check_failed')
+  expect(decision?.question).toStartWith(
+    `The acceptance check names files that are not there, which its worker cannot bring back, so nod sent it no retry: ${gone}\nThe acceptance check \`sh ${gone}\` failed:\n`,
+  )
+  expect(decision?.question).toEndWith(
+    `\nAn answer does not change the check. To judge the work by another, run nod check n${id} '<command>' before you answer: nod runs it once the turn your answer starts ends.`,
+  )
+})
+
 test('a check that keeps failing says an answer leaves it as it is, and how to judge by another', async () => {
   const id = ledger.add({
     brief: 'never good enough',
