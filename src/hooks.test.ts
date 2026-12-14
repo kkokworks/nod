@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
 import { HIDES_DRAFT, onAsk, onShown, QUEUED_TURN_MS } from './hooks'
@@ -14,11 +14,18 @@ const SESSION = 'f3a1c2d4-0000-4000-8000-000000000001'
 const T = 1_800_000_000_000
 
 // What Claude Code passes the hooks that keep what the session showed (MessageDisplay, docs of
-// 2.1.346: the whole lines since the last call, of the turn `turn_id`), and the others by name.
-const shows = (home: string, delta: string, turn = 'turn-1', at = T, session = SESSION) =>
+// 2.1.346: the whole lines since the last call, of the message `message_id` in the turn
+// `turn_id`), and the others by name.
+const shows = (home: string, delta: string, turn = 'turn-1', at = T, message = 'm1') =>
   onShown(
     home,
-    { hook_event_name: 'MessageDisplay', session_id: session, turn_id: turn, delta },
+    {
+      hook_event_name: 'MessageDisplay',
+      session_id: SESSION,
+      turn_id: turn,
+      message_id: message,
+      delta,
+    },
     at,
   )
 const comes = (home: string, name: string, at: number, session = SESSION) =>
@@ -105,10 +112,34 @@ test('the turn is what Claude Code showed under its turn_id: a draft before a to
   comes(home, 'UserPromptSubmit', T + 65_000)
   shows(home, 'Read it. Shall I post it?\n', 'turn-2', T + 66_000)
   expect(onAsk(home, asked(), T + 67_000)).toEqual(HIDES_DRAFT)
-  // A turn a Stop hook kept going goes on under its turn_id: what it showed before still counts.
+  // A turn a Stop hook kept going goes on under its turn_id, in a new message: what it showed
+  // before still counts.
   comes(home, 'Stop', T + 68_000)
-  shows(home, 'One more thing.\n', 'turn-2', T + 70_000)
+  shows(home, 'One more thing.\n', 'turn-2', T + 70_000, 'm2')
   expect(onAsk(home, asked(), T + 80_000)).toEqual(HIDES_DRAFT)
+  // The last call of a message that comes after the Stop (empty, or its last line) leaves the turn
+  // ended: a turn the person starts minutes later does not count its draft.
+  for (const last of ['', '> Questions to me.']) {
+    const late = tmp.make('nod-shown-')
+    shows(late, DRAFT, 'turn-1', T, 'm1')
+    comes(late, 'Stop', T + 1_000)
+    shows(late, last, 'turn-1', T + 1_100, 'm1')
+    comes(late, 'UserPromptSubmit', T + 300_000)
+    expect(onAsk(late, asked(), T + 301_000)).toBeNull()
+  }
+  // What a subagent or teammate shows or ends is not the main thread's, and does not end its turn.
+  const sub = tmp.make('nod-shown-')
+  const theirs = { session_id: SESSION, agent_id: 'a1' }
+  onShown(sub, { ...theirs, hook_event_name: 'MessageDisplay', turn_id: 'a-turn', delta: DRAFT }, T)
+  expect(onAsk(sub, asked(), T)).toBeNull()
+  shows(sub, DRAFT, 'turn-1', T + 1_000)
+  onShown(
+    sub,
+    { ...theirs, hook_event_name: 'MessageDisplay', turn_id: 'a-turn', delta: 'ok\n' },
+    T,
+  )
+  onShown(sub, { ...theirs, hook_event_name: 'Stop' }, T + 2_000)
+  expect(onAsk(sub, asked(), T + 60_000)).toEqual(HIDES_DRAFT)
   // Another session's draft is not this one's.
   expect(onAsk(home, asked(undefined, 'f3a1c2d4-0000-4000-8000-000000000002'), T)).toBeNull()
 })
@@ -189,6 +220,8 @@ test('a session that showed nothing nod kept gets no answer; its end, start and 
   expect(readdirSync(join(home, 'shown'))).toEqual([`${SESSION}.json`])
   expect(statSync(join(home, 'shown')).mode & 0o777).toBe(0o700)
   expect(statSync(join(home, 'shown', `${SESSION}.json`)).mode & 0o777).toBe(0o600)
+  // It keeps no text: only whether the turn showed a draft.
+  expect(readFileSync(join(home, 'shown', `${SESSION}.json`), 'utf8')).not.toContain('Hi all')
   comes(home, 'SessionEnd', T)
   expect(readdirSync(join(home, 'shown'))).toEqual([])
   // A session killed with no SessionEnd: its start or resume removes it.
@@ -241,8 +274,14 @@ test('nod hook shown keeps what the session shows, printing nothing, and nod hoo
   expect(await run('ask', ask(undefined, '../x'))).toBe('')
   expect(await run('ask', '{"tool_input": 3}')).toBe('')
   expect(await run('shown', 'not json')).toBe('')
-  // Seven runs of nod, each starting Bun, on a machine busy with other work.
-}, 20_000)
+  // Its other events print nothing either.
+  for (const name of ['Stop', 'UserPromptSubmit', 'SessionStart']) {
+    expect(await run('shown', JSON.stringify({ session_id: SESSION, hook_event_name: name }))).toBe(
+      '',
+    )
+  }
+  // Ten runs of nod, each starting Bun, on a machine busy with other work.
+}, 30_000)
 
 test("nod open's sessions get the hooks on AskUserQuestion and on what they show, but a relay's and a worker's do not", () => {
   const hooks = (settings: string) => JSON.parse(settings).hooks

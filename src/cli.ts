@@ -408,8 +408,8 @@ const USAGE = `usage:
                                    shown) in the sessions nod open opens. ask refuses a question
                                    dialog (AskUserQuestion) with no preview on a single-select
                                    question's option in a turn that showed a draft (a quoted line
-                                   or code block): the dialog hides it. shown keeps the text the
-                                   turn shows for it, in <home>/shown until the session ends or opens
+                                   or code block): the dialog hides it. shown keeps whether the
+                                   turn showed one, in <home>/shown until the session ends or opens
                                    again.
                                    permission allows a worker's
                                    command that only touches what its folder can make again:

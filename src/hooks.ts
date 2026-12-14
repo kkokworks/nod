@@ -440,22 +440,27 @@ export const AskEvent = z.object({
 
 // What the hooks of a session nod open opens tell of the turn the person sees (onShown), each its
 // own event: the text Claude Code shows as the model writes it (MessageDisplay: the whole lines
-// since the last call, `delta`, of the turn `turn_id`; docs, 2.1.346), the turn's end (Stop,
-// StopFailure), the next turn's start (UserPromptSubmit, which runs for turns another session's
-// message, a background agent's report or a scheduled run starts too, docs) and the session's end.
+// since the last call, `delta`, of the message `message_id` in the turn `turn_id`; docs, 2.1.346),
+// the turn's end (Stop, StopFailure), the next turn's start (UserPromptSubmit, which runs for turns
+// another session's message, a background agent's report or a scheduled run starts too, docs), and
+// the session's start and end. `agent_id` marks one that ran in a subagent or teammate (docs).
 export const ShownEvent = z.object({
   hook_event_name: z.string(),
   session_id: SessionId,
+  agent_id: z.string().optional(),
   turn_id: z.string().optional(),
+  message_id: z.string().optional(),
   delta: z.string().optional(),
 })
 
 // What a session showed in its turn as onShown keeps it, for onAsk: the turn (MessageDisplay's
-// `turn_id`), the text it showed, each call's lines, and once it ended, when and whether by a Stop
-// (not an API error's StopFailure), and when the next one started (`started`).
+// `turn_id`), whether it showed a draft, the message it showed last, and once it ended, when and
+// whether by a Stop (not an API error's StopFailure), and when the next one started (`started`).
+// Not the text: whether a draft was in it is all onAsk asks.
 const Shown = z.object({
   turn: z.string(),
-  texts: z.array(z.string()),
+  drafted: z.boolean(),
+  message: z.string().optional(),
   ended: z.object({ at: z.number(), stopped: z.boolean() }).optional(),
   started: z.number().optional(),
 })
@@ -470,12 +475,16 @@ function readShown(file: string): Shown | null {
   return Shown.safeParse(jsonOrNull(readFileSync(file, 'utf8'))).data ?? null
 }
 
-// How soon after a turn's Stop a turn that starts counts as going on from it, its text with it: the
+// A draft for someone else: a quoted line or a code block, as the model writes one in its reply.
+const DRAFT = /^\s*(>|```)/m
+
+// How soon after a turn's Stop a turn that starts counts as going on from it, its draft with it: the
 // person had no time to read what the turn showed. In the case the ask hook was made for (2.1.332), a
 // turn that another session's message started wrote a draft and ended; 0.19 s later the next such
 // message started a turn that opened the dialog, 18 s on, with no words of its own. Of the
 // AskUserQuestion calls in the transcripts it was measured on (201), 2 s brought that one back and
-// none of those denied before for an earlier turn's draft the person had seen.
+// none of those denied before for an earlier turn's draft the person had seen, by the first rule,
+// which read who started a turn from the transcript and went on from no turn the person started.
 export const QUEUED_TURN_MS = 2000
 
 // Whether the next turn goes on from the turn `shown` keeps: that one ended by a Stop, and the next
@@ -485,19 +494,29 @@ export const QUEUED_TURN_MS = 2000
 const carriesOn = (shown: Shown, now: number): boolean =>
   shown.ended?.stopped === true && (shown.started ?? now) - shown.ended.at <= QUEUED_TURN_MS
 
+// Whether the turn the next dialog is in has a draft by what `shown` keeps: its own, or one it went
+// on with (carriesOn).
+const drafted = (shown: Shown, now: number): boolean =>
+  shown.drafted && (shown.ended === undefined || carriesOn(shown, now))
+
 // Called by the hooks of a session nod open opens, but for a relay's, for onAsk: Claude Code writes
 // the transcript of an interactive session only after the PreToolUse hook of the call it holds
 // (2.1.346, measured: neither the call nor the text before it was there), and its docs say the
 // transcript may lag. What it shows, it shows through the MessageDisplay hook as the model writes
-// it, so that keeps the text of the turn: a new turn (turn_id) starts it again, but for one that goes
-// on (carriesOn). The Stop or StopFailure that ends a turn, and the UserPromptSubmit that starts the
-// next, keep their times for that. SessionEnd removes the file, and so does a SessionStart, which
-// settings.ts gives at startup and resume only: a session killed with no SessionEnd leaves it until
-// then. The file is written whole, by a rename, so onAsk never reads half of it.
+// it, so that keeps whether the turn showed a draft: a new turn (turn_id) starts it again, but for
+// one that goes on (carriesOn). The Stop or StopFailure that ends a turn, and the UserPromptSubmit
+// that starts the next, keep their times for that; a turn that showed nothing hands on only what it
+// went on with. More text of the message shown last, such as its last call coming after the Stop,
+// leaves the turn ended; another message of the turn (one a Stop hook of the person's kept going)
+// does not. Events of a subagent or teammate count for nothing. SessionEnd removes the file, and so
+// does a SessionStart, which settings.ts gives at startup and resume only: a session killed with no
+// SessionEnd leaves it until then. The file is written whole, by a rename, so onAsk never reads half
+// of it.
 // ponytail: a turn the person stopped (Escape) runs no Stop, so a dialog that the next turn opens
-// before it shows a word counts that turn's text; and a turn another Stop hook keeps going, past
-// QUEUED_TURN_MS, counts what it showed before that Stop only once it shows more.
+// before it shows a word counts that turn's draft; and a turn another Stop hook keeps going, past
+// QUEUED_TURN_MS, counts the draft it showed before that Stop only once it shows more.
 export function onShown(home: string, event: z.infer<typeof ShownEvent>, now = Date.now()): void {
+  if (event.agent_id !== undefined) return
   const file = shownFile(home, event.session_id)
   if (event.hook_event_name === 'SessionEnd' || event.hook_event_name === 'SessionStart') {
     rmSync(file, { force: true })
@@ -506,31 +525,30 @@ export function onShown(home: string, event: z.infer<typeof ShownEvent>, now = D
   const shown = readShown(file)
   let next: Shown | null = null
   if (event.hook_event_name === 'MessageDisplay' && event.turn_id !== undefined) {
-    const kept = shown?.turn === event.turn_id || (shown !== null && carriesOn(shown, now))
-    next = {
-      turn: event.turn_id,
-      texts: [...(kept ? (shown?.texts ?? []) : []), event.delta ?? ''],
+    const draft = DRAFT.test(event.delta ?? '')
+    const same = event.message_id !== undefined && shown?.message === event.message_id
+    if (shown !== null && shown.turn === event.turn_id && same) {
+      next = { ...shown, drafted: shown.drafted || draft }
+    } else {
+      const kept = shown !== null && (shown.turn === event.turn_id || carriesOn(shown, now))
+      const message = event.message_id
+      next = { turn: event.turn_id, drafted: (kept && shown.drafted) || draft, message }
     }
   } else if (shown === null) {
     return
   } else if (event.hook_event_name === 'Stop' || event.hook_event_name === 'StopFailure') {
-    // A turn that showed nothing keeps the text it went on with only (carriesOn).
-    const kept = shown.ended === undefined || carriesOn(shown, now)
     const end = { at: now, stopped: event.hook_event_name === 'Stop' }
-    next = { turn: shown.turn, texts: kept ? shown.texts : [], ended: end }
+    next = { turn: shown.turn, drafted: drafted(shown, now), message: shown.message, ended: end }
   } else if (event.hook_event_name === 'UserPromptSubmit') {
     if (shown.ended !== undefined && shown.started === undefined) next = { ...shown, started: now }
   }
   if (next === null) return
-  // The person's alone, as what the model wrote may be anything.
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const written = `${file}.${process.pid}.new`
   writeFileSync(written, JSON.stringify(next), { mode: 0o600 })
   renameSync(written, file)
 }
 
-// A draft for someone else: a quoted line or a code block, as the model writes one in its reply.
-const DRAFT = /^\s*(>|```)/m
 // The hook's answer to a question dialog that would hide a draft: Claude Code runs no dialog for a
 // PreToolUse deny, and gives the model the reason as the call's result (2.1.332, `claude -p`).
 export const HIDES_DRAFT = {
@@ -544,8 +562,8 @@ export const HIDES_DRAFT = {
 
 // Called by the PreToolUse hook of AskUserQuestion in a session nod open opens: the dialog hides
 // what the model wrote before it in the same turn, so one asked about a draft written there with no
-// option's preview to show it is denied (HIDES_DRAFT). What the turn wrote is what it showed as
-// onShown keeps it: that of a turn that ended counts only for a turn that goes on from it
+// option's preview to show it is denied (HIDES_DRAFT). Whether the turn wrote one is what onShown
+// keeps of what it showed: that of a turn that ended counts only for a turn that goes on from it
 // (carriesOn). A multi-select question's preview does not count: the tool shows previews of
 // single-select questions only (its description, 2.1.332). Anything else gets no answer, never an
 // allow: a question with a preview, a turn with no draft, a session that showed nothing nod kept.
@@ -561,9 +579,7 @@ export function onAsk(
     .flatMap((q) => (q.options ?? []).map((o) => o.preview))
   if (previews.some((p) => typeof p === 'string' && p.trim() !== '')) return null
   const shown = readShown(shownFile(home, event.session_id))
-  if (shown === null) return null
-  const texts = shown.ended === undefined || carriesOn(shown, now) ? shown.texts : []
-  return texts.some((t) => DRAFT.test(t)) ? HIDES_DRAFT : null
+  return shown !== null && drafted(shown, now) ? HIDES_DRAFT : null
 }
 
 // The attempt a hook event belongs to. A turn nod did not send, one a person typed straight into
