@@ -279,6 +279,8 @@ async function turn(message: string, continuing: boolean): Promise<void> {
   log({ event: 'turn', sessionId, message })
   const head = message.split('\n')[0] ?? ''
   let reply = 'NOD: done | did it'
+  // Background work still running as the turn stops, as Claude Code's Stop hook input lists it.
+  let running: object[] = []
   if (head.startsWith('compact')) await sessionStart('compact')
   if (head.startsWith('hang')) {
     // A turn that goes on until something ends Claude Code.
@@ -326,6 +328,10 @@ async function turn(message: string, continuing: boolean): Promise<void> {
       return
     }
     reply = 'NOD: done | allowed'
+  } else if (head.startsWith('wait-background')) {
+    // Stops to wait on a background agent it started, which never reports.
+    reply = 'NOD: question | Waiting for the review'
+    running = [{ type: 'subagent', description: 'review', status: 'running' }]
   } else if (head.includes('give-up')) {
     reply = 'NOD: failed | cannot do it'
   } else if (head.startsWith('NOD: run |')) {
@@ -370,6 +376,7 @@ async function turn(message: string, continuing: boolean): Promise<void> {
     session_id: sessionId,
     last_assistant_message: reply,
     stop_hook_active: continuing,
+    background_tasks: running,
   })
   const decision = out.trim() ? JSON.parse(out) : null
   if (decision?.decision === 'block') await turn(decision.reason, true)

@@ -219,7 +219,8 @@ const TURN_ENDED = '(its turn ended)'
 const CHECK_RETRIES = 2
 // A task waits on background work this long in a row at most, counting only the time no turn was
 // open (waited); past it, its next stop or the tick asks the person what it last asked. Work that
-// never ends (a server left running) or that went with its Claude Code would keep it waiting for good.
+// never ends (a server left running) or that went with its terminal would keep it waiting for good;
+// work that went with a Claude Code keepWorker started again, its worker hears of at once (workGone).
 // ponytail: one fixed limit; make it per task if real background work takes longer.
 const WAIT_LIMIT_MS = 60 * 60_000
 // What two tasks' workers may send each other (`NOD: tell`), both ways, before nod asks the person
@@ -1829,8 +1830,9 @@ function takePrompt(home: string, taskId: number): string | null {
 // as its hooks reported it, with the same settings and model, the account the rule gives at that
 // moment (account.ts), and no message but one deliver left: the brief or an answer is never sent
 // twice.
-// A turn an exit cut off becomes a decision once Claude Code is up again; one that keeps exiting
-// as it starts stops being started (giveUp).
+// A turn an exit cut off becomes a decision once Claude Code is up again, and a worker that waited
+// on background work hears it went with the exit (workGone); one that keeps exiting as it starts
+// stops being started (giveUp).
 export async function keepWorker(
   ledger: Ledger,
   home: string,
@@ -1936,6 +1938,7 @@ export async function keepWorker(
       if (turn !== null && left === null && late === null) {
         await cutOff(ledger, home, taskId, turn, RESTARTED).catch(notifyError(ledger, home, taskId))
       }
+      await workGone(ledger, home, terminals, taskId).catch(notifyError(ledger, home, taskId))
       await exited
     }
     child = null
@@ -2356,9 +2359,38 @@ function waited(ledger: Ledger, taskId: number, now: number): number | null {
 const waitedNote = (ms: number): string =>
   `It has waited on background work it started for ${Math.round(ms / 60_000)} minutes, past nod's limit of ${WAIT_LIMIT_MS / 60_000}.`
 
+const WORK_GONE =
+  'Claude Code ended while you waited on background work you started (an agent, a shell, a monitor), and nod started it again in the same conversation. That work ended with it, so no result of it will come. Start it again if you still need it, or go on without it.'
+
+// Tells the worker whose task waited on background work, once keepWorker started its Claude Code
+// again, that the work went with the one that ended: no turn would come of it, and the task would
+// wait until overdueWaits asked the person. The wait ends first, taken as overdueWaits takes it, so
+// of the two one acts and a wait after this counts anew. Not with a turn open or come since.
+async function workGone(
+  ledger: Ledger,
+  home: string,
+  terminals: Terminals,
+  taskId: number,
+): Promise<void> {
+  if (ledger.get(taskId).status !== 'running') return
+  const turns = ledger.attempts(taskId)
+  const last = turns.findLast((a) => !noTurn(a))
+  if (last?.outcome !== 'waiting') return
+  const past = turns.filter((a) => a.id > last.id && noTurn(a)).map((a) => a.id)
+  if (!ledger.endWait(last.id, 'needs_decision', past)) return
+  try {
+    await deliver(ledger, home, terminals, taskId, 'resume', WORK_GONE, null)
+  } catch (error) {
+    // Its wait ended, so nothing else would pick it up.
+    const why = `Claude Code ended while it waited on background work, which went with it, and nod could not tell its worker: ${message(error)}. nod tell goes on.`
+    if (ledger.get(taskId).status === 'running') ledger.error(taskId, why)
+    await notify(home, { event: 'error', task: taskRef(ledger.get(taskId)), error: why })
+  }
+}
+
 // Asks the person what a task last asked once it has waited on background work past WAIT_LIMIT_MS
-// with no turn since: work that never ends (a server left running), or that went with its Claude
-// Code or terminal, would keep it waiting for good. The tick runs it, as it runs lostTurns.
+// with no turn since: work that never ends (a server left running), or that went with its terminal,
+// would keep it waiting for good. The tick runs it, as it runs lostTurns.
 export async function overdueWaits(ledger: Ledger, home: string, now: Date): Promise<number[]> {
   const asked: number[] = []
   for (const t of ledger.list()) {

@@ -2924,6 +2924,28 @@ test('a turn its Claude Code ended becomes a decision once it is up again, and t
   ])
 }, 30_000)
 
+test('a worker that waited on background work hears it went with the Claude Code that ended, once one is up again, and that wait ends', async () => {
+  const id = await add('wait-background: review it')
+  await until(() => ledger.attempts(id)[0]?.outcome === 'waiting')
+  endClaude(id)
+  // Up once the new Claude Code has lasted five seconds (QUICK_EXIT_MS in worker.ts).
+  await until(() => entries('turn')[1], 20_000)
+  await reaches(id, 'succeeded')
+  expect(entries('launch').map((l) => l.resumed)).toEqual([false, true])
+  expect(entries('turn').map((t) => t.message)).toEqual([
+    'wait-background: review it',
+    expect.stringMatching(
+      /^Claude Code ended while you waited on background work you started .*so no result of it will come\. Start it again if you still need it, or go on without it\.$/,
+    ),
+  ])
+  // Its wait is over, so a wait after it counts anew, and nobody was asked.
+  expect(ledger.attempts(id).map((a) => [a.kind, a.outcome])).toEqual([
+    ['start', 'needs_decision'],
+    ['resume', 'succeeded'],
+  ])
+  expect(ledger.decisions(id)).toEqual([])
+}, 30_000)
+
 test('a worker in a folder whose path Claude Code changes more of for its transcripts goes on in its conversation', async () => {
   useHome('nod_worker-') // Claude Code names the transcripts' folder with `_` turned into `-`
   const id = await add('hang until ended')
@@ -4527,7 +4549,7 @@ it('a task that has waited on background work past the limit asks the person, at
   await stopped('waits-long', 'NOD: question | Waiting for the review', ['review'])
   const minutes = (n: number): Date => new Date(Date.now() + n * 60_000)
   expect(await overdueWaits(ledger, home, minutes(59))).toEqual([])
-  // An hour on, no turn has come: the review never reports, or went with its Claude Code.
+  // An hour on, no turn has come: the review never reports, or went with its terminal.
   const later = minutes(61)
   const [a, b] = await Promise.all([
     overdueWaits(ledger, home, later),
