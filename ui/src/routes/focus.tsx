@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { Fragment } from 'react'
 import type { CalendarEvent } from '../../../src/calendar'
-import { inboxSince, reviewDue } from '../../../src/trust'
+import { inboxSince, NO_DUE_SHOWN, reviewDue } from '../../../src/trust'
 import { keep } from '../parts'
 import { getFocus } from '../todo-fns'
 import { relDay, Section, TodoRow } from '../todo-parts'
@@ -103,6 +103,22 @@ function Attention({ page }: { page: Page }) {
         Waiting long:{' '}
         {t.stale.map((s) => `${s.todo.waitingOn ?? s.todo.title} (${s.days}d)`).join(', ')}
       </Link>
+    ),
+    t.noDue.length > 0 && (
+      <span key="no-due">
+        <span>
+          No due date:{' '}
+          {t.noDue.slice(0, NO_DUE_SHOWN).map((x, i) => (
+            <Fragment key={x.id}>
+              {i > 0 && ', '}
+              <Link to="/todos/$id" params={{ id: String(x.id) }}>
+                {x.title}
+              </Link>
+            </Fragment>
+          ))}
+          {t.noDue.length > NO_DUE_SHOWN && ` and ${t.noDue.length - NO_DUE_SHOWN} more`}
+        </span>
+      </span>
     ),
     t.untold.length > 0 && (
       <span key="untold">
