@@ -25,11 +25,13 @@ import {
   onNotification,
   onPermissionAsk,
   onPrompt,
+  onShown,
   onStop,
   onStopFailure,
   onToolRan,
   PromptEvent,
   SessionStartEvent,
+  ShownEvent,
   StopFailureEvent,
   ToolEvent,
 } from './hooks'
@@ -401,12 +403,13 @@ const USAGE = `usage:
                                    the shell or Claude Code's settings wins either way. Workers
                                    running now take a change when their Claude Code starts again
                                    (nod restart)
-  nod hook stop|notification|permission|prompt|inbox|ask
-                                   called by Claude Code hooks in worker sessions, and (inbox, ask)
-                                   in the sessions nod open opens. ask refuses a question dialog
-                                   (AskUserQuestion) with no preview on a single-select question's
-                                   option in a turn that wrote a draft (a quoted line or code
-                                   block): the dialog hides it.
+  nod hook stop|notification|permission|prompt|inbox|ask|shown
+                                   called by Claude Code hooks in worker sessions, and (inbox, ask,
+                                   shown) in the sessions nod open opens. ask refuses a question
+                                   dialog (AskUserQuestion) with no preview on a single-select
+                                   question's option in a turn that showed a draft (a quoted line
+                                   or code block): the dialog hides it. shown keeps the text the
+                                   turn shows for it, in <home>/shown until the session ends.
                                    permission allows a worker's
                                    command that only touches what its folder can make again:
                                    rm -rf of paths holding no uncommitted work in its worktree,
@@ -484,6 +487,7 @@ if (command === 'hook' && rest[0] === 'inbox') await inboxHook()
 if (command === 'hook' && rest[0] === 'permission') await permissionHook()
 if (command === 'hook' && rest[0] === 'tool') await toolHook()
 if (command === 'hook' && rest[0] === 'ask') await askHook()
+if (command === 'hook' && rest[0] === 'shown') await shownHook()
 if (command === 'mcp') await mcpCommand()
 const ledger = new Ledger(home)
 // The projects this command told stderr nobody hears, each told once (onCommand, warnUnheard).
@@ -1276,14 +1280,27 @@ async function toolHook(): Promise<never> {
 
 // The PreToolUse hook of AskUserQuestion in a session nod open opens (onAsk), the same way: it
 // prints Claude Code's deny for a dialog that would hide a draft, and else nothing, whatever goes
-// wrong (a transcript it cannot read, an input it does not know), so the dialog shows.
+// wrong (a file it cannot read, an input it does not know), so the dialog shows.
 async function askHook(): Promise<never> {
   console.log = console.error
   try {
-    const answer = await onAsk(AskEvent.parse(JSON.parse(await Bun.stdin.text())))
+    const answer = onAsk(home, AskEvent.parse(JSON.parse(await Bun.stdin.text())))
     if (answer !== null) await Bun.write(Bun.stdout, `${JSON.stringify(answer)}\n`)
   } catch (error) {
     console.error(`nod: could not check the question for a draft it hides: ${message(error)}`)
+  }
+  process.exit(0)
+}
+
+// The hooks that keep what that session showed in its turn for it (onShown), the same way: they
+// print nothing, as a MessageDisplay hook's stdout would replace the text on screen and a Stop
+// hook's could keep the turn going, and Claude Code shows the text once this exits.
+async function shownHook(): Promise<never> {
+  console.log = console.error
+  try {
+    onShown(home, ShownEvent.parse(JSON.parse(await Bun.stdin.text())))
+  } catch (error) {
+    console.error(`nod: could not keep what the session showed: ${message(error)}`)
   }
   process.exit(0)
 }

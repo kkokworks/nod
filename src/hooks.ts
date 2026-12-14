@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import type { PermissionEvent } from './allow'
 import {
@@ -23,18 +24,12 @@ import {
   sessionName,
 } from './place'
 import { message } from './proc'
+import { jsonOrNull } from './report'
 import { askedAgain } from './review'
 import { movedTo, wentIn } from './sending'
 import { pasted, running, type Terminals } from './tmux'
 import { SELF } from './todos'
-import {
-  derivedFrom,
-  HELD_BACK,
-  PASTE_WRAP,
-  promptMark,
-  textsThisTurn,
-  transcriptTail,
-} from './transcript'
+import { derivedFrom, HELD_BACK, PASTE_WRAP, promptMark, transcriptTail } from './transcript'
 import {
   currentTurn,
   cutOff,
@@ -422,13 +417,15 @@ export function onCompact(ledger: Ledger, event: z.infer<typeof SessionStartEven
   return taskId === null ? null : askedAgain(ledger, ledger.get(taskId))
 }
 
+// A session's ID as it names the file of what it showed (shownFile): a UUID, so no other path.
+const SessionId = z.string().regex(/^[\w-]+$/)
+
 // Sent before AskUserQuestion runs (PreToolUse, measured on 2.1.332 with `claude -p`: session_id,
 // transcript_path, cwd, prompt_id, permission_mode, effort, hook_event_name, tool_name, tool_input,
 // tool_use_id); only what onAsk reads. A question may come with no options (a typed answer, which
 // 2.1.332's binary has a shape for), so none of them shows a preview.
 export const AskEvent = z.object({
-  transcript_path: z.string(),
-  tool_use_id: z.string(),
+  session_id: SessionId,
   tool_input: z.object({
     questions: z.array(
       z
@@ -441,10 +438,94 @@ export const AskEvent = z.object({
   }),
 })
 
+// What the hooks of a session nod open opens tell of the turn the person sees (onShown), each its
+// own event: the text Claude Code shows as the model writes it (MessageDisplay: the whole lines
+// since the last call, `delta`, of the turn `turn_id`; docs, 2.1.346), the turn's end (Stop,
+// StopFailure), the next turn's start (UserPromptSubmit, which runs for turns another session's
+// message, a background agent's report or a scheduled run starts too, docs) and the session's end.
+export const ShownEvent = z.object({
+  hook_event_name: z.string(),
+  session_id: SessionId,
+  turn_id: z.string().optional(),
+  delta: z.string().optional(),
+})
+
+// What a session showed in its turn as onShown keeps it, for onAsk: the turn (MessageDisplay's
+// `turn_id`), the text it showed, each call's lines, and once it ended, when and whether by a Stop
+// (not an API error's StopFailure), and when the next one started (`started`).
+const Shown = z.object({
+  turn: z.string(),
+  texts: z.array(z.string()),
+  ended: z.object({ at: z.number(), stopped: z.boolean() }).optional(),
+  started: z.number().optional(),
+})
+type Shown = z.infer<typeof Shown>
+
+// Where the session `session` keeps what it showed.
+const shownFile = (home: string, session: string): string => join(home, 'shown', `${session}.json`)
+
+// What the file `file` keeps, null when there is none or it does not read as it.
+function readShown(file: string): Shown | null {
+  if (!existsSync(file)) return null
+  return Shown.safeParse(jsonOrNull(readFileSync(file, 'utf8'))).data ?? null
+}
+
+// How soon after a turn's Stop a turn that starts counts as going on from it, its text with it: the
+// person had no time to read what the turn showed. In the case the ask hook was made for (2.1.332), a
+// turn that another session's message started wrote a draft and ended; 0.19 s later the next such
+// message started a turn that opened the dialog, 18 s on, with no words of its own. Of the
+// AskUserQuestion calls in the transcripts it was measured on (201), 2 s brought that one back and
+// none of those denied before for an earlier turn's draft the person had seen.
+export const QUEUED_TURN_MS = 2000
+
+// Whether the next turn goes on from the turn `shown` keeps: that one ended by a Stop, and the next
+// started within QUEUED_TURN_MS, by its UserPromptSubmit, else by `now`, which is no earlier.
+// ponytail: no hook tells who started a turn, so one the person's message starts goes on too, which
+// only a message they queued while the turn ran can do that soon.
+const carriesOn = (shown: Shown, now: number): boolean =>
+  shown.ended?.stopped === true && (shown.started ?? now) - shown.ended.at <= QUEUED_TURN_MS
+
+// Called by the hooks of a session nod open opens, but for a relay's, for onAsk: Claude Code writes
+// the transcript of an interactive session only after the PreToolUse hook of the call it holds
+// (2.1.346, measured: neither the call nor the text before it was there), and its docs say the
+// transcript may lag. What it shows, it shows through the MessageDisplay hook as the model writes
+// it, so that keeps the text of the turn: a new turn (turn_id) starts it again, but for one that goes
+// on (carriesOn). The Stop or StopFailure that ends a turn, and the UserPromptSubmit that starts the
+// next, keep their times for that; SessionEnd removes the file. The file is written whole, by a
+// rename, so onAsk never reads half of it.
+// ponytail: a turn the person stopped (Escape) runs no Stop, so a dialog that the next turn opens
+// before it shows a word counts that turn's text.
+export function onShown(home: string, event: z.infer<typeof ShownEvent>, now = Date.now()): void {
+  const file = shownFile(home, event.session_id)
+  if (event.hook_event_name === 'SessionEnd') {
+    rmSync(file, { force: true })
+    return
+  }
+  const shown = readShown(file)
+  let next: Shown | null = null
+  if (event.hook_event_name === 'MessageDisplay' && event.turn_id !== undefined) {
+    const kept = shown?.turn === event.turn_id || (shown !== null && carriesOn(shown, now))
+    next = {
+      turn: event.turn_id,
+      texts: [...(kept ? (shown?.texts ?? []) : []), event.delta ?? ''],
+    }
+  } else if (shown === null) {
+    return
+  } else if (event.hook_event_name === 'Stop' || event.hook_event_name === 'StopFailure') {
+    const end = { at: now, stopped: event.hook_event_name === 'Stop' }
+    next = { turn: shown.turn, texts: shown.texts, ended: end }
+  } else if (event.hook_event_name === 'UserPromptSubmit') {
+    if (shown.ended !== undefined && shown.started === undefined) next = { ...shown, started: now }
+  }
+  if (next === null) return
+  mkdirSync(dirname(file), { recursive: true })
+  const written = `${file}.${process.pid}.new`
+  writeFileSync(written, JSON.stringify(next))
+  renameSync(written, file)
+}
+
 // A draft for someone else: a quoted line or a code block, as the model writes one in its reply.
 const DRAFT = /^\s*(>|```)/m
-// How often, 100 ms apart, onAsk reads the transcript again while the call is not in it yet.
-const UNWRITTEN_TRIES = 20
 // The hook's answer to a question dialog that would hide a draft: Claude Code runs no dialog for a
 // PreToolUse deny, and gives the model the reason as the call's result (2.1.332, `claude -p`).
 export const HIDES_DRAFT = {
@@ -458,48 +539,26 @@ export const HIDES_DRAFT = {
 
 // Called by the PreToolUse hook of AskUserQuestion in a session nod open opens: the dialog hides
 // what the model wrote before it in the same turn, so one asked about a draft written there with no
-// option's preview to show it is denied (HIDES_DRAFT). A multi-select question's preview does not
-// count: the tool shows previews of single-select questions only (its description, 2.1.332).
-// Anything else gets no answer, never an allow:
-// a question with a preview, a turn with no draft, a transcript that does not read as one (the call
-// or the start of its turn not in it, textsThisTurn). `read` throws for a transcript it cannot read,
-// which the hook takes as no answer too. The call may not be written yet as the hook starts, so it
-// reads again for a while (UNWRITTEN_TRIES, `wait`), once it has grown (readGrown).
-// ponytail: measured with `claude -p`, whose transcript the sandbox kept from being written; not
-// whether an interactive session has the call written before this hook runs.
-export async function onAsk(
+// option's preview to show it is denied (HIDES_DRAFT). What the turn wrote is what it showed as
+// onShown keeps it: that of a turn that ended counts only for a turn that goes on from it
+// (carriesOn). A multi-select question's preview does not count: the tool shows previews of
+// single-select questions only (its description, 2.1.332). Anything else gets no answer, never an
+// allow: a question with a preview, a turn with no draft, a session that showed nothing nod kept.
+// ponytail: that MessageDisplay shows the text before the PreToolUse hook of the call after it runs
+// is how the model writes them, text first; the docs give no order.
+export function onAsk(
+  home: string,
   event: z.infer<typeof AskEvent>,
-  read: (path: string) => string = readGrown(),
-  wait: () => Promise<unknown> = () => Bun.sleep(100),
-): Promise<typeof HIDES_DRAFT | null> {
+  now = Date.now(),
+): typeof HIDES_DRAFT | null {
   const previews = event.tool_input.questions
     .filter((q) => q.multiSelect !== true)
     .flatMap((q) => (q.options ?? []).map((o) => o.preview))
   if (previews.some((p) => typeof p === 'string' && p.trim() !== '')) return null
-  let text = read(event.transcript_path)
-  let written = text.includes(event.tool_use_id)
-  for (let i = 0; i < UNWRITTEN_TRIES && !written; i++) {
-    await wait()
-    const now = read(event.transcript_path)
-    if (now !== text) [text, written] = [now, now.includes(event.tool_use_id)]
-  }
-  // Not parsed whole for a call it would not find: a transcript of 379 MB took 7.7 s.
-  if (!written) return null
-  const texts = textsThisTurn(text.split('\n'), event.tool_use_id)
-  return texts?.some((t) => DRAFT.test(t)) ? HIDES_DRAFT : null
-}
-
-// A reader of a file that reads it again only once its size changed, and else gives what it read
-// last: reading a transcript of 476 MB 21 times while the call was not in it took 4.4 s (review).
-// For one file: what it keeps is not by path, so each onAsk makes its own.
-export function readGrown(): (path: string) => string {
-  let size = -1
-  let text = ''
-  return (path) => {
-    const now = statSync(path).size
-    if (now !== size) [size, text] = [now, readFileSync(path, 'utf8')]
-    return text
-  }
+  const shown = readShown(shownFile(home, event.session_id))
+  if (shown === null) return null
+  const texts = shown.ended === undefined || carriesOn(shown, now) ? shown.texts : []
+  return texts.some((t) => DRAFT.test(t)) ? HIDES_DRAFT : null
 }
 
 // The attempt a hook event belongs to. A turn nod did not send, one a person typed straight into
