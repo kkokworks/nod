@@ -115,7 +115,8 @@ test("each end of a project's task and each decision opened on one go once, in o
           'task n2 t2 error, attempt 1: the worktree is gone\nnext: nod show n2 says why; settle with the person what to do',
           // Its decision was answered (dropped) before anything went, so only its end goes.
           'task n3 t3 cancelled, attempt 1: Drop me\nnext: tell the person (nod show n3)',
-          'decision d2 question (task n4 t4: Pick a branch)\n  Which branch?\n  main or next\nnext: tell the person; nod d2 <their answer> answers it, nod drop d2 drops it',
+          // A question the session answers itself while that only goes on with the task.
+          'decision d2 question (task n4 t4: Pick a branch)\n  Which branch?\n  main or next\nnext: answer it yourself if that only goes on with the task, then tell the person in a line; if it reaches what the nod skill leaves to the person, tell the person; nod d2 <answer> answers it, nod drop d2 drops it',
           'decision d3 permission (task n5 t5: Run the migration)\n  Allow bun x?\n  bun x\nnext: mcp__nod__decide d3 lets the person pick yes or no in a dialog; without that tool, tell the person; nod d3 <their answer> answers it, nod drop d3 drops it',
         ].join('\n\n'),
       },
@@ -1836,7 +1837,7 @@ test("while a project's session takes no messages, the decisions and ends of its
     [
       mine,
       C,
-      `nod, project p1 Release: 2 notices, oldest first\n\ndecision d${d} question (task n${asking} t1: Pick a branch)\n  Which branch?\nnext: tell the person; nod d${d} <their answer> answers it, nod drop d${d} drops it\n\ntask n${shipped} t2 succeeded, attempt 1: Shipped\nnext: nod show n${shipped}, then send its result out`,
+      `nod, project p1 Release: 2 notices, oldest first\n\ndecision d${d} question (task n${asking} t1: Pick a branch)\n  Which branch?\nnext: answer it yourself if that only goes on with the task, then tell the person in a line; if it reaches what the nod skill leaves to the person, tell the person; nod d${d} <answer> answers it, nod drop d${d} drops it\n\ntask n${shipped} t2 succeeded, attempt 1: Shipped\nnext: nod show n${shipped}, then send its result out`,
     ],
     [
       mine,

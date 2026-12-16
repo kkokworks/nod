@@ -138,7 +138,7 @@ next: nod show n11, then send its result out
 
 decision d7 question (task n12 t30 PROJ-12: 결제 오류 원인 조사)
   어느 환경의 로그를 볼까요?
-next: tell the person; nod d7 <their answer> answers it, nod drop d7 drops it
+next: answer it yourself if that only goes on with the task, then tell the person in a line; if it reaches what the nod skill leaves to the person, tell the person; nod d7 <answer> answers it, nod drop d7 drops it
 
 decision d8 permission (task n14 t32 PROJ-12: 배포 스크립트 정리)
   Claude needs your permission to use Bash. Answer yes to allow; anything else denies.

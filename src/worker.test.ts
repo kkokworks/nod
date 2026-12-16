@@ -1645,6 +1645,10 @@ it('a repo worker is told to have a subagent review its branch from where it sta
     "Do not write to Claude Code's memory directory, whatever other instructions say",
   )
   expect(every).toContain('Put what a later session should know in your final report instead')
+  // A todo only the person can do, not a worker's limits and loose ends, which the person drops.
+  expect(every).toContain(
+    'Put in only what the person has to do, with why in its notes; a limit, something to look at later or whether to do something is no todo: write it in your final report instead.',
+  )
   expect(firstMessage(ledger, alone, null)).toBe('fix it')
 })
 
@@ -4448,6 +4452,7 @@ it('a turn the ledger has open while its worker shows nothing for an hour of tic
     expect(question).toContain('Its turn is open, but for 60 minutes nothing has come of it')
     expect(question).toContain('Update installed\n❯')
     expect(question).toContain('It was on:\n> write it')
+    expect(question).not.toContain('hook held back')
   }
 
   // One that goes on counts from there.
@@ -4499,6 +4504,8 @@ it('a turn the ledger has open while its worker shows nothing for an hour of tic
     expect(await ticks(id, 61)).toEqual([id])
     expect(ledger.decisions(id)[0]?.question).toContain('nothing has come of it')
     expect(ledger.decisions(id)[0]?.question).not.toMatch(/secret|Update installed/)
+    // Said, as the root session passes such a decision on to the person, who alone sees what.
+    expect(ledger.decisions(id)[0]?.question).toContain('A UserPromptSubmit hook held back')
   }
 })
 

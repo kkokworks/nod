@@ -274,6 +274,7 @@ test('refuses a worker, a sandbox, a session nod open did not open, and decision
   const other = await asking('land', 'Push?', q.id)
   const helps = await asking('land', 'Push?', p.id, HELPER)
   const asks = await asking('question', 'Which branch?')
+  const jams = await asking('stuck', 'The message did not go in')
   const loose = await asking('land', 'Push?', null, NORTH)
   const stray = await asking('land', 'Push?', null, HELPER)
   const refused = async (o: Parameters<typeof client>[0], ref: number, why: string) => {
@@ -287,7 +288,10 @@ test('refuses a worker, a sandbox, a session nod open did not open, and decision
   await refused({ session: null }, mine, 'not one nod open opened')
   await refused({ session: 'dddd' }, mine, 'not one nod open opened')
   await refused({}, other, `d${other} is of task n2, not this session's work`)
-  await refused({}, asks, `d${asks} is a question decision, answered in the person's words`)
+  // A question the session answers itself while that only goes on with the task; a stuck one, the
+  // person, who clears the worker's pane.
+  await refused({}, asks, `d${asks} is a question decision, answered in words, not yes or no`)
+  await refused({}, jams, `d${jams} is a stuck decision, answered in the person's words`)
   await refused({}, 99, 'decision d99 not found')
   await refused({}, loose, "not this session's work")
   // A helper's are its tasks of its project; the orchestrator's, also those of projects in its
