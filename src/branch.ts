@@ -47,6 +47,49 @@ export async function ownStart(
   return !(await isAncestor(start, head)) || (await isAncestor(start, main)) ? main : start
 }
 
+// What `nod add --from <ref>` records as the commit the task's branch starts at: `resolved`, git's
+// answer for ref in the repo, null when ref names no commit there. Null without --from. Refused
+// without a repo, and with --after, whose earlier task's branch is a start of its own.
+export function fromCommit(
+  ref: string | undefined,
+  repo: string | null,
+  after: number[],
+  resolved: string | null,
+): string | null {
+  if (ref === undefined) return null
+  if (repo === null) throw new Error('--from needs --repo')
+  if (after.length > 0) {
+    throw new Error(
+      "--from starts the branch at a commit, --after from the earlier task's branch: give one",
+    )
+  }
+  if (resolved === null) throw new Error(`--from ${ref} names no commit in ${repo}`)
+  return resolved
+}
+
+// The commit `ref` names in `repo`, or null for none: a ref that is no commit (a tree) or that
+// reads as an option names none.
+export function commitIn(repo: string, ref: string): string | null {
+  const { exitCode, stdout } = Bun.spawnSync([
+    'git',
+    '-C',
+    repo,
+    'rev-parse',
+    '--verify',
+    '-q',
+    '--end-of-options',
+    `${ref}^{commit}`,
+  ])
+  return exitCode === 0 ? stdout.toString().trim() : null
+}
+
+// Where `git worktree add -b` starts a repo task's new branch: the commit --from named, else the
+// branch of the task it comes after (`baseBranch`), else nothing, for the repo's HEAD.
+export function startPoint(fromCommit: string | null, baseBranch: string | null): string[] {
+  const start = fromCommit ?? baseBranch
+  return start === null ? [] : [start]
+}
+
 export async function headOf(worktree: string): Promise<string> {
   const { code, stdout, output } = await spawn(['git', 'rev-parse', 'HEAD'], worktree)
   if (code !== 0) throw new Error(`git rev-parse failed: ${output.trim()}`)

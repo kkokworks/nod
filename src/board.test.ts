@@ -3,7 +3,6 @@ import { afterAll, expect, setSystemTime, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDirs } from '../test/tmp'
-import { localDay } from './days'
 import { Ledger, type NewTask } from './ledger'
 import { BOARD } from './settings'
 import { type TodoEdit, Todos } from './todos'
@@ -130,13 +129,18 @@ test("the board's SQL lists today's focus: open todos picked for today, with the
     for (const edit of edits) todos.set(todo.id, edit, 'human')
     return todo.id
   }
-  const inbox = add('Read the notes', { focus: 'today' })
-  const next = add('Write the draft', { status: 'next', projectId: p.id, focus: 'today' })
-  const waiting = add('Hear back', { status: 'waiting', waitingOn: 'a reviewer', focus: 'today' })
+  // Today as the SQL reads it, in this machine's time zone: bun test runs JS in UTC, another day for
+  // part of each day.
+  const today = String(
+    new Database(':memory:').query("select date('now', 'localtime')").values()[0]?.[0],
+  )
+  const inbox = add('Read the notes', { focus: today })
+  const next = add('Write the draft', { status: 'next', projectId: p.id, focus: today })
+  const waiting = add('Hear back', { status: 'waiting', waitingOn: 'a reviewer', focus: today })
   // Not today's focus: picked for another day, done, put off, or never picked.
   add('Picked before', { status: 'next', focus: '2020-01-01' })
-  add('Done already', { status: 'next', focus: 'today' }, { status: 'done' })
-  add('Some other time', { status: 'someday', focus: 'today' })
+  add('Done already', { status: 'next', focus: today }, { status: 'done' })
+  add('Some other time', { status: 'someday', focus: today })
   add('Not picked', { status: 'next' })
 
   const db = new Database(join(home, 'nod.db'), { readonly: true })
@@ -159,5 +163,5 @@ test("the board's SQL lists today's focus: open todos picked for today, with the
   expect(focus).toHaveLength(Number(counted))
   // None is due or scheduled, so nod today, which shows a todo in its first group only, shows the
   // same todos as the day's focus, in this machine's time zone.
-  expect(todos.day(localDay(new Date())).focus.map((t) => t.id)).toEqual(focus.map((t) => t.id))
+  expect(todos.day(today).focus.map((t) => t.id)).toEqual(focus.map((t) => t.id))
 })

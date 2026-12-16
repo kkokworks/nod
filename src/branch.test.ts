@@ -5,10 +5,13 @@ import { marking, workerSubmodules } from '../test/git-commands'
 import { GIT, git } from '../test/remote'
 import { tempDirs } from '../test/tmp'
 import {
+  commitIn,
+  fromCommit,
   NO_LAZY_FETCH,
   onRemote,
   rebaseEnv,
   sharedGitDenies,
+  startPoint,
   unmergedFiles,
   worktreeStatus,
 } from './branch'
@@ -224,3 +227,43 @@ test("with those shut, a worker's commits, rebase through a conflict, stash, che
   expect(git(repo, 'rev-parse', 'HEAD', 'main', 'refs/remotes/origin/trunk')).toBe(before)
   expect(common).toBe(realpathSync(join(repo, '.git')))
 }, 30_000)
+
+test('nod add --from records the commit git resolved, and is refused without a repo, with --after, or for no commit', () => {
+  const sha = 'a'.repeat(40)
+  expect(fromCommit(undefined, null, [], null)).toBeNull()
+  expect(fromCommit(undefined, '/r', [3], null)).toBeNull()
+  expect(fromCommit('pr', '/r', [], sha)).toBe(sha)
+  expect(() => fromCommit('pr', null, [], null)).toThrow('--from needs --repo')
+  expect(() => fromCommit('pr', '/r', [3], sha)).toThrow(
+    "--from starts the branch at a commit, --after from the earlier task's branch: give one",
+  )
+  expect(() => fromCommit('nope', '/r', [], null)).toThrow('--from nope names no commit in /r')
+})
+
+test("a repo task's branch starts at its --from commit, else the earlier task's branch, else the repo's HEAD", () => {
+  const sha = 'a'.repeat(40)
+  expect(startPoint(sha, null)).toEqual([sha])
+  expect(startPoint(sha, 'feat/before')).toEqual([sha])
+  expect(startPoint(null, 'feat/before')).toEqual(['feat/before'])
+  expect(startPoint(null, null)).toEqual([])
+})
+
+test('commitIn names the commit a branch, tag or short id points at, and none for a tree, an option or nothing', () => {
+  const repo = tmp.make('nod-from-')
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'one')
+  const one = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'tag', '-a', 'v1', '-m', 'v1')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'two')
+  const two = git(repo, 'rev-parse', 'HEAD')
+
+  expect(commitIn(repo, 'main')).toBe(two)
+  // An annotated tag names its commit, not itself.
+  expect(commitIn(repo, 'v1')).toBe(one)
+  expect(commitIn(repo, one.slice(0, 12))).toBe(one)
+  expect(commitIn(repo, 'HEAD~1')).toBe(one)
+  expect(commitIn(repo, 'HEAD^{tree}')).toBeNull()
+  expect(commitIn(repo, '--all')).toBeNull()
+  expect(commitIn(repo, 'nope')).toBeNull()
+  expect(commitIn(repo, 'main..HEAD')).toBeNull()
+})

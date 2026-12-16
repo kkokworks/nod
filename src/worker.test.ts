@@ -1752,6 +1752,78 @@ it('a repo task whose submodules cannot be filled leaves no worktree or branch b
   expect(first?.error).toStartWith('submodule lib from ')
 })
 
+test('a repo task added with --from works on a branch made at that commit, which its worker and its review read as the start', async () => {
+  const repo = newRepo()
+  // A pull request's commit, fetched onto no branch, off the default branch.
+  git(repo, 'switch', '-q', '-c', 'pr')
+  commit(repo, 'pr.txt')
+  const pr = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'switch', '-q', '-')
+  git(repo, 'branch', '-q', '-D', 'pr')
+  publish(repo)
+  const id = ledger.add({
+    brief: 'review the pr',
+    repo,
+    branch: 'review/pr',
+    fromCommit: pr,
+    checkCmd: null,
+    model: null,
+    after: [],
+    issue: null,
+  })
+
+  await startTask(ledger, home, terminals, id)
+  await reaches(id, 'succeeded')
+
+  const cwd = workspaceOf(home, ledger.get(id))
+  expect(git(cwd, 'rev-parse', 'HEAD')).toBe(pr)
+  expect(existsSync(join(cwd, 'pr.txt'))).toBe(true)
+  const message = entries('turn').find((t) => t.message?.startsWith('review the pr'))?.message
+  expect(message).toContain(`Your branch starts at commit ${pr}.`)
+  const review = entries('review').find((r) => r.message?.includes('> review the pr'))?.message
+  expect(review).toContain(`since ${pr}. There are none.`)
+}, 30_000)
+
+it("a repo task added with --from at a commit whose submodule commit the repo's checkout lacks fails naming it, and starts once that is fetched", async () => {
+  const lib = newRepo()
+  const repo = newRepo()
+  git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'lib')
+  git(repo, 'commit', '-qm', 'add lib')
+  // A pull request moves lib to a commit made elsewhere, which the repo's checkout of lib never
+  // fetched.
+  commit(lib, 'b.txt')
+  const b = git(lib, 'rev-parse', 'HEAD')
+  git(repo, 'update-index', '--cacheinfo', `160000,${b},lib`)
+  git(repo, 'commit', '-qm', 'lib at b')
+  const pr = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'reset', '-q', '--hard', 'HEAD~1')
+  const checkout = join(repo, 'lib')
+  const id = ledger.add({
+    brief: 'review the lib',
+    repo,
+    branch: 'review/lib',
+    fromCommit: pr,
+    checkCmd: 'test -f lib/b.txt',
+    model: null,
+    after: [],
+    issue: null,
+  })
+
+  const error = await failure(startTask(ledger, home, terminals, id))
+
+  expect(error).toStartWith(`submodule lib from ${repo} failed: `)
+  expect(error).toContain(
+    `which lacks the commit ${b} this branch has it at, so fetch that there first: git -C ${quote(checkout)} fetch origin ${b}`,
+  )
+  expect(existsSync(workspaceOf(home, ledger.get(id)))).toBe(false)
+  expect(git(repo, 'branch', '--list', 'review/lib')).toBe('')
+
+  git(checkout, 'fetch', '-q', 'origin', b)
+  await resume(ledger, home, terminals, id)
+  await reaches(id, 'succeeded')
+  expect(git(join(workspaceOf(home, ledger.get(id)), 'lib'), 'rev-parse', 'HEAD')).toBe(b)
+}, 30_000)
+
 test('a repo task whose folder is taken leaves no branch of its own behind, and keeps one that was there', async () => {
   const repo = newRepo()
   const addOn = (branch: string): number =>

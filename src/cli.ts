@@ -11,7 +11,7 @@ import {
   shutDiffPanel,
 } from './account'
 import { ALLOW, onPermissionRequest, PermissionEvent } from './allow'
-import { createdFrom } from './branch'
+import { commitIn, createdFrom, fromCommit } from './branch'
 import { localTime } from './days'
 import { finished, NO_PERSON } from './decisions'
 import { followWork, sweep } from './done'
@@ -151,13 +151,15 @@ const USAGE = `usage:
                                    it. A worker cancels only the tasks of its
                                    own work (its project, or the session that added it)
   nod add <brief> [--repo <path> --branch <name>] [--check <command>] [--model <model>]
-          [--after <task,...>] [--issue <key>] [--todo <todo> | --project <project>]
+          [--after <task,...> | --from <ref>] [--issue <key>] [--todo <todo> | --project <project>]
                                    start a worker on the task now, or once the tasks it comes
                                    after have succeeded. A brief of one line naming a file is
                                    that file's text; an empty file is refused. In a repo it works
                                    on a new branch <name> in the worktree
                                    <home>/work/<repo folder>/<name>, started from the earlier
-                                   task's branch in the same repo.
+                                   task's branch in the same repo, or with --from at the commit
+                                   <ref> names in the repo now (fetch a pull request's commit
+                                   first, so its reviewer needs no checkout).
                                    --issue names the issue it works on, so ls, decisions and
                                    notify events show it. --todo delegates that todo to the
                                    task: it waits on the task, is a next action again if it is
@@ -783,6 +785,7 @@ async function add(args: string[]): Promise<void> {
       check: { type: 'string' },
       model: { type: 'string' },
       after: { type: 'string' },
+      from: { type: 'string' },
       issue: { type: 'string' },
       todo: { type: 'string' },
       project: { type: 'string' },
@@ -804,10 +807,14 @@ async function add(args: string[]): Promise<void> {
       : briefFile(words(positionals))
   const after = (values.after ?? '').split(',').filter(Boolean).map(taskRef)
   const repo = repoPath(values.repo)
+  const branch = branchName(repo, values.branch)
+  // Resolved now, so a ref that moves before the task starts does not move where it starts.
+  const resolved = values.from === undefined || repo === null ? null : commitIn(repo, values.from)
   const task = {
     brief,
     repo,
-    branch: branchName(repo, values.branch),
+    branch,
+    fromCommit: fromCommit(values.from, repo, after, resolved),
     checkCmd: values.check ?? null,
     model: values.model ?? null,
     after,
@@ -1618,6 +1625,7 @@ async function show(id: number): Promise<void> {
   if (after.length > 0) {
     console.log(`  after: ${after.map((a) => `n${a.id} (${a.status})`).join(', ')}`)
   }
+  if (task.fromCommit !== null) console.log(`  from: ${task.fromCommit}`)
   if (live.has(sessionName(id))) console.log(`  terminal: nod attach n${id}`)
   for (const line of usedTokens(task)) console.log(`  ${line}`)
   for (const a of ledger.attempts(id)) printAttempt(a)

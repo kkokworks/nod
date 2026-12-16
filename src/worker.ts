@@ -2,7 +2,15 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { join } from 'node:path'
 import { z } from 'zod'
 import { accountChanged, accountRule, configDir, shutDiffPanel } from './account'
-import { headOf, NOD_GIT, rebasing, sharedGitDenies, worktreeStatus } from './branch'
+import {
+  headOf,
+  NO_LAZY_FETCH,
+  NOD_GIT,
+  rebasing,
+  sharedGitDenies,
+  startPoint,
+  worktreeStatus,
+} from './branch'
 import {
   ASKED,
   announce,
@@ -980,7 +988,8 @@ const MARKED = /^nod resume \(pid (\d+)\) is starting it again;/
 // What a start cut off as it made the task's folder left in its repo: the branch, and the worktree
 // on it at the task's path. Only while losing them loses nothing: the branch holds no commit another
 // ref lacks (other worktrees' HEADs aside, the one on it among them; remote branches too, as one may
-// be deleted unmerged, dropBranch in gc.ts), and the worktree is no other task's and has nothing
+// be deleted unmerged, dropBranch in gc.ts) nor its start --from named, which the start makes the
+// branch at again, and the worktree is no other task's and has nothing
 // uncommitted, ignored files included, nor commits only its submodules hold (onlyCopy, as gc
 // checks). Anything else is not the cut-off start's; it stays, and the start fails on it as on any
 // branch by that name.
@@ -997,6 +1006,7 @@ async function clearCutOff(ledger: Ledger, home: string, task: Task): Promise<vo
     'rev-list',
     '--count',
     ref,
+    ...(task.fromCommit === null ? [] : [`^${task.fromCommit}`]),
     '--not',
     '--single-worktree',
     `--exclude=${ref}`,
@@ -2686,6 +2696,7 @@ async function prepareWorkspace(
   // Starting from the earlier task's branch keeps tasks on the same files in sequence, not in
   // conflict.
   const base = baseOf(ledger, task)
+  const start = startPoint(task.fromCommit, base === null ? null : branchOf(base))
   const had = hasRef(repo, `refs/heads/${branch}`)
   // 32 concurrent `worktree add` on one repo all succeeded when measured, so no lock here.
   // NOD_GIT: the earlier task's branch brings its worker's files, hooks too.
@@ -2698,7 +2709,7 @@ async function prepareWorkspace(
     '-b',
     branch,
     cwd,
-    ...(base === null ? [] : [branchOf(base)]),
+    ...start,
   ])
   // The task did not start, so it records no workspace and gc takes no branch for its own
   // (dropBranch in gc.ts): what it made goes now. The branch has no commits yet.
@@ -2802,9 +2813,30 @@ async function initSubmodules(repo: string, worktree: string): Promise<void> {
       path,
     ])
     if (code !== 0) {
+      const from = join(repo, path)
+      const lacks = await lackedCommit(worktree, path, from)
+      const fix =
+        lacks === null
+          ? `so check that out first: git -C ${quote(repo)} submodule update --init ${quote(path)}`
+          : `which lacks the commit ${lacks} this branch has it at, so fetch that there first: git -C ${quote(from)} fetch origin ${lacks}`
       throw new Error(
-        `submodule ${path} from ${repo} failed: ${output.trim()}\nnod fills it from the repo's own checkout of it, so check that out first: git -C ${quote(repo)} submodule update --init ${quote(path)}`,
+        `submodule ${path} from ${repo} failed: ${output.trim()}\nnod fills it from the repo's own checkout of it, ${fix}`,
       )
     }
   }
+}
+
+// The commit the worktree's HEAD has submodule `path` at, when the repo's checkout of it (`from`)
+// is one and lacks it, as when the branch starts at a commit (--from) whose submodule commit that
+// checkout never fetched: git then fails, rather than fill it at another commit. Null otherwise.
+async function lackedCommit(worktree: string, path: string, from: string): Promise<string | null> {
+  // Without a .git of its own, git would look in the repo around it.
+  if (!existsSync(join(from, '.git'))) return null
+  const at = await spawn(['git', 'rev-parse', '--verify', '-q', `HEAD:${path}`], worktree)
+  if (at.code !== 0) return null
+  const commit = at.stdout.trim()
+  const has = await spawn(['git', '-C', from, 'cat-file', '-e', `${commit}^{commit}`], undefined, {
+    env: NO_LAZY_FETCH,
+  })
+  return has.code === 0 ? null : commit
 }

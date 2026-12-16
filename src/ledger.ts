@@ -58,6 +58,9 @@ export type Task = {
   repo: string | null
   // The branch a repo task works on, named at `nod add`. Null without a repo.
   branch: string | null
+  // The commit that branch starts at, as `nod add --from` resolved it then, so a ref that moves
+  // later does not move the start. Null for one that starts where it always did (startPoint).
+  fromCommit: string | null
   checkCmd: string | null
   model: string | null
   // The issue the task works on, such as `PROJ-12`, so tasks and their decisions can be seen by
@@ -181,6 +184,8 @@ export type NewTask = {
   issue: string | null
   // Left out by a task added outside a Claude session.
   rootSession?: string | null
+  // Left out by one added without --from.
+  fromCommit?: string | null
 }
 
 export type Attempt = {
@@ -887,6 +892,8 @@ export const MIGRATIONS = [
   create table root_sockets (session_key text primary key, socket text);
   alter table notices add column sent_to text;
   `,
+  // v42: the commit a repo task's branch starts at, from nod add --from; null for the others.
+  `alter table tasks add column from_commit text`,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
@@ -947,6 +954,7 @@ const TASK = [
   'brief',
   'repo',
   'branch',
+  'fromCommit',
   'checkCmd',
   'model',
   'issue',
@@ -1108,6 +1116,7 @@ export class Ledger {
             brief: t.brief,
             repo: t.repo,
             branch: t.branch,
+            fromCommit: t.fromCommit ?? null,
             checkCmd: t.checkCmd,
             model: t.model,
             issue: t.issue,

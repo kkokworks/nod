@@ -1981,7 +1981,7 @@ test('hook stop waits on the background work Claude Code says still runs, and ti
   expect(ledger.openDecisions().map((d) => [d.taskId, d.reason])).toEqual([[id, 'question']])
 })
 
-test('add refuses repo work without a valid branch, before adding anything', async () => {
+test('add refuses repo work without a valid branch, or a --from that names no commit, before adding anything', async () => {
   const home = tmp.make('nod-branch-')
   const repo = tmp.make('nod-branch-repo-')
   Bun.spawnSync(['git', 'init', '-q', repo])
@@ -2000,6 +2000,13 @@ test('add refuses repo work without a valid branch, before adding anything', asy
   expect(await add('--repo', repo)).toContain('--repo needs --branch')
   expect(await add('--repo', repo, '--branch', '../escape')).toContain('not a valid branch name')
   expect(await add('--branch', 'feat/x')).toContain('--branch needs --repo')
+  const onBranch = ['--repo', repo, '--branch', 'feat/x']
+  expect(await add('--from', 'HEAD')).toContain('--from needs --repo')
+  // A repo with no commits yet: HEAD names none.
+  expect(await add(...onBranch, '--from', 'HEAD')).toContain('--from HEAD names no commit in')
+  expect(await add(...onBranch, '--from', 'HEAD', '--after', '1')).toContain(
+    "--from starts the branch at a commit, --after from the earlier task's branch",
+  )
   expect(new Ledger(home).list()).toEqual([])
 })
 
