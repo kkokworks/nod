@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { z } from 'zod'
 import { localTime } from './days'
-import { Ledger, type Notice, type Task, YES_OR_NO } from './ledger'
+import { Ledger, type Notice, ROOT_ANSWERS, type Task, YES_OR_NO } from './ledger'
 import { message, unbroken } from './proc'
 import type { Screen } from './screens'
 import { DECIDE_TOOL } from './settings'
@@ -501,10 +501,13 @@ function noticeText(ledger: Ledger, n: Notice): string {
     const picks = YES_OR_NO.includes(d.reason)
       ? `${DECIDE_TOOL} d${d.id} lets the person pick yes or no in a dialog; without that tool, `
       : ''
+    const who = ROOT_ANSWERS.includes(d.reason)
+      ? `answer it yourself if that only goes on with the task, then tell the person in a line; if it reaches what the nod skill leaves to the person, tell the person; nod d${d.id} <answer>`
+      : `${picks}tell the person; nod d${d.id} <their answer>`
     return [
       `decision d${d.id} ${d.reason} (${taskLabel(task)}: ${oneLine(task.brief, 60)})`,
       indent(d.question),
-      `next: ${picks}tell the person; nod d${d.id} <their answer> answers it, nod drop d${d.id} drops it`,
+      `next: ${who} answers it, nod drop d${d.id} drops it`,
     ].join('\n')
   }
   const turn = ledger.attempts(task.id).findIndex((a) => a.id === n.attemptId) + 1

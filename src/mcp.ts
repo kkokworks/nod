@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { QUESTION_LIMIT } from './decisions'
 import { type Dialog, dialogOn, isFor, isUnseen } from './dialog'
-import { type Decision, type Ledger, type Task, YES_OR_NO } from './ledger'
+import { type Decision, type Ledger, ROOT_ANSWERS, type Task, YES_OR_NO } from './ledger'
 import { sessionName } from './place'
 import { message } from './proc'
 import { heldUp } from './sending'
@@ -145,7 +145,10 @@ export function mcpServer(o: {
       return { line: `d${d.id} is of task n${task.id}, not this session's work`, refused: true }
     }
     if (!YES_OR_NO.includes(d.reason)) {
-      const line = `d${d.id} is a ${d.reason} decision, answered in the person's words: tell the person; nod d${d.id} <their answer> answers it`
+      // One the root session answers itself, or, as a stuck one, only the person.
+      const line = ROOT_ANSWERS.includes(d.reason)
+        ? `d${d.id} is a ${d.reason} decision, answered in words, not yes or no: as its notice's next: line says, nod d${d.id} <answer> answers it`
+        : `d${d.id} is a ${d.reason} decision, answered in the person's words: tell the person; nod d${d.id} <their answer> answers it`
       return { line, refused: true }
     }
     if (d.answer !== null) return { line: `d${d.id} is closed already: ${d.answer}` }

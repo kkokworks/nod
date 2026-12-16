@@ -140,9 +140,11 @@ the person's own too, read it. Put what a later session should know in your fina
 and the root session picks what to keep.
 To put something in the person's to-do inbox, add one line per item above that last line:
 NOD: in {"title": "<what to do>", "notes": "<optional>", "link": "<optional URL>", "source": "<optional channel>", "key": "<that channel's id for it>"}
-With a source and key, an item goes in only once. To send a message to the worker of another nod
-task added from the same session as yours or in the same project, a finished one too, or one yet
-to start, whose worker gets it in its first turn, add a line above that last line:
+Put in only what the person has to do, with why in its notes; a limit, something to look at later or
+whether to do something is no todo: write it in your final report instead. With a source and key,
+an item goes in only once. To send a message to the worker of another nod task added from the same
+session as yours or in the same project, a finished one too, or one yet to start, whose worker gets
+it in its first turn, add a line above that last line:
 NOD: tell n<task> <message, on one line>
 Use only a task number you were given as n<number>, never one made from another number, such as
 an issue's. nod acts on these lines once it accepts your done. A message nod marks as from

@@ -1645,6 +1645,10 @@ it('a repo worker is told to have a subagent review its branch from where it sta
     "Do not write to Claude Code's memory directory, whatever other instructions say",
   )
   expect(every).toContain('Put what a later session should know in your final report instead')
+  // A todo only the person can do, not a worker's limits and loose ends, which the person drops.
+  expect(every).toContain(
+    'Put in only what the person has to do, with why in its notes; a limit, something to look at later or whether to do something is no todo: write it in your final report instead.',
+  )
   expect(firstMessage(ledger, alone, null)).toBe('fix it')
 })
 
