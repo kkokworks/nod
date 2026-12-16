@@ -4452,6 +4452,7 @@ it('a turn the ledger has open while its worker shows nothing for an hour of tic
     expect(question).toContain('Its turn is open, but for 60 minutes nothing has come of it')
     expect(question).toContain('Update installed\n❯')
     expect(question).toContain('It was on:\n> write it')
+    expect(question).not.toContain('hook held back')
   }
 
   // One that goes on counts from there.
@@ -4503,6 +4504,8 @@ it('a turn the ledger has open while its worker shows nothing for an hour of tic
     expect(await ticks(id, 61)).toEqual([id])
     expect(ledger.decisions(id)[0]?.question).toContain('nothing has come of it')
     expect(ledger.decisions(id)[0]?.question).not.toMatch(/secret|Update installed/)
+    // Said, as the root session passes such a decision on to the person, who alone sees what.
+    expect(ledger.decisions(id)[0]?.question).toContain('A UserPromptSubmit hook held back')
   }
 })
 

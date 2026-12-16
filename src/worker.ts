@@ -2287,9 +2287,10 @@ async function restingTurn(
   if (ticks <= QUIET_TICKS) return false
   const why = `Its turn is open, but for ${QUIET_TICKS} minutes nothing has come of it: no tool runs, and Claude Code has added nothing to its conversation, so its worker looks to rest at its prompt.`
   // The screen and the turn's message may hold what a hook held back (unseenHeldBack), in an earlier
-  // turn too.
+  // turn too. Said, as only the person sees what, so the root session passes it on (nod skill).
   if (lastHeldBack(lines) !== null) {
-    return cutOff(ledger, home, taskId, open, why, undefined, false)
+    const held = `${why}\nA UserPromptSubmit hook held back a message in its conversation, which the turn may wait on.`
+    return cutOff(ledger, home, taskId, open, held, undefined, false)
   }
   const screen = `The screen:\n${lastLines(terminals, taskId)}`
   return cutOff(ledger, home, taskId, open, `${why}\n${screen}`)
