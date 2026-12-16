@@ -48,7 +48,8 @@ export type DecisionReason =
 // What a person answers with yes or no: the web UI's buttons, nod's dialog in a session (mcp.ts).
 export const YES_OR_NO: readonly DecisionReason[] = ['permission', 'trust', 'rule', 'land']
 // What the root session answers itself while its answer only goes on with the task, passing on to
-// the person what reaches outside it (the nod skill's decisions.md).
+// the person what reaches outside it (the nod skill's decisions.md). The same as ASKED
+// (decisions.ts), which inbox.ts would import in a cycle through notify.ts.
 export const ROOT_ANSWERS: readonly DecisionReason[] = ['question', 'check_failed', 'interrupted']
 
 export type Task = {

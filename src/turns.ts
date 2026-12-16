@@ -258,10 +258,10 @@ export const noTurn = (a: Attempt): boolean =>
   typedHere(a.prompt) && (a.error === STOPPED_TURN || a.error === HELD_BACK)
 
 // A turn that ended without its Stop hook, because its Claude Code or terminal went. It may have
-// done part of its work, so the person decides how it goes on instead of nod running it again. A
-// permission or trust prompt it was showing went with it. `done`: what of it may be done, for one
-// that never took its message. `quoted`: whether the question shows the turn's message. Returns
-// whether it raised the decision.
+// done part of its work, so the root session or the person decides how it goes on instead of nod
+// running it again. A permission or trust prompt it was showing went with it. `done`: what of it may
+// be done, for one that never took its message. `quoted`: whether the question shows the turn's
+// message. Returns whether it raised the decision.
 export async function cutOff(
   ledger: Ledger,
   home: string,
