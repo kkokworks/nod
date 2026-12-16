@@ -92,13 +92,15 @@ const setRepo = (land: LandLevel, more: { checkCmd?: string; gateCmd?: string } 
 // A repo task that succeeded with a commit of `files` on `branch`, after `after` if given, on whose
 // branch it then starts.
 // `start`: what its branch starts from without an earlier task (the repo's HEAD otherwise).
+// `fromCommit`: the commit nod add --from recorded, which it then starts at.
 function finished(
   branch: string,
   files: Record<string, string>,
   after?: number,
   start?: string,
+  fromCommit?: string,
 ): number {
-  const id = working(branch, files, after, start)
+  const id = working(branch, files, after, start, fromCommit)
   const a = ledger.lastAttempt(id)?.id ?? 0
   ledger.endAttempt(a, { outcome: 'succeeded', summary: 'did it', report: 'NOD: done | did it' })
   ledger.succeed(id)
@@ -111,19 +113,22 @@ function working(
   files: Record<string, string>,
   after?: number,
   start?: string,
+  fromCommit?: string,
 ): number {
   const id = ledger.add({
     brief: `work on ${branch}`,
     repo,
     branch,
+    fromCommit: fromCommit ?? null,
     checkCmd: null,
     model: null,
     after: after === undefined ? [] : [after],
     issue: null,
   })
   const ws = workspaceOf(home, ledger.get(id))
+  const begin = start ?? fromCommit
   const from =
-    after === undefined ? (start === undefined ? [] : [start]) : [ledger.get(after).branch ?? '']
+    after === undefined ? (begin === undefined ? [] : [begin]) : [ledger.get(after).branch ?? '']
   git(repo, 'worktree', 'add', '-q', '-b', branch, ws, ...from)
   for (const [file, text] of Object.entries(files)) writeFileSync(join(ws, file), text)
   git(ws, 'add', '-A')
@@ -455,6 +460,36 @@ test('a remote branch with commits nod did not push asks the person: no stops la
   expect(ledger.landing(id)?.stopped).toBe('stopped by the person: no, I will')
   expect(ledger.get(id).status).toBe('succeeded')
   expect(git(origin, 'rev-parse', 'feat/x')).toBe(theirs)
+}, 30_000)
+
+test('a branch started at a commit (--from) the default branch has not got asks the person rather than land without it; once that merged, yes lands its own commits', async () => {
+  setRepo('pr')
+  // A pull request's commit, fetched into the repo, as the root does before nod add --from.
+  const other = tmp.make('nod-other-')
+  git(other, 'clone', '-q', origin, '.')
+  writeFileSync(join(other, 'p.txt'), 'p\n')
+  git(other, 'add', '-A')
+  git(other, 'commit', '-qm', 'the pull request')
+  const pr = git(other, 'rev-parse', 'HEAD')
+  git(other, 'push', '-q', 'origin', 'HEAD:refs/pull/1/head')
+  git(repo, 'fetch', '-q', 'origin', 'refs/pull/1/head')
+  const id = finished('fix/pr', { 'f.txt': 'f\n' }, undefined, undefined, pr)
+
+  expect((await land(ledger, home, Tmux.of(home), { send }))[0]?.did).toStartWith(
+    `asked: Its branch starts at ${pr} (nod add --from), which origin/main has not got`,
+  )
+  expect(handed).toEqual([])
+  expect(git(origin, 'branch', '--list', 'fix/pr')).toBe('')
+
+  // The pull request merges: now only the task's own commit is left to land.
+  git(other, 'push', '-q', 'origin', 'HEAD:main')
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  expect(asked?.reason).toBe('land')
+  expect(await answer(ledger, home, Tmux.of(home), asked?.id ?? 0, 'yes', 'human')).toBe(true)
+  expect(await land(ledger, home, Tmux.of(home), { send })).toEqual([
+    { id, did: 'its worker writes the pull request' },
+  ])
+  expect(git(ws(id), 'log', '--format=%s', `${pr}..HEAD`)).toBe('change f.txt')
 }, 30_000)
 
 test('a remote branch the person removed as asked is not asked about again: yes pushes and opens the pull request', async () => {

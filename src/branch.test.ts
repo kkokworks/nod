@@ -1,14 +1,19 @@
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { marking, workerSubmodules } from '../test/git-commands'
 import { GIT, git } from '../test/remote'
 import { tempDirs } from '../test/tmp'
 import {
+  claudeConfig,
+  commitIn,
+  configChanges,
+  fromCommit,
   NO_LAZY_FETCH,
   onRemote,
   rebaseEnv,
   sharedGitDenies,
+  startPoint,
   unmergedFiles,
   worktreeStatus,
 } from './branch'
@@ -223,4 +228,156 @@ test("with those shut, a worker's commits, rebase through a conflict, stash, che
   }
   expect(git(repo, 'rev-parse', 'HEAD', 'main', 'refs/remotes/origin/trunk')).toBe(before)
   expect(common).toBe(realpathSync(join(repo, '.git')))
+}, 30_000)
+
+test("nod add --from records the commit git resolved, and is refused without a repo, with --after, for no commit, or for one that changes Claude Code's project settings", () => {
+  const sha = 'a'.repeat(40)
+  expect(fromCommit(undefined, null, [], null, null)).toBeNull()
+  expect(fromCommit(undefined, '/r', [3], null, null)).toBeNull()
+  expect(fromCommit('pr', '/r', [], sha, [])).toBe(sha)
+  expect(() => fromCommit('pr', null, [], null, null)).toThrow('--from needs --repo')
+  expect(() => fromCommit('pr', '/r', [3], sha, [])).toThrow(
+    "--from starts the branch at a commit, --after from the earlier task's branch: give one",
+  )
+  expect(() => fromCommit('nope', '/r', [], null, null)).toThrow(
+    '--from nope names no commit in /r',
+  )
+  expect(() => fromCommit('pr', '/r', [], sha, null)).toThrow(
+    `--from pr: cannot tell what ${sha} changes since /r's HEAD`,
+  )
+  expect(() => fromCommit('pr', '/r', [], sha, ['.claude/settings.json', '.mcp.json'])).toThrow(
+    `--from pr: ${sha} brings Claude Code project settings that neither /r's HEAD nor its default branch has, or links to them (.claude/settings.json, .mcp.json)`,
+  )
+})
+
+test('claudeConfig reads a .claude folder and all in it, and .mcp.json, at any depth and in any case', () => {
+  for (const path of [
+    '.claude',
+    '.claude/settings.json',
+    '.Claude/hooks/x.sh',
+    'a/.claude/skills/s/SKILL.md',
+    '.mcp.json',
+    'a/.MCP.json',
+  ]) {
+    expect([path, claudeConfig(path)]).toEqual([path, true])
+  }
+  for (const path of [
+    'src/x.ts',
+    'a.claude/x',
+    '.claude-plugin/plugin.json',
+    'CLAUDE.md',
+    'mcp.json',
+    '.mcp.json.bak',
+  ]) {
+    expect([path, claudeConfig(path)]).toEqual([path, false])
+  }
+})
+
+test("configChanges names the Claude Code settings a commit's own history changed, in any case and at any depth, and not those its repo's HEAD changed since", () => {
+  const repo = tmp.make('nod-from-')
+  git(repo, 'init', '-q', '-b', 'main')
+  const write = (path: string, text: string): void => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    writeFileSync(join(repo, path), text)
+  }
+  write('.claude/settings.json', '{}')
+  write('src.txt', 'one')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'base')
+  // Off the base, as a pull request: one commit per change.
+  const commitOn = (base: string, path: string, text: string): string => {
+    git(repo, 'switch', '-q', '--detach', base)
+    write(path, text)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', path)
+    const made = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'switch', '-q', 'main')
+    return made
+  }
+  const code = commitOn('main', 'src.txt', 'two')
+  const settings = commitOn('main', '.claude/settings.json', '{"hooks":{}}')
+  // Put in the tree as git keeps it, as a file system that folds case would put it in `.claude`.
+  git(repo, 'switch', '-q', '--detach', 'main')
+  const blob = git(repo, 'hash-object', '-w', 'src.txt')
+  const cased = ['-c', 'core.ignorecase=false']
+  git(repo, ...cased, 'update-index', '--add', '--cacheinfo', `100644,${blob},.Claude/hooks.sh`)
+  git(repo, ...cased, 'commit', '-q', '-m', 'upper')
+  const upper = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'reset', '-q', '--hard', 'main')
+  git(repo, 'switch', '-q', 'main')
+  const nested = commitOn('main', 'sub/.claude/skills/x/SKILL.md', 'x')
+  const servers = commitOn('main', '.mcp.json', '{}')
+  // A .claude that is a link: what it points at, git does not say is a setting.
+  git(repo, 'switch', '-q', '--detach', 'main')
+  write('cfg/settings.json', '{"hooks":{}}')
+  mkdirSync(join(repo, 'sub'), { recursive: true })
+  symlinkSync('../cfg', join(repo, 'sub', '.claude'))
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'linked')
+  const linked = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'switch', '-q', 'main')
+  // The repo's HEAD moves its own settings on after the pull request left it.
+  write('.claude/settings.json', '{"env":{}}')
+  git(repo, 'commit', '-q', '-am', 'main moves on')
+  const newer = commitOn('main', 'src.txt', 'three')
+  git(repo, 'switch', '-q', '--orphan', 'other')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'unrelated')
+  const unrelated = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'switch', '-q', 'main')
+
+  expect(configChanges(repo, code)).toEqual([])
+  expect(configChanges(repo, settings)).toEqual(['.claude/settings.json'])
+  expect(configChanges(repo, upper)).toEqual(['.Claude/hooks.sh'])
+  expect(configChanges(repo, nested)).toEqual(['sub/.claude/skills/x/SKILL.md'])
+  expect(configChanges(repo, servers)).toEqual(['.mcp.json'])
+  expect(configChanges(repo, linked)).toEqual(['sub/.claude (a link)'])
+  expect(configChanges(repo, newer)).toEqual([])
+  expect(configChanges(repo, unrelated)).toBeNull()
+
+  // The person's checkout behind the default branch, which moved the settings on: what the default
+  // branch has is not the pull request's.
+  git(repo, 'switch', '-q', '--detach', 'main~1')
+  expect(configChanges(repo, newer)).toEqual(['.claude/settings.json'])
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'main')
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+  expect(configChanges(repo, newer)).toEqual([])
+  expect(configChanges(repo, settings)).toEqual(['.claude/settings.json'])
+
+  // A link the repo has already: a change to what it points at is a change to settings too.
+  git(repo, 'switch', '-q', 'main')
+  write('cfg/settings.json', '{}')
+  mkdirSync(join(repo, 'lnk'))
+  symlinkSync('../cfg', join(repo, 'lnk', '.claude'))
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'shared settings')
+  const target = commitOn('main', 'cfg/settings.json', '{"hooks":{}}')
+  expect(configChanges(repo, target)).toEqual(['lnk/.claude (a link)'])
+}, 30_000)
+
+test("a repo task's branch starts at its --from commit, else the earlier task's branch, else the repo's HEAD", () => {
+  const sha = 'a'.repeat(40)
+  expect(startPoint(sha, null)).toEqual([sha])
+  expect(startPoint(sha, 'feat/before')).toEqual([sha])
+  expect(startPoint(null, 'feat/before')).toEqual(['feat/before'])
+  expect(startPoint(null, null)).toEqual([])
+})
+
+test('commitIn names the commit a branch, tag or short id points at, and none for a tree, an option or nothing', () => {
+  const repo = tmp.make('nod-from-')
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'one')
+  const one = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'tag', '-a', 'v1', '-m', 'v1')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'two')
+  const two = git(repo, 'rev-parse', 'HEAD')
+
+  expect(commitIn(repo, 'main')).toBe(two)
+  // An annotated tag names its commit, not itself.
+  expect(commitIn(repo, 'v1')).toBe(one)
+  expect(commitIn(repo, one.slice(0, 12))).toBe(one)
+  expect(commitIn(repo, 'HEAD~1')).toBe(one)
+  expect(commitIn(repo, 'HEAD^{tree}')).toBeNull()
+  expect(commitIn(repo, '--all')).toBeNull()
+  expect(commitIn(repo, 'nope')).toBeNull()
+  expect(commitIn(repo, 'main..HEAD')).toBeNull()
 }, 30_000)

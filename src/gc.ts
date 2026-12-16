@@ -353,7 +353,9 @@ function submoduleNames(dir: string, name = ''): string[] {
 // commits, so resume would rebuild the branch without its work. So does a branch still checked out
 // somewhere, which git refuses to delete, and one a task that has not started yet starts from.
 // A task that never started keeps no branch of its own, since a start that fails after making one
-// takes it back (prepareWorkspace in worker.ts): one by its name is someone else's.
+// takes it back (prepareWorkspace in worker.ts): one by its name is someone else's. A branch made at
+// a commit --from named that holds no commit past it has nothing of the task's either, though the
+// default branch may never get the changes it holds, such as those of a pull request it reviewed.
 async function dropBranch(ledger: Ledger, task: Task): Promise<void> {
   const { repo, branch } = task
   if (repo === null || branch === null || task.workspace === null) return
@@ -361,7 +363,10 @@ async function dropBranch(ledger: Ledger, task: Task): Promise<void> {
   // The repo or the branch is gone: nothing to delete.
   if (!hasRef(repo, ref)) return
   if (ledger.notStartedAfter(task.id).length > 0) return
-  if (landed(repo, ref)) Bun.spawnSync(['git', '-C', repo, 'branch', '-D', branch])
+  const past = (from: string): string =>
+    Bun.spawnSync(['git', '-C', repo, 'rev-list', '--count', `${from}..${ref}`]).stdout.toString()
+  const none = task.fromCommit !== null && past(task.fromCommit).trim() === '0'
+  if (none || landed(repo, ref)) Bun.spawnSync(['git', '-C', repo, 'branch', '-D', branch])
 }
 
 // Looks again at the branches dropBranch kept of the tasks gc collected, so one merged since goes

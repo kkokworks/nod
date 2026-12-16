@@ -222,6 +222,54 @@ test('gc deletes a branch once the default branch has its changes, and keeps one
   expect(existsSync(join(home, 'work', 'repo'))).toBe(false)
 })
 
+test('gc deletes the branch of a task started at a commit (--from) that holds no commit past it, as a review leaves it, and keeps one with commits of its own', async () => {
+  const home = tmp.make('nod-gc-')
+  process.env.CLAUDE_CONFIG_DIR = tmp.make('nod-gc-claude-')
+  const ledger = new Ledger(home)
+  const repo = join(home, 'repo')
+  git(home, 'init', '-q', repo)
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+  // A pull request's commit, fetched onto no branch, whose change the default branch never gets.
+  git(repo, 'switch', '-q', '-c', 'pr')
+  writeFileSync(join(repo, 'pr.txt'), 'pr')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-q', '-m', 'pr')
+  const pr = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'switch', '-q', '-')
+  git(repo, 'branch', '-q', '-D', 'pr')
+  const task = (branch: string, own: boolean): number => {
+    const id = ledger.add({
+      brief: branch,
+      repo,
+      branch,
+      fromCommit: pr,
+      checkCmd: null,
+      model: null,
+      after: [],
+      issue: null,
+    })
+    const cwd = workspaceOf(home, ledger.get(id))
+    git(repo, 'worktree', 'add', '-q', '-b', branch, cwd, pr)
+    if (own) {
+      writeFileSync(join(cwd, 'fix.txt'), 'fix')
+      git(cwd, 'add', '.')
+      git(cwd, 'commit', '-q', '-m', 'fix')
+    }
+    ledger.setRunning(id, cwd)
+    ledger.succeed(id)
+    return id
+  }
+  const reviewed = task('review/pr', false)
+  const fixed = task('fix/pr', true)
+
+  const report = await collect(ledger, home, Tmux.of(home), { ids: [reviewed, fixed] })
+
+  expect(report.removed).toEqual([reviewed, fixed])
+  expect(git(repo, 'branch', '--list', 'review/*', 'fix/*')).toBe('fix/pr')
+})
+
 test('gc keeps a pushed branch the default branch lacks, so its commits outlive the remote branch', async () => {
   const home = tmp.make('nod-gc-')
   const claude = tmp.make('nod-gc-claude-')

@@ -47,6 +47,99 @@ export async function ownStart(
   return !(await isAncestor(start, head)) || (await isAncestor(start, main)) ? main : start
 }
 
+// What `nod add --from <ref>` records as the commit the task's branch starts at: `resolved`, git's
+// answer for ref in the repo, null when ref names no commit there. Null without --from. Refused
+// without a repo, and with --after, whose earlier task's branch is a start of its own. Refused too
+// when `config`, the files of Claude Code's project settings that commit changed since the repo's
+// HEAD (configChanges; null when git cannot tell), has any: nod makes the worktree outside the
+// worker's sandbox, which keeps a worker from writing them, and the hooks and servers they name would
+// run outside it as the worker's Claude Code starts.
+export function fromCommit(
+  ref: string | undefined,
+  repo: string | null,
+  after: number[],
+  resolved: string | null,
+  config: string[] | null,
+): string | null {
+  if (ref === undefined) return null
+  if (repo === null) throw new Error('--from needs --repo')
+  if (after.length > 0) {
+    throw new Error(
+      "--from starts the branch at a commit, --after from the earlier task's branch: give one",
+    )
+  }
+  if (resolved === null) throw new Error(`--from ${ref} names no commit in ${repo}`)
+  if (config === null) {
+    throw new Error(
+      `--from ${ref}: cannot tell what ${resolved} changes since ${repo}'s HEAD, with which it shares no history`,
+    )
+  }
+  if (config.length > 0) {
+    throw new Error(
+      `--from ${ref}: ${resolved} brings Claude Code project settings that neither ${repo}'s HEAD nor its default branch has, or links to them (${config.join(', ')}), whose hooks and servers a worker's Claude Code would run outside its sandbox as it starts. If you trust them, check that commit out in ${repo} yourself and add the task without --from.`,
+    )
+  }
+  return resolved
+}
+
+// Whether Claude Code reads `path` for a project's settings, hooks, skills, agents or MCP servers: a
+// `.claude` folder and all in it, or `.mcp.json`, at any depth and in any case (macOS reads `.Claude`
+// as `.claude`).
+export function claudeConfig(path: string): boolean {
+  const parts = path.toLowerCase().split('/')
+  return parts.includes('.claude') || parts.at(-1) === '.mcp.json'
+}
+
+// The files Claude Code reads (claudeConfig) that `commit`'s own history changed: since it left the
+// repo's HEAD and since it left the default branch, as last fetched, so what either of those has is
+// not counted as the commit's. And each such path the commit has as a link, to a file or a repo
+// git cannot say is unchanged. Null when git cannot tell, as with no history in common.
+// ponytail: lists the commit's whole tree; fine to a million files or so.
+export function configChanges(repo: string, commit: string): string[] | null {
+  const git = (...args: string[]): string[] | null => {
+    const r = Bun.spawnSync(['git', '-C', repo, ...args])
+    return r.exitCode === 0 ? r.stdout.toString().split('\0').filter(Boolean) : null
+  }
+  const since = (base: string) =>
+    git('diff', '-z', '--name-only', '--no-renames', '--no-ext-diff', `${base}...${commit}`)
+  const diffs = [since('HEAD'), since('refs/remotes/origin/HEAD')].filter((d) => d !== null)
+  const tree = git('ls-tree', '-r', '-t', '-z', commit)
+  const [first, ...more] = diffs
+  if (first === undefined || tree === null) return null
+  const links = tree.flatMap((entry) => {
+    const [meta = '', path = ''] = entry.split('\t')
+    const link = meta.startsWith('120000 ') || meta.startsWith('160000 ')
+    return link && claudeConfig(path) ? [path] : []
+  })
+  const changed = first.filter(
+    (p) => claudeConfig(p) && !links.includes(p) && more.every((d) => d.includes(p)),
+  )
+  return [...changed, ...links.map((p) => `${p} (a link)`)]
+}
+
+// The commit `ref` names in `repo`, or null for none: a ref that is no commit (a tree) or that
+// reads as an option names none.
+export function commitIn(repo: string, ref: string): string | null {
+  const { exitCode, stdout } = Bun.spawnSync([
+    'git',
+    '-C',
+    repo,
+    'rev-parse',
+    '--verify',
+    '-q',
+    '--end-of-options',
+    `${ref}^{commit}`,
+  ])
+  return exitCode === 0 ? stdout.toString().trim() : null
+}
+
+// Where `git worktree add -b` starts a repo task's new branch: the commit --from named, else the
+// branch of the task it comes after (`baseBranch`), else nothing, for the repo's HEAD.
+export function startPoint(fromCommit: string | null, baseBranch: string | null): string[] {
+  const start = fromCommit ?? baseBranch
+  return start === null ? [] : [start]
+}
+
 export async function headOf(worktree: string): Promise<string> {
   const { code, stdout, output } = await spawn(['git', 'rev-parse', 'HEAD'], worktree)
   if (code !== 0) throw new Error(`git rev-parse failed: ${output.trim()}`)
