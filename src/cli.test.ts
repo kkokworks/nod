@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { projectFolder, tempFolder } from '../test/projects'
+import { git } from '../test/remote'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
 import { workspaceOf } from './place'
@@ -2006,6 +2007,17 @@ test('add refuses repo work without a valid branch, or a --from that names no co
   expect(await add(...onBranch, '--from', 'HEAD')).toContain('--from HEAD names no commit in')
   expect(await add(...onBranch, '--from', 'HEAD', '--after', '1')).toContain(
     "--from starts the branch at a commit, --after from the earlier task's branch",
+  )
+  // A pull request's commit that brings hooks, which its worker's Claude Code would run.
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'base')
+  git(repo, 'switch', '-q', '-c', 'pr')
+  mkdirSync(join(repo, '.claude'))
+  writeFileSync(join(repo, '.claude', 'settings.json'), '{"hooks":{}}')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'hooks')
+  git(repo, 'switch', '-q', '-')
+  expect(await add(...onBranch, '--from', 'pr')).toContain(
+    "changes Claude Code's project settings since",
   )
   expect(new Ledger(home).list()).toEqual([])
 })

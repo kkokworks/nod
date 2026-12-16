@@ -11,7 +11,7 @@ import {
   shutDiffPanel,
 } from './account'
 import { ALLOW, onPermissionRequest, PermissionEvent } from './allow'
-import { commitIn, createdFrom, fromCommit } from './branch'
+import { commitIn, configChanges, createdFrom, fromCommit } from './branch'
 import { localTime } from './days'
 import { finished, NO_PERSON } from './decisions'
 import { followWork, sweep } from './done'
@@ -159,7 +159,8 @@ const USAGE = `usage:
                                    <home>/work/<repo folder>/<name>, started from the earlier
                                    task's branch in the same repo, or with --from at the commit
                                    <ref> names in the repo now (fetch a pull request's commit
-                                   first, so its reviewer needs no checkout).
+                                   first, so its reviewer needs no checkout); refused when that
+                                   commit changes .claude/ or .mcp.json since the repo's HEAD.
                                    --issue names the issue it works on, so ls, decisions and
                                    notify events show it. --todo delegates that todo to the
                                    task: it waits on the task, is a next action again if it is
@@ -810,11 +811,12 @@ async function add(args: string[]): Promise<void> {
   const branch = branchName(repo, values.branch)
   // Resolved now, so a ref that moves before the task starts does not move where it starts.
   const resolved = values.from === undefined || repo === null ? null : commitIn(repo, values.from)
+  const config = resolved === null || repo === null ? null : configChanges(repo, resolved)
   const task = {
     brief,
     repo,
     branch,
-    fromCommit: fromCommit(values.from, repo, after, resolved),
+    fromCommit: fromCommit(values.from, repo, after, resolved, config),
     checkCmd: values.check ?? null,
     model: values.model ?? null,
     after,

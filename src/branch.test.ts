@@ -6,6 +6,7 @@ import { GIT, git } from '../test/remote'
 import { tempDirs } from '../test/tmp'
 import {
   commitIn,
+  configChanges,
   fromCommit,
   NO_LAZY_FETCH,
   onRemote,
@@ -228,16 +229,74 @@ test("with those shut, a worker's commits, rebase through a conflict, stash, che
   expect(common).toBe(realpathSync(join(repo, '.git')))
 }, 30_000)
 
-test('nod add --from records the commit git resolved, and is refused without a repo, with --after, or for no commit', () => {
+test("nod add --from records the commit git resolved, and is refused without a repo, with --after, for no commit, or for one that changes Claude Code's project settings", () => {
   const sha = 'a'.repeat(40)
-  expect(fromCommit(undefined, null, [], null)).toBeNull()
-  expect(fromCommit(undefined, '/r', [3], null)).toBeNull()
-  expect(fromCommit('pr', '/r', [], sha)).toBe(sha)
-  expect(() => fromCommit('pr', null, [], null)).toThrow('--from needs --repo')
-  expect(() => fromCommit('pr', '/r', [3], sha)).toThrow(
+  expect(fromCommit(undefined, null, [], null, null)).toBeNull()
+  expect(fromCommit(undefined, '/r', [3], null, null)).toBeNull()
+  expect(fromCommit('pr', '/r', [], sha, [])).toBe(sha)
+  expect(() => fromCommit('pr', null, [], null, null)).toThrow('--from needs --repo')
+  expect(() => fromCommit('pr', '/r', [3], sha, [])).toThrow(
     "--from starts the branch at a commit, --after from the earlier task's branch: give one",
   )
-  expect(() => fromCommit('nope', '/r', [], null)).toThrow('--from nope names no commit in /r')
+  expect(() => fromCommit('nope', '/r', [], null, null)).toThrow(
+    '--from nope names no commit in /r',
+  )
+  expect(() => fromCommit('pr', '/r', [], sha, null)).toThrow(
+    `--from pr: cannot tell what ${sha} changes since /r's HEAD`,
+  )
+  expect(() => fromCommit('pr', '/r', [], sha, ['.claude/settings.json', '.mcp.json'])).toThrow(
+    `--from pr: ${sha} changes Claude Code's project settings since /r's HEAD (.claude/settings.json, .mcp.json)`,
+  )
+})
+
+test("configChanges names the Claude Code settings a commit's own history changed, in any case and at any depth, and not those its repo's HEAD changed since", () => {
+  const repo = tmp.make('nod-from-')
+  git(repo, 'init', '-q', '-b', 'main')
+  const write = (path: string, text: string): void => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    writeFileSync(join(repo, path), text)
+  }
+  write('.claude/settings.json', '{}')
+  write('src.txt', 'one')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'base')
+  // Off the base, as a pull request: one commit per change.
+  const commitOn = (base: string, path: string, text: string): string => {
+    git(repo, 'switch', '-q', '--detach', base)
+    write(path, text)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', path)
+    const made = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'switch', '-q', 'main')
+    return made
+  }
+  const code = commitOn('main', 'src.txt', 'two')
+  const settings = commitOn('main', '.claude/settings.json', '{"hooks":{}}')
+  // Put in the tree as git keeps it, as a file system that folds case would put it in `.claude`.
+  git(repo, 'switch', '-q', '--detach', 'main')
+  const blob = git(repo, 'hash-object', '-w', 'src.txt')
+  const cased = ['-c', 'core.ignorecase=false']
+  git(repo, ...cased, 'update-index', '--add', '--cacheinfo', `100644,${blob},.Claude/hooks.sh`)
+  git(repo, ...cased, 'commit', '-q', '-m', 'upper')
+  const upper = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'reset', '-q', '--hard', 'main')
+  git(repo, 'switch', '-q', 'main')
+  const nested = commitOn('main', 'sub/.claude/skills/x/SKILL.md', 'x')
+  const servers = commitOn('main', '.mcp.json', '{}')
+  // The repo's HEAD moves its own settings on after the pull request left it.
+  write('.claude/settings.json', '{"env":{}}')
+  git(repo, 'commit', '-q', '-am', 'main moves on')
+  git(repo, 'switch', '-q', '--orphan', 'other')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'unrelated')
+  const unrelated = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'switch', '-q', 'main')
+
+  expect(configChanges(repo, code)).toEqual([])
+  expect(configChanges(repo, settings)).toEqual(['.claude/settings.json'])
+  expect(configChanges(repo, upper)).toEqual(['.Claude/hooks.sh'])
+  expect(configChanges(repo, nested)).toEqual(['sub/.claude/skills/x/SKILL.md'])
+  expect(configChanges(repo, servers)).toEqual(['.mcp.json'])
+  expect(configChanges(repo, unrelated)).toBeNull()
 })
 
 test("a repo task's branch starts at its --from commit, else the earlier task's branch, else the repo's HEAD", () => {

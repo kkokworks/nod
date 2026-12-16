@@ -49,12 +49,17 @@ export async function ownStart(
 
 // What `nod add --from <ref>` records as the commit the task's branch starts at: `resolved`, git's
 // answer for ref in the repo, null when ref names no commit there. Null without --from. Refused
-// without a repo, and with --after, whose earlier task's branch is a start of its own.
+// without a repo, and with --after, whose earlier task's branch is a start of its own. Refused too
+// when `config`, the files of Claude Code's project settings that commit changed since the repo's
+// HEAD (configChanges; null when git cannot tell), has any: nod makes the worktree outside the
+// worker's sandbox, which keeps a worker from writing them, and the hooks and servers they name would
+// run outside it as the worker's Claude Code starts.
 export function fromCommit(
   ref: string | undefined,
   repo: string | null,
   after: number[],
   resolved: string | null,
+  config: string[] | null,
 ): string | null {
   if (ref === undefined) return null
   if (repo === null) throw new Error('--from needs --repo')
@@ -64,7 +69,41 @@ export function fromCommit(
     )
   }
   if (resolved === null) throw new Error(`--from ${ref} names no commit in ${repo}`)
+  if (config === null) {
+    throw new Error(
+      `--from ${ref}: cannot tell what ${resolved} changes since ${repo}'s HEAD, with which it shares no history`,
+    )
+  }
+  if (config.length > 0) {
+    throw new Error(
+      `--from ${ref}: ${resolved} changes Claude Code's project settings since ${repo}'s HEAD (${config.join(', ')}), whose hooks and servers a worker's Claude Code would run outside its sandbox as it starts. If you trust them, check that commit out in ${repo} yourself and add the task without --from.`,
+    )
+  }
   return resolved
+}
+
+// Where Claude Code reads a project's settings, hooks, skills, agents and MCP servers, at any depth
+// and in any case (macOS reads `.Claude` as `.claude`).
+const CLAUDE_CONFIG = [':(icase,glob)**/.claude/**', ':(icase,glob)**/.mcp.json']
+
+// The files under CLAUDE_CONFIG that `commit` changed since it left `repo`'s HEAD: what its own
+// history brings, not what HEAD changed since. Null when git cannot tell, as with no history in
+// common.
+export function configChanges(repo: string, commit: string): string[] | null {
+  const { exitCode, stdout } = Bun.spawnSync([
+    'git',
+    '-C',
+    repo,
+    'diff',
+    '--name-only',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    `HEAD...${commit}`,
+    '--',
+    ...CLAUDE_CONFIG,
+  ])
+  return exitCode === 0 ? stdout.toString().split('\n').filter(Boolean) : null
 }
 
 // The commit `ref` names in `repo`, or null for none: a ref that is no commit (a tree) or that

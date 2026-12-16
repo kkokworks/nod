@@ -43,6 +43,19 @@ test('v18 leaves the tasks before it without a root session', () => {
   expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
 })
 
+test('v42 leaves the repo tasks of a v41 ledger starting where they always did, at no --from commit', () => {
+  const home = freshHome()
+  const old = new Database(join(home, 'nod.db'), { create: true, strict: true })
+  for (const sql of MIGRATIONS.slice(0, 41)) old.exec(sql)
+  old.exec(`pragma user_version = 41;
+    insert into tasks (id, brief, repo, branch, created_at) values (1, 'x', '/r', 'feat/x', 'at')`)
+  old.close()
+
+  const ledger = new Ledger(home)
+  expect(ledger.get(1)).toMatchObject({ brief: 'x', branch: 'feat/x', fromCommit: null })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+})
+
 test('v23 gives a ledger of v22 project sessions, none yet, and leaves its projects as they were', () => {
   const home = freshHome()
   const old = new Database(join(home, 'nod.db'), { create: true, strict: true })

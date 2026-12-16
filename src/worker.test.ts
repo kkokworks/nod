@@ -27,7 +27,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { FakeTerminals } from '../test/fake-terminals'
+import { FakeTerminals, OWNER } from '../test/fake-terminals'
 import { huskyHooks, marking } from '../test/git-commands'
 import { projectFolder, tempFolder } from '../test/projects'
 import { git } from '../test/remote'
@@ -1752,27 +1752,35 @@ it('a repo task whose submodules cannot be filled leaves no worktree or branch b
   expect(first?.error).toStartWith('submodule lib from ')
 })
 
-test('a repo task added with --from works on a branch made at that commit, which its worker and its review read as the start', async () => {
+test('nod add --from works on a branch made at the commit its ref names then, which its worker and its review read as the start', async () => {
   const repo = newRepo()
-  // A pull request's commit, fetched onto no branch, off the default branch.
+  // A pull request's commit, fetched to a ref off the default branch.
   git(repo, 'switch', '-q', '-c', 'pr')
   commit(repo, 'pr.txt')
   const pr = git(repo, 'rev-parse', 'HEAD')
   git(repo, 'switch', '-q', '-')
-  git(repo, 'branch', '-q', '-D', 'pr')
   publish(repo)
-  const id = ledger.add({
-    brief: 'review the pr',
-    repo,
-    branch: 'review/pr',
-    fromCommit: pr,
-    checkCmd: null,
-    model: null,
-    after: [],
-    issue: null,
+  // From a shell, with the terminals of this test, as a process its fake terminals run has them.
+  const {
+    CLAUDECODE: _,
+    CLAUDE_CODE_SESSION_ID: __,
+    CLAUDE_CODE_MESSAGING_SOCKET: ___,
+    NOD_TASK: ____,
+    NOD_ACTOR: _____,
+    ...shell
+  } = process.env
+  const preload = resolve(import.meta.dir, '../test/fake-terminals-preload.ts')
+  const cli = resolve(import.meta.dir, 'cli.ts')
+  const args = ['review the pr', '--repo', repo, '--branch', 'review/pr', '--from', 'pr']
+  const added = Bun.spawn([process.execPath, cli, 'add', ...args], {
+    env: { ...shell, BUN_OPTIONS: `--preload ${preload}`, [OWNER]: String(process.pid) },
+    stdout: 'pipe',
+    stderr: 'pipe',
   })
-
-  await startTask(ledger, home, terminals, id)
+  const id = Number((await new Response(added.stdout).text()).trim())
+  expect(await added.exited).toBe(0)
+  // The commit, not the ref: one that moves later does not move where a resume starts it.
+  expect(ledger.get(id).fromCommit).toBe(pr)
   await reaches(id, 'succeeded')
 
   const cwd = workspaceOf(home, ledger.get(id))
