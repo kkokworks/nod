@@ -2751,10 +2751,23 @@ export async function restore(ledger: Ledger, home: string, taskId: number): Pro
       // First, so a rebuild that fails partway, its folder made, still tells the next message.
       mkdirSync(join(home, 'work'), { recursive: true })
       writeFileSync(rebuiltFile(home, taskId), '')
-      await rebuildWorktree(task.repo, branchOf(task), task.workspace, task.head)
+      await rebuildWorktree(task.repo, branchOf(task), task.workspace, task.head, task.fromCommit)
     }
   }
   ledger.uncollected(taskId)
+}
+
+// Where a branch gone with its worktree is made again from, the first there is: the head gc
+// recorded, the remote's branch, then the default branch; for a task started at a commit (--from),
+// that commit instead, as the default branch never got what such a branch holds, a pull request it
+// reviewed say.
+export function rebuildFrom(
+  head: string | null,
+  branch: string,
+  fromCommit: string | null,
+): string[] {
+  const refs = [head, `refs/remotes/origin/${branch}`, fromCommit ?? 'refs/remotes/origin/HEAD']
+  return refs.filter((r) => r !== null)
 }
 
 async function rebuildWorktree(
@@ -2762,14 +2775,16 @@ async function rebuildWorktree(
   branch: string,
   cwd: string,
   head: string | null,
+  fromCommit: string | null,
 ): Promise<void> {
   const has = (ref: string): boolean => hasRef(repo, `${ref}^{commit}`)
   const from = (): string => {
-    const ref = [head, `refs/remotes/origin/${branch}`, 'refs/remotes/origin/HEAD'].find(
-      (r): r is string => r !== null && has(r),
-    )
+    const ref = rebuildFrom(head, branch, fromCommit).find(has)
     if (ref === undefined) {
-      throw new Error(`nothing to rebuild ${branch} from in ${repo}: no branch, commit or remote`)
+      const gone = fromCommit === null ? '' : `, nor the commit --from named, ${fromCommit}`
+      throw new Error(
+        `nothing to rebuild ${branch} from in ${repo}: no branch, commit or remote${gone}`,
+      )
     }
     return ref
   }
@@ -2789,13 +2804,10 @@ async function rebuildWorktree(
 async function initSubmodules(repo: string, worktree: string): Promise<void> {
   if (!existsSync(join(worktree, '.gitmodules'))) return
   const paths = await spawn(
-    ['git', 'config', '-f', '.gitmodules', '--get-regexp', String.raw`^submodule\..*\.path$`],
+    ['git', 'config', '-z', '-f', '.gitmodules', '--get-regexp', String.raw`^submodule\..*\.path$`],
     worktree,
   )
-  for (const line of paths.stdout.trim().split('\n').filter(Boolean)) {
-    const [key, path] = line.split(' ')
-    if (key === undefined || path === undefined) throw new Error(`unexpected .gitmodules: ${line}`)
-    const name = key.slice('submodule.'.length, -'.path'.length)
+  for (const { name, path } of submodulesOf(paths.stdout)) {
     const { code, output } = await spawn([
       'git',
       '-C',
@@ -2813,15 +2825,46 @@ async function initSubmodules(repo: string, worktree: string): Promise<void> {
     if (code !== 0) {
       const from = join(repo, path)
       const lacks = await lackedCommit(worktree, path, from)
-      const fix =
-        lacks === null
-          ? `so check that out first: git -C ${quote(repo)} submodule update --init ${quote(path)}`
-          : `which lacks the commit ${lacks} this branch has it at, so fetch that there first: git -C ${quote(from)} fetch origin ${lacks}`
       throw new Error(
-        `submodule ${path} from ${repo} failed: ${output.trim()}\nnod fills it from the repo's own checkout of it, ${fix}`,
+        `submodule ${path} from ${repo} failed: ${output.trim()}\nnod fills it from the repo's own checkout of it, ${submoduleFix(repo, path, existsSync(from), lacks)}`,
       )
     }
   }
+}
+
+// The submodules in `listing`, git config -z --get-regexp's of .gitmodules' paths: each entry is
+// its key, a newline, and its value, as names and paths may hold spaces.
+export function submodulesOf(listing: string): { name: string; path: string }[] {
+  return listing
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => {
+      const at = entry.indexOf('\n')
+      if (at < 0) throw new Error(`unexpected .gitmodules: ${entry}`)
+      const name = entry.slice('submodule.'.length, at - '.path'.length)
+      // git reads `-c` up to the first `=` as the key, so a name with one, which the branch chose,
+      // would set any setting of a submodule, its update command among them, outside the sandbox.
+      if (name.includes('=')) throw new Error(`unexpected .gitmodules: a submodule named ${name}`)
+      return { name, path: entry.slice(at + 1) }
+    })
+}
+
+// What to do once filling submodule `path` from `repo`'s checkout of it failed. `folder`: whether
+// the repo has one at `path`: none when the branch added or moved it, and checking out the repo's
+// own submodules makes none there. `lacks`: the commit the branch has it at, when that checkout
+// lacks it.
+export function submoduleFix(
+  repo: string,
+  path: string,
+  folder: boolean,
+  lacks: string | null,
+): string {
+  if (!folder)
+    return `which has none at ${path}, as this branch adds or moves it there, so nod cannot fill it`
+  if (lacks === null) {
+    return `so check that out first: git -C ${quote(repo)} submodule update --init ${quote(path)}`
+  }
+  return `which lacks the commit ${lacks} this branch has it at, so fetch that there first: git -C ${quote(join(repo, path))} fetch origin ${lacks}`
 }
 
 // The commit the worktree's HEAD has submodule `path` at, when the repo's checkout of it (`from`)

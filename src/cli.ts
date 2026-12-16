@@ -160,7 +160,8 @@ const USAGE = `usage:
                                    task's branch in the same repo, or with --from at the commit
                                    <ref> names in the repo now (fetch a pull request's commit
                                    first, so its reviewer needs no checkout); refused when that
-                                   commit changes .claude/ or .mcp.json since the repo's HEAD.
+                                   commit brings a .claude/ or .mcp.json that neither the repo's
+                                   HEAD nor its default branch has.
                                    --issue names the issue it works on, so ls, decisions and
                                    notify events show it. --todo delegates that todo to the
                                    task: it waits on the task, is a next action again if it is

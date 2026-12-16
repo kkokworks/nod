@@ -85,6 +85,7 @@ import {
   firstMessage,
   lostTurns,
   overdueWaits,
+  rebuildFrom,
   restart,
   restartDue,
   restartMark,
@@ -95,6 +96,8 @@ import {
   settle,
   startReady,
   startTask,
+  submoduleFix,
+  submodulesOf,
   tell,
   trustedBy,
   trustedFile,
@@ -1831,6 +1834,41 @@ it("a repo task added with --from at a commit whose submodule commit the repo's 
   await reaches(id, 'succeeded')
   expect(git(join(workspaceOf(home, ledger.get(id)), 'lib'), 'rev-parse', 'HEAD')).toBe(b)
 }, 30_000)
+
+test("the submodules a branch's .gitmodules names, spaces and all, and none whose name would set a setting of git's", () => {
+  expect(submodulesOf('')).toEqual([])
+  expect(submodulesOf('submodule.lib.path\nlib\0submodule.a b.c.path\nvendor/a b\0')).toEqual([
+    { name: 'lib', path: 'lib' },
+    { name: 'a b.c', path: 'vendor/a b' },
+  ])
+  // As a branch could name one, so that `-c submodule.<name>.url=…` sets its update command.
+  expect(() => submodulesOf('submodule.x.update=!touch y;#.path\nlib\0')).toThrow(
+    'unexpected .gitmodules: a submodule named x.update=!touch y;#',
+  )
+  expect(() => submodulesOf('submodule.lib.path\0')).toThrow('unexpected .gitmodules: ')
+})
+
+test('a submodule nod cannot fill says what to do: fetch the commit its checkout lacks, check it out, or nothing, as the branch adds it', () => {
+  expect(submoduleFix('/r', 'lib', true, 'b'.repeat(40))).toBe(
+    `which lacks the commit ${'b'.repeat(40)} this branch has it at, so fetch that there first: git -C ${quote('/r/lib')} fetch origin ${'b'.repeat(40)}`,
+  )
+  expect(submoduleFix('/r', 'lib', true, null)).toBe(
+    `so check that out first: git -C ${quote('/r')} submodule update --init ${quote('lib')}`,
+  )
+  expect(submoduleFix('/r', 'new', false, null)).toBe(
+    'which has none at new, as this branch adds or moves it there, so nod cannot fill it',
+  )
+})
+
+test('a branch gone with its worktree is made again from its head, its remote branch, then the default branch, or for one started with --from, that commit', () => {
+  const from = 'c'.repeat(40)
+  expect(rebuildFrom('h', 'b', null)).toEqual([
+    'h',
+    'refs/remotes/origin/b',
+    'refs/remotes/origin/HEAD',
+  ])
+  expect(rebuildFrom(null, 'b', from)).toEqual(['refs/remotes/origin/b', from])
+})
 
 test('a repo task whose folder is taken leaves no branch of its own behind, and keeps one that was there', async () => {
   const repo = newRepo()

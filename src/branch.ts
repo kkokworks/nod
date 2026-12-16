@@ -76,34 +76,45 @@ export function fromCommit(
   }
   if (config.length > 0) {
     throw new Error(
-      `--from ${ref}: ${resolved} changes Claude Code's project settings since ${repo}'s HEAD (${config.join(', ')}), whose hooks and servers a worker's Claude Code would run outside its sandbox as it starts. If you trust them, check that commit out in ${repo} yourself and add the task without --from.`,
+      `--from ${ref}: ${resolved} brings Claude Code project settings that neither ${repo}'s HEAD nor its default branch has, or links to them (${config.join(', ')}), whose hooks and servers a worker's Claude Code would run outside its sandbox as it starts. If you trust them, check that commit out in ${repo} yourself and add the task without --from.`,
     )
   }
   return resolved
 }
 
-// Where Claude Code reads a project's settings, hooks, skills, agents and MCP servers, at any depth
-// and in any case (macOS reads `.Claude` as `.claude`).
-const CLAUDE_CONFIG = [':(icase,glob)**/.claude/**', ':(icase,glob)**/.mcp.json']
+// Whether Claude Code reads `path` for a project's settings, hooks, skills, agents or MCP servers: a
+// `.claude` folder and all in it, or `.mcp.json`, at any depth and in any case (macOS reads `.Claude`
+// as `.claude`).
+export function claudeConfig(path: string): boolean {
+  const parts = path.toLowerCase().split('/')
+  return parts.includes('.claude') || parts.at(-1) === '.mcp.json'
+}
 
-// The files under CLAUDE_CONFIG that `commit` changed since it left `repo`'s HEAD: what its own
-// history brings, not what HEAD changed since. Null when git cannot tell, as with no history in
-// common.
+// The files Claude Code reads (claudeConfig) that `commit`'s own history changed: since it left the
+// repo's HEAD and since it left the default branch, as last fetched, so what either of those has is
+// not counted as the commit's. And each such path the commit has as a link, to a file or a repo
+// git cannot say is unchanged. Null when git cannot tell, as with no history in common.
+// ponytail: lists the commit's whole tree; fine to a million files or so.
 export function configChanges(repo: string, commit: string): string[] | null {
-  const { exitCode, stdout } = Bun.spawnSync([
-    'git',
-    '-C',
-    repo,
-    'diff',
-    '--name-only',
-    '--no-renames',
-    '--no-ext-diff',
-    '--no-textconv',
-    `HEAD...${commit}`,
-    '--',
-    ...CLAUDE_CONFIG,
-  ])
-  return exitCode === 0 ? stdout.toString().split('\n').filter(Boolean) : null
+  const git = (...args: string[]): string[] | null => {
+    const r = Bun.spawnSync(['git', '-C', repo, ...args])
+    return r.exitCode === 0 ? r.stdout.toString().split('\0').filter(Boolean) : null
+  }
+  const since = (base: string) =>
+    git('diff', '-z', '--name-only', '--no-renames', '--no-ext-diff', `${base}...${commit}`)
+  const diffs = [since('HEAD'), since('refs/remotes/origin/HEAD')].filter((d) => d !== null)
+  const tree = git('ls-tree', '-r', '-t', '-z', commit)
+  const [first, ...more] = diffs
+  if (first === undefined || tree === null) return null
+  const links = tree.flatMap((entry) => {
+    const [meta = '', path = ''] = entry.split('\t')
+    const link = meta.startsWith('120000 ') || meta.startsWith('160000 ')
+    return link && claudeConfig(path) ? [path] : []
+  })
+  const changed = first.filter(
+    (p) => claudeConfig(p) && !links.includes(p) && more.every((d) => d.includes(p)),
+  )
+  return [...changed, ...links.map((p) => `${p} (a link)`)]
 }
 
 // The commit `ref` names in `repo`, or null for none: a ref that is no commit (a tree) or that

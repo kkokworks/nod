@@ -246,6 +246,13 @@ async function landTask(
     ledger.setLanding(task.id, { stopped: 'nothing to land: its branch has no commits of its own' })
     return 'nothing to land'
   }
+  // Started at a commit (--from) the default branch has not got, a pull request's say: what lands
+  // is its own commits, and that commit's would stay behind.
+  if (task.fromCommit !== null && !landed(task.repo, task.fromCommit)) {
+    return ask(
+      `Its branch starts at ${task.fromCommit} (nod add --from), which origin/${tip.branch} has not got: landing it would move only its own commits there, without that commit's. Land it yourself, where that commit came from say, and answer no; answer yes once origin/${tip.branch} has it.`,
+    )
+  }
   const status = await worktreeStatus(ws)
   if (status.code !== 0) {
     throw new Error(`git status failed: ${status.output.trim().slice(-OUTPUT_LIMIT)}`)

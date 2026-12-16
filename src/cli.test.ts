@@ -2017,7 +2017,7 @@ test('add refuses repo work without a valid branch, or a --from that names no co
   git(repo, 'commit', '-q', '-m', 'hooks')
   git(repo, 'switch', '-q', '-')
   expect(await add(...onBranch, '--from', 'pr')).toContain(
-    "changes Claude Code's project settings since",
+    "'s HEAD nor its default branch has, or links to them (.claude/settings.json)",
   )
   expect(new Ledger(home).list()).toEqual([])
 })

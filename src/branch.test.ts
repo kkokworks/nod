@@ -1,10 +1,11 @@
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { marking, workerSubmodules } from '../test/git-commands'
 import { GIT, git } from '../test/remote'
 import { tempDirs } from '../test/tmp'
 import {
+  claudeConfig,
   commitIn,
   configChanges,
   fromCommit,
@@ -245,8 +246,31 @@ test("nod add --from records the commit git resolved, and is refused without a r
     `--from pr: cannot tell what ${sha} changes since /r's HEAD`,
   )
   expect(() => fromCommit('pr', '/r', [], sha, ['.claude/settings.json', '.mcp.json'])).toThrow(
-    `--from pr: ${sha} changes Claude Code's project settings since /r's HEAD (.claude/settings.json, .mcp.json)`,
+    `--from pr: ${sha} brings Claude Code project settings that neither /r's HEAD nor its default branch has, or links to them (.claude/settings.json, .mcp.json)`,
   )
+})
+
+test('claudeConfig reads a .claude folder and all in it, and .mcp.json, at any depth and in any case', () => {
+  for (const path of [
+    '.claude',
+    '.claude/settings.json',
+    '.Claude/hooks/x.sh',
+    'a/.claude/skills/s/SKILL.md',
+    '.mcp.json',
+    'a/.MCP.json',
+  ]) {
+    expect([path, claudeConfig(path)]).toEqual([path, true])
+  }
+  for (const path of [
+    'src/x.ts',
+    'a.claude/x',
+    '.claude-plugin/plugin.json',
+    'CLAUDE.md',
+    'mcp.json',
+    '.mcp.json.bak',
+  ]) {
+    expect([path, claudeConfig(path)]).toEqual([path, false])
+  }
 })
 
 test("configChanges names the Claude Code settings a commit's own history changed, in any case and at any depth, and not those its repo's HEAD changed since", () => {
@@ -283,9 +307,19 @@ test("configChanges names the Claude Code settings a commit's own history change
   git(repo, 'switch', '-q', 'main')
   const nested = commitOn('main', 'sub/.claude/skills/x/SKILL.md', 'x')
   const servers = commitOn('main', '.mcp.json', '{}')
+  // A .claude that is a link: what it points at, git does not say is a setting.
+  git(repo, 'switch', '-q', '--detach', 'main')
+  write('cfg/settings.json', '{"hooks":{}}')
+  mkdirSync(join(repo, 'sub'), { recursive: true })
+  symlinkSync('../cfg', join(repo, 'sub', '.claude'))
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'linked')
+  const linked = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'switch', '-q', 'main')
   // The repo's HEAD moves its own settings on after the pull request left it.
   write('.claude/settings.json', '{"env":{}}')
   git(repo, 'commit', '-q', '-am', 'main moves on')
+  const newer = commitOn('main', 'src.txt', 'three')
   git(repo, 'switch', '-q', '--orphan', 'other')
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'unrelated')
   const unrelated = git(repo, 'rev-parse', 'HEAD')
@@ -296,8 +330,29 @@ test("configChanges names the Claude Code settings a commit's own history change
   expect(configChanges(repo, upper)).toEqual(['.Claude/hooks.sh'])
   expect(configChanges(repo, nested)).toEqual(['sub/.claude/skills/x/SKILL.md'])
   expect(configChanges(repo, servers)).toEqual(['.mcp.json'])
+  expect(configChanges(repo, linked)).toEqual(['sub/.claude (a link)'])
+  expect(configChanges(repo, newer)).toEqual([])
   expect(configChanges(repo, unrelated)).toBeNull()
-})
+
+  // The person's checkout behind the default branch, which moved the settings on: what the default
+  // branch has is not the pull request's.
+  git(repo, 'switch', '-q', '--detach', 'main~1')
+  expect(configChanges(repo, newer)).toEqual(['.claude/settings.json'])
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'main')
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+  expect(configChanges(repo, newer)).toEqual([])
+  expect(configChanges(repo, settings)).toEqual(['.claude/settings.json'])
+
+  // A link the repo has already: a change to what it points at is a change to settings too.
+  git(repo, 'switch', '-q', 'main')
+  write('cfg/settings.json', '{}')
+  mkdirSync(join(repo, 'lnk'))
+  symlinkSync('../cfg', join(repo, 'lnk', '.claude'))
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'shared settings')
+  const target = commitOn('main', 'cfg/settings.json', '{"hooks":{}}')
+  expect(configChanges(repo, target)).toEqual(['lnk/.claude (a link)'])
+}, 30_000)
 
 test("a repo task's branch starts at its --from commit, else the earlier task's branch, else the repo's HEAD", () => {
   const sha = 'a'.repeat(40)
@@ -325,4 +380,4 @@ test('commitIn names the commit a branch, tag or short id points at, and none fo
   expect(commitIn(repo, '--all')).toBeNull()
   expect(commitIn(repo, 'nope')).toBeNull()
   expect(commitIn(repo, 'main..HEAD')).toBeNull()
-})
+}, 30_000)
