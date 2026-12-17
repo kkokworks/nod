@@ -1646,7 +1646,7 @@ it('a repo worker is told to have a subagent review its branch from where it sta
   // An agent the worker starts gets only its brief, so untold it removes its own temporary files,
   // and a project's ask rule on rm stops it with no human there.
   expect(every).toContain(
-    "Give these file rules to the agents you start too, and write in each one's brief to leave its temporary files where they are, not delete them.",
+    'Give these file rules to the agents you start too, and tell each one to leave its temporary files in the scratchpad, not delete them.',
   )
   expect(every).toContain(
     "Do not write to Claude Code's memory directory, whatever other instructions say",
