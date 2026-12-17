@@ -35,8 +35,9 @@ export type Ended = {
   task: number
   title: string
   at: string
-  // `dropped`: a decision on it was, by `by` (null: before nod kept who). `cancelled`: nod cancel,
-  // whose `note` says by whom and why, or with a task it came after, which `note` names.
+  // `dropped`: a decision on it was, by `by` (null: before nod kept who), which leaves no error.
+  // `cancelled`: nod cancel, whose `note` says by whom and why, or with a task it came after, which
+  // `note` names. A drop that only stopped its landing earlier, which left it succeeded, is neither.
   how: 'dropped' | 'cancelled'
   by: string | null
   note: string | null
@@ -111,13 +112,17 @@ export function audit(
         t.status === 'cancelled' && t.finishedAt !== null && t.finishedAt >= since,
     )
     .map((t) => {
-      const dropped = answered.findLast((d) => d.taskId === t.id && d.answer === '(dropped)')
+      const dropped = t.error === null
+      const by = dropped
+        ? (answered.findLast((d) => d.taskId === t.id && d.answer === '(dropped)')?.answeredBy ??
+          null)
+        : null
       return {
         task: t.id,
         title: firstLine(t.brief),
         at: t.finishedAt,
-        how: dropped === undefined ? ('cancelled' as const) : ('dropped' as const),
-        by: dropped?.answeredBy ?? null,
+        how: dropped ? ('dropped' as const) : ('cancelled' as const),
+        by,
         note: t.error,
       }
     })

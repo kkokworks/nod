@@ -98,6 +98,8 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
   // turn is the root session's to go on with.
   const stuckByClaude = decision(16, 'stuck', 1, 0.5, 'claude:cccc3333')
   const interruptedByWorker = decision(16, 'interrupted', 1, 0.5, 'worker:4', 'carry on')
+  // Its landing stopped by a drop, which left it succeeded, then cancelled.
+  const landingStopped = decision(18, 'land', 2, 1.5, 'human', '(dropped)')
   // Half a second over two hours.
   const halfSecondOver = {
     ...decision(17, 'permission', 4, 2, 'human'),
@@ -123,6 +125,7 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
     beforeStart,
     stuckByClaude,
     interruptedByWorker,
+    landingStopped,
     halfSecondOver,
   ]
   const tasks = [
@@ -136,6 +139,7 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
       finishedAt: at(2),
       error: 'task n10 it waits for was cancelled',
     }),
+    task(18, { status: 'cancelled', finishedAt: at(1), error: 'cancelled by claude:aaaa1111' }),
   ]
 
   const found = audit(decisions, tasks, NOW, 1)
@@ -200,13 +204,21 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
       by: null,
       note: 'task n10 it waits for was cancelled',
     },
+    {
+      task: 18,
+      title: 'Task 18',
+      at: at(1),
+      how: 'cancelled',
+      by: null,
+      note: 'cancelled by claude:aaaa1111',
+    },
   ])
 
   // Two days take in what one day leaves out, before the period.
   const two = audit(decisions, tasks, NOW, 2)
   expect(two.agentAnswers.map((x) => x.decision)).toContain(yesterday.id)
   expect(two.agentAnswers.map((x) => x.decision)).toContain(beforeStart.id)
-  expect(two.ended.map((x) => x.task)).toEqual([9, 10, 11, 13, 15])
+  expect(two.ended.map((x) => x.task)).toEqual([9, 10, 11, 13, 15, 18])
 })
 
 test('nod audit prints each group that has anything, the question and the answer each on a line of their own, control characters as spaces, or one line for none', () => {

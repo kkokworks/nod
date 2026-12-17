@@ -141,9 +141,9 @@ const USAGE = `usage:
                                    trust, stuck, rule, land) that a Claude session or a worker
                                    answered; those the root session answers itself (question,
                                    check_failed, interrupted) that a session or a worker
-                                   answered, with the question's and the answer's first lines; those that waited over 2 hours,
-                                   and every one open now, with how long; the tasks dropped or
-                                   cancelled. One line when there is none. Each decision records
+                                   answered, with the question's and the answer's first lines;
+                                   those that waited over 2 hours, and every one open now, with
+                                   how long; the tasks dropped or cancelled. One line when there is none. Each decision records
                                    who answered or closed it as a todo's change does: human,
                                    claude:<session>, worker:<n>, $NOD_ACTOR (the web screen's
                                    human:ui), or nod for one nod closed itself (a turn that went

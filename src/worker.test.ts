@@ -388,7 +388,9 @@ test("a question on a task with a check says an answer leaves it as it is, so a 
   )
   // nod check n<id> '' before the answer: the answer's turn ends with no check, not three of `false`.
   ledger.setCheck(id, null, 'human')
-  await answer(ledger, home, terminals, decision.id, 'take it as it is', 'human')
+  // Answered by a Claude session, as nod d<n> records it (nod audit).
+  await answer(ledger, home, terminals, decision.id, 'take it as it is', 'claude:aaaa1111')
+  expect(ledger.decision(decision.id).answeredBy).toBe('claude:aaaa1111')
   await reaches(id, 'succeeded')
   expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult])).toEqual([
     ['start', null],
@@ -5945,7 +5947,8 @@ it('a turn that ends after its retrospective did changes nothing of what became 
   await stopped('added-session', 'NOD: done | rule A')
   const rule = ledger.decisions(added.retro)[0]
   if (rule === undefined) throw new Error('no rule decision')
-  await answer(ledger, home, terminals, rule.id, 'yes', 'human')
+  await answer(ledger, home, terminals, rule.id, 'yes', 'human:ui')
+  expect(ledger.decision(rule.id).answeredBy).toBe('human:ui')
   await stopped('added-session', 'NOD: done | none')
   await stopped('added-session', 'NOD: done | rule C')
   expect(status(added.retro)).toBe('succeeded')
