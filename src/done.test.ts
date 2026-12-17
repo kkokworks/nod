@@ -299,7 +299,7 @@ test("a task that never started leaves the branch it was named for alone: it is 
     sessionId: 'session-first',
     prompt: 'first',
   })
-  ledger.drop(ledger.ask(first, attempt, 'question', 'go on?'))
+  ledger.drop(ledger.ask(first, attempt, 'question', 'go on?'), 'human')
   expect(ledger.get(queued).status).toBe('cancelled')
   // `worktree add -b` failed: the branch was already there.
   const taken = ledger.add(spec('taken', 'feat/theirs'))

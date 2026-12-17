@@ -235,11 +235,11 @@ it("a task's asks run out until a person answers a decision on it, refused ones 
   expect(runsSpent(ledger, t.task.id)).toBe(true)
   // Closed by nod, and another task's: no person answered a decision on this one.
   const closed = ledger.ask(t.task.id, t.turn, 'question', 'go on?')
-  ledger.dismiss(closed, '(it went on without an answer)')
+  ledger.dismiss(closed, '(it went on without an answer)', 'nod')
   const other = taskIn(['ok=true'])
-  ledger.answer(ledger.ask(other.task.id, other.turn, 'question', 'go on?'), 'yes')
+  ledger.answer(ledger.ask(other.task.id, other.turn, 'question', 'go on?'), 'yes', 'human')
   expect(runsSpent(ledger, t.task.id)).toBe(true)
-  ledger.answer(ledger.ask(t.task.id, t.turn, 'question', 'more?'), 'yes')
+  ledger.answer(ledger.ask(t.task.id, t.turn, 'question', 'more?'), 'yes', 'human')
   expect(runsSpent(ledger, t.task.id)).toBe(false)
 })
 

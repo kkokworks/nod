@@ -425,7 +425,7 @@ test('a gate that fails asks the person, and dropping it stops landing while the
     Bun.spawnSync(['git', '-C', origin, 'rev-parse', '-q', '--verify', 'feat/g']).exitCode,
   ).toBe(1)
 
-  expect(await drop(ledger, home, Tmux.of(home), asked?.id ?? 0)).toBe('landing stopped')
+  expect(await drop(ledger, home, Tmux.of(home), asked?.id ?? 0, 'human')).toBe('landing stopped')
   expect(ledger.get(id).status).toBe('succeeded')
   expect(ledger.landing(id)?.stopped).toBe('dropped')
   expect(await land(ledger, home, Tmux.of(home), { send })).toEqual([])
@@ -1224,7 +1224,7 @@ test('dropping a question asked on a conflict undoes the rebase and stops landin
   await stops(id, 'Main says main, mine says mine.\nNOD: question | which one?')
   const asked = ledger.decisions(id).find((d) => d.answer === null)
   expect(asked?.reason).toBe('question')
-  expect(await drop(ledger, home, Tmux.of(home), asked?.id ?? 0)).toBe('landing stopped')
+  expect(await drop(ledger, home, Tmux.of(home), asked?.id ?? 0, 'human')).toBe('landing stopped')
   expect(rebasing(id)).toBe(false)
   expect(head(id)).toBe(before)
   expect(ledger.get(id).status).toBe('succeeded')
@@ -1256,7 +1256,7 @@ test('after a gate that failed, the words that answer it are no pull request tex
   if (asked === undefined) throw new Error('no decision')
   expect(ledger.landing(id)?.title).toBeNull()
   // The person's answer starts a turn, as deliver records it, or a tell would.
-  ledger.answer(asked.id, 'take Secret out')
+  ledger.answer(asked.id, 'take Secret out', 'human')
   ledger.startAttempt({
     taskId: id,
     kind: 'answer',

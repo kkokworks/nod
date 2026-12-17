@@ -76,7 +76,7 @@ test("the board's SQL counts running and waiting tasks, reads each card's curren
   ledger.ask(asking, attempt(asking), 'question', 'Closed question?')
   const later = ledger.openDecisions().at(-1)
   if (later === undefined) throw new Error('no decision')
-  ledger.dismiss(later.id, 'went on without it')
+  ledger.dismiss(later.id, 'went on without it', 'nod')
   // No todo: its title is its brief's first line.
   const failed = ledger.add(brief('Fix the build\nwith more words'))
   ledger.error(failed, 'boom')

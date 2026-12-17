@@ -94,7 +94,10 @@ test("each end of a project's task and each decision opened on one go once, in o
   turn(broke, 'needs_decision', 'tried')
   ledger.error(broke, 'the worktree is gone\nmore')
   const dropped = task('Drop me')
-  ledger.drop(ledger.ask(dropped, turn(dropped, 'needs_decision', 'stuck'), 'question', 'Go on?'))
+  ledger.drop(
+    ledger.ask(dropped, turn(dropped, 'needs_decision', 'stuck'), 'question', 'Go on?'),
+    'human',
+  )
   const asking = task('Pick a branch')
   turn(asking, 'succeeded', 'first try')
   ledger.ask(
@@ -346,7 +349,7 @@ test('work in no project waits while the orchestrator session is closed, and goe
   expect(sent).toEqual([])
   expect(ledger.unsentNotices()).toHaveLength(2)
 
-  ledger.dismiss(d, '(gone)')
+  ledger.dismiss(d, '(gone)', 'nod')
   await onInbox(ledger, { session_id: A, hook_event_name: 'SessionStart' }, '/socks/a', send)
   expect(sent).toHaveLength(1)
   expect(sent[0]).toMatchObject({ socket: '/socks/a', session_id: A })
@@ -1553,9 +1556,9 @@ test("a decision a person answers or drops goes to the project's latest session 
   // Claude session they run in (sessionFromEnv), or none in a shell.
   await answer(ledger, home, terminals, web, 'yes\r\nand tag it', 'human:ui')
   await answer(ledger, home, terminals, older, 'use main', 'claude:bbbb2222', B)
-  await drop(ledger, home, terminals, shell, null)
+  await drop(ledger, home, terminals, shell, 'human', null)
   await answer(ledger, home, terminals, latest, 'no', 'claude:aaaa1111', A)
-  await drop(ledger, home, terminals, droppedThere, A)
+  await drop(ledger, home, terminals, droppedThere, 'claude:aaaa1111', A)
   // Cut at 200 characters, the last an emoji, which JavaScript keeps as two code units.
   await answer(
     ledger,
@@ -1567,6 +1570,18 @@ test("a decision a person answers or drops goes to the project's latest session 
   )
   await answer(ledger, home, terminals, land, 'not now', 'human:ui')
   expect(answeredNotices(ledger)).toEqual([web, older, shell, long, land])
+  // Each keeps who answered or dropped it (nod audit), on a task that ended and on landing too.
+  expect(
+    [web, older, shell, latest, droppedThere, long, land].map((d) => ledger.decision(d).answeredBy),
+  ).toEqual([
+    'human:ui',
+    'claude:bbbb2222',
+    'human',
+    'claude:aaaa1111',
+    'claude:aaaa1111',
+    'human',
+    'human:ui',
+  ])
 
   // They wait for the session as any notice does, and go once it takes messages.
   todos.setSocket(A, '/socks/a')
@@ -1638,6 +1653,20 @@ test('nod d<n> and nod drop d<n> run in the project’s latest session, or by a 
   expect(ledger.decision(byWorker).answer).toBe('yes')
   expect(ledger.decision(droppedByWorker).answer).toBe('(dropped)')
   expect(answeredNotices(ledger)).toEqual([inOther, droppedInOlder, inShell])
+  // Each keeps who did it, as actorFromEnv names them (nod audit).
+  expect(
+    [inLatest, droppedInLatest, inOther, droppedInOlder, inShell, byWorker, droppedByWorker].map(
+      (d) => ledger.decision(d).answeredBy,
+    ),
+  ).toEqual([
+    'claude:aaaa1111',
+    'claude:aaaa1111',
+    'claude:cccc3333',
+    'claude:bbbb2222',
+    'human',
+    'worker:1',
+    'worker:1',
+  ])
 }, 30_000)
 
 test("a question the person answers by typing into the worker's terminal goes to the project's session; what nod closes itself does not", async () => {
@@ -1706,8 +1735,8 @@ test("a drop that ends a task or stops its landing, and a no to trust, which dro
   const landing = waiting('land')
   const trustedNot = waiting('trust')
   const trustedNotThere = waiting('trust')
-  expect(await drop(ledger, home, terminals, ended)).toBe('dropped')
-  expect(await drop(ledger, home, terminals, landing, B)).toBe('landing stopped')
+  expect(await drop(ledger, home, terminals, ended, 'human')).toBe('dropped')
+  expect(await drop(ledger, home, terminals, landing, 'claude:bbbb2222', B)).toBe('landing stopped')
   // Anything but yes to trust drops the task, as the person who said it.
   expect(await answer(ledger, home, terminals, trustedNot, 'no', 'human')).toBe(true)
   expect(await answer(ledger, home, terminals, trustedNotThere, 'no', 'claude:aaaa1111', A)).toBe(
@@ -1716,6 +1745,13 @@ test("a drop that ends a task or stops its landing, and a no to trust, which dro
   expect(ledger.decision(trustedNotThere).answer).toBe('(dropped)')
   // The dialogs closed with them, by nod, as nobody waits on them any more.
   expect(ledger.openDecisions()).toEqual([])
+  const by = (d: number) => [ledger.decision(d).answeredBy, ledger.decision(d + 1).answeredBy]
+  expect([ended, landing, trustedNot, trustedNotThere].map(by)).toEqual([
+    ['human', 'nod'],
+    ['claude:bbbb2222', 'nod'],
+    ['human', 'nod'],
+    ['claude:aaaa1111', 'nod'],
+  ])
   expect(answeredNotices(ledger)).toEqual([ended, landing, trustedNot])
 })
 
@@ -1921,7 +1957,7 @@ test("what a person answered goes where its decision went: to the project's sess
   await sendNotices(ledger, send)
   expect(where()).toEqual([[theirs, A, expect.stringContaining(`decision d${heard} question`)]])
   todos.setSocket(A, null)
-  ledger.answer(heard, 'main')
+  ledger.answer(heard, 'main', 'human')
   noticeAnswered(ledger, [ledger.decision(heard)], C)
   await sendNotices(ledger, send)
   expect(where()).toEqual([])
@@ -1941,9 +1977,9 @@ test("what a person answered goes where its decision went: to the project's sess
   expect(where()).toEqual([[mine, C, expect.stringContaining(`decision d${also} question`)]])
   await onInbox(ledger, { session_id: A, hook_event_name: 'SessionStart' }, theirs, send)
   expect(where()).toEqual([])
-  ledger.answer(told, 'v2')
+  ledger.answer(told, 'v2', 'human')
   noticeAnswered(ledger, [ledger.decision(told)], null)
-  ledger.answer(also, 'none')
+  ledger.answer(also, 'none', 'human')
   noticeAnswered(ledger, [ledger.decision(also)], A)
   await sendNotices(ledger, send)
   expect(where()).toEqual([
@@ -1965,7 +2001,7 @@ test("what a person answered goes where its decision went: to the project's sess
   rmSync(mine)
   writeFileSync(theirs, '')
   todos.setSocket(A, theirs)
-  ledger.answer(last, 'yes')
+  ledger.answer(last, 'yes', 'human')
   noticeAnswered(ledger, [ledger.decision(last)], null)
   await sendNotices(ledger, send)
   expect(where()).toEqual([

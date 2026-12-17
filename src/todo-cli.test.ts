@@ -1121,10 +1121,10 @@ test('nod search shows the one match as its own command does, and lists several 
   expect(await ok('search', 'd1')).toEqual(await ok())
 
   // Decision 2 alone has the number 2: shown as `nod` lists it, or with its answer once it has one.
-  ledger.answer(1, 'a bar')
+  ledger.answer(1, 'a bar', 'human')
   ask('And the colour?')
   expect(await ok('search', '2')).toEqual(await ok())
-  ledger.answer(2, 'blue')
+  ledger.answer(2, 'blue', 'human')
   expect(await ok('search', '2')).toEqual([
     'd2  question  (task n1 t1: Draft the report with the numbers)',
     '  And the colour?',

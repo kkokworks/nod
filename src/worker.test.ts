@@ -388,7 +388,9 @@ test("a question on a task with a check says an answer leaves it as it is, so a 
   )
   // nod check n<id> '' before the answer: the answer's turn ends with no check, not three of `false`.
   ledger.setCheck(id, null, 'human')
-  await answer(ledger, home, terminals, decision.id, 'take it as it is', 'human')
+  // Answered by a Claude session, as nod d<n> records it (nod audit).
+  await answer(ledger, home, terminals, decision.id, 'take it as it is', 'claude:aaaa1111')
+  expect(ledger.decision(decision.id).answeredBy).toBe('claude:aaaa1111')
   await reaches(id, 'succeeded')
   expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult])).toEqual([
     ['start', null],
@@ -664,7 +666,7 @@ test('a prompt nod is sure of it allows itself, with no decision, and records it
 test('dropping a decision cancels the task and closes its session', async () => {
   const id = await add('ask-first')
   const decision = await until(() => ledger.decisions(id)[0])
-  await drop(ledger, home, terminals, decision.id)
+  await drop(ledger, home, terminals, decision.id, 'human')
   expect(status(id)).toBe('cancelled')
   expect(terminals.alive(sessionName(id))).toBe(false)
 })
@@ -680,6 +682,7 @@ test('dropping a decision of a turn still running closes that turn with the sess
     home,
     terminals,
     ledger.ask(id, turn.id, 'permission', 'Claude needs your permission'),
+    'human',
   )
   expect(status(id)).toBe('cancelled')
   expect(ledger.attempts(id).map((a) => [a.kind, a.outcome, a.error])).toEqual([
@@ -1085,7 +1088,7 @@ test('the tick leaves the terminal of a finished task a person is attached to, o
   expect(await close()).toEqual([])
   expect(terminals.alive(name)).toBe(true)
 
-  ledger.dismiss(asked, 'test')
+  ledger.dismiss(asked, 'test', 'nod')
   expect(await close()).toEqual([id])
 })
 
@@ -2344,9 +2347,9 @@ it("a repo's trust goes by the answer the person gave last, not the decision ope
   const [older, newer] = [askTrust(repo), askTrust(repo)]
   try {
     setSystemTime(new Date('2026-01-01T00:00:00Z'))
-    ledger.answer(newer, 'yes')
+    ledger.answer(newer, 'yes', 'human')
     setSystemTime(new Date('2026-01-01T00:01:00Z'))
-    ledger.drop(older)
+    ledger.drop(older, 'human')
   } finally {
     setSystemTime()
   }
@@ -2358,18 +2361,18 @@ it('a yes for a task given a worktree counts for the repo it belongs to', () => 
   const worktree = join(tmp.make('nod-worktree-'), 'wt')
   git(repo, 'worktree', 'add', '-q', '-b', 'side', worktree)
   const yes = askTrust(worktree)
-  ledger.answer(yes, 'yes')
+  ledger.answer(yes, 'yes', 'human')
   expect(trustedBy(ledger, repo)?.id).toBe(yes)
 })
 
 it('a no for a worktree removed since counts as a no for its repo', () => {
   const repo = newRepo()
   const yes = askTrust(repo)
-  ledger.answer(yes, 'yes')
+  ledger.answer(yes, 'yes', 'human')
   expect(trustedBy(ledger, repo)?.id).toBe(yes)
   const worktree = join(tmp.make('nod-worktree-'), 'wt')
   git(repo, 'worktree', 'add', '-q', '-b', 'side', worktree)
-  ledger.drop(askTrust(worktree))
+  ledger.drop(askTrust(worktree), 'human')
   git(repo, 'worktree', 'remove', worktree)
   expect(trustedBy(ledger, repo)).toBeNull()
 })
@@ -2500,7 +2503,7 @@ test('notify hears every turn of a task', async () => {
   const second = await until(() => ledger.decisions(dropped)[0])
   // Heard before the drop: closing its terminal ends the Stop hook that tells of it, with the hook.
   await until(() => heard().some(([event, id]) => event === 'decision' && id === dropped))
-  await drop(ledger, home, terminals, second.id)
+  await drop(ledger, home, terminals, second.id, 'human')
   await until(() => heard().length === 6)
   expect(heard()).toContainEqual(['answered', scheduled])
   expect(heard()).toContainEqual(['succeeded', scheduled])
@@ -2595,7 +2598,7 @@ test('dropping a task that gave up starts a retrospective, and declining its rul
   const id = await add('give-up')
   const decision = await until(() => ledger.decisions(id)[0])
   expect(decision.reason).toBe('question')
-  await drop(ledger, home, terminals, decision.id)
+  await drop(ledger, home, terminals, decision.id, 'human')
   const retro = retroTask(id)
   if (retro === undefined) throw new Error('no retrospective')
 
@@ -3580,7 +3583,7 @@ test("a delegated todo waits through its task's decision, is done when it succee
   const after = delegated(todos, 'Then this', 'after it', [gaveUp.task])
   await startTask(ledger, home, terminals, gaveUp.task)
   const failed = await until(() => ledger.decisions(gaveUp.task)[0])
-  await drop(ledger, home, terminals, failed.id)
+  await drop(ledger, home, terminals, failed.id, 'human')
   expect(status(after.task)).toBe('cancelled')
   expect([todos.get(gaveUp.todo).status, todos.get(after.todo).status]).toEqual(['next', 'next'])
 })
@@ -3772,7 +3775,7 @@ it('with no command in the repo, a NOD: run line is words, as before', async () 
   expect(ledger.decisions(id).map((d) => d.question)).toEqual(['Blocked.\nNOD: run | touch'])
   expect(workerPrompt(ledger, ledger.get(id))).not.toContain('NOD: run')
   // After a check sent it back, the check decides.
-  ledger.answer(ledger.decisions(id)[0]?.id ?? 0, 'yes')
+  ledger.answer(ledger.decisions(id)[0]?.id ?? 0, 'yes', 'human')
   commit(cwd, 'a.txt')
   expect(await stoppedAgain('no-runs', 'NOD: run | touch')).toBeNull()
   expect(status(id)).toBe('succeeded')
@@ -3824,7 +3827,7 @@ it('past what nod runs without a person it asks them, and an answer lets the wor
   expect(decision?.question).toBe(
     `May its worker have nod run its repo's commands ${MAX_RUNS} more times? It asks for another run, and nod has answered ${MAX_RUNS} such asks since a person last answered a decision on it. Answer yes, or how it should go on instead, to this decision: a nod tell or words typed into its terminal leave the count as it is.\nOnce more.\nNOD: run | ok`,
   )
-  ledger.answer(decision?.id ?? 0, 'yes')
+  ledger.answer(decision?.id ?? 0, 'yes', 'human')
   expect(await stopped('spent', 'NOD: run | ok')).toContain('exit code 0')
 })
 
@@ -5246,7 +5249,7 @@ it('a message kept for a task that ends before it starts reaches the person once
   const asked = ledger.ask(before, turn.id, 'question', 'go on?')
   const next = yetToStart('root-1', [before])
   const from = await told(next, 'see a.ts', 'told-dropped')
-  await drop(ledger, home, terminals, asked)
+  await drop(ledger, home, terminals, asked, 'human')
   expect(status(next)).toBe('cancelled')
   const line = `nod could not pass on what task n${from}'s worker told it (n${next} ended without starting.): see a.ts`
   expect(heard()).toEqual([[next, line]])
@@ -5301,7 +5304,7 @@ it('a drop tells the person what its worker never took in, as Claude Code ended 
   await startTask(ledger, home, terminals, next)
   const decision = await until(() => ledger.decisions(next)[0])
   await until(() => !terminals.alive(sessionName(next)))
-  await drop(ledger, home, terminals, decision.id)
+  await drop(ledger, home, terminals, decision.id, 'human')
   expect(entries('turn')).toEqual([])
   expect(
     errors().filter((e) => e.task?.id === next && e.error?.includes('see a.ts')),
@@ -5327,7 +5330,7 @@ it('a drop tells the person what its worker never took in, as Claude Code ended 
   await until(() => turnsWith('see b.ts').length > 0)
   const turn = ledger.openAttempt(heard)
   if (turn === null) throw new Error('no turn')
-  await drop(ledger, home, terminals, ledger.ask(heard, turn.id, 'question', 'go on?'))
+  await drop(ledger, home, terminals, ledger.ask(heard, turn.id, 'question', 'go on?'), 'human')
   expect(errors().filter((e) => e.error?.includes('see b.ts'))).toEqual([])
 }, 30_000)
 
@@ -5611,7 +5614,7 @@ it('a dropped retrospective ends before what it closes is heard of, so no messag
   ledger.endAttempt(turn, { outcome: 'needs_decision', summary: 'rule A', report: null })
   ledger.ask(retro, turn, 'question', 'Which task?')
   const rule = ledger.ask(retro, turn, 'rule', 'Add it?')
-  const dropping = drop(ledger, home, terminals, rule)
+  const dropping = drop(ledger, home, terminals, rule, 'human')
   await expect(tell(ledger, home, terminals, retro, 'look again')).rejects.toThrow(
     'which ended (declined)',
   )
@@ -5648,7 +5651,7 @@ it('an answer whose retrospective is dropped before it goes in leaves the task a
   // worker's terminal to send it (deliver).
   let dropping: Promise<unknown> | undefined
   const alive = spyOn(terminals, 'alive').mockImplementation(() => {
-    dropping ??= drop(ledger, home, terminals, rule)
+    dropping ??= drop(ledger, home, terminals, rule, 'human')
     return false
   })
   try {
@@ -5690,7 +5693,7 @@ it('whatever ends a retrospective, its task ends as the outcome has it, and a tu
       'dropped',
       async (s, r) => {
         await stopped(s, 'NOD: question | Which task?')
-        await drop(ledger, home, terminals, open(r, 'question'))
+        await drop(ledger, home, terminals, open(r, 'question'), 'human')
       },
     ],
   ]
@@ -5735,7 +5738,7 @@ it('an answer to a decision already answered on a task gc collected brings nothi
   await stopped('answered-collected', 'NOD: question | Which one?')
   const decision = ledger.decisions(id)[0]
   if (decision === undefined) throw new Error('no decision')
-  ledger.answer(decision.id, 'the first')
+  ledger.answer(decision.id, 'the first', 'human')
   ledger.succeed(id)
   const cwd = workspaceOf(home, ledger.get(id))
   const sessions = projectFolder(process.env.CLAUDE_CONFIG_DIR ?? '', cwd)
@@ -5818,7 +5821,7 @@ it('a yes to a rule decision adds the rule that decision proposed, and one left 
   const later = ledger.ask(retro, decision.attemptId, 'rule', 'Add it?')
   const before = status(retro)
   await answer(ledger, home, terminals, late, 'yes', 'human')
-  await drop(ledger, home, terminals, later)
+  await drop(ledger, home, terminals, later, 'human')
   expect([ledger.decision(late).answer, ledger.decision(later).answer]).toEqual([
     'yes',
     '(dropped)',
@@ -5839,7 +5842,7 @@ it('a decision left open on a task that ended only closes, answered or dropped',
   expect(await answer(ledger, home, terminals, asked.id, 'never mind', 'human')).toBe(false)
   const again = ledger.ask(id, asked.attemptId, 'question', 'Still there?')
   ledger.succeed(id)
-  expect(await drop(ledger, home, terminals, again)).toBe('closed')
+  expect(await drop(ledger, home, terminals, again, 'human')).toBe('closed')
   expect([ledger.decision(asked.id).answer, ledger.decision(again).answer]).toEqual([
     'never mind',
     '(dropped)',
@@ -5852,7 +5855,7 @@ it('a decision left open on a task that ended only closes, answered or dropped',
   // One left open on a task that was dropped.
   const first = ledger.ask(id, asked.attemptId, 'question', 'Which one?')
   const left = ledger.ask(id, asked.attemptId, 'question', 'Where?')
-  ledger.drop(first)
+  ledger.drop(first, 'human')
   await answer(ledger, home, terminals, left, 'here', 'human')
   expect(ledger.decision(left).answer).toBe('here')
   expect(status(id)).toBe('cancelled')
@@ -5933,7 +5936,7 @@ it('a turn that ends after its retrospective did changes nothing of what became 
     sessionId: 'dropped-session',
     prompt: 'propose another',
   })
-  await drop(ledger, home, terminals, first.id)
+  await drop(ledger, home, terminals, first.id, 'human')
   await stopped('dropped-session', 'NOD: done | rule B')
   expect(status(dropped.retro)).toBe('cancelled')
   expect(ledger.retroFor(dropped.of)).toMatchObject({ rule: 'rule A', outcome: 'declined' })
@@ -5944,7 +5947,8 @@ it('a turn that ends after its retrospective did changes nothing of what became 
   await stopped('added-session', 'NOD: done | rule A')
   const rule = ledger.decisions(added.retro)[0]
   if (rule === undefined) throw new Error('no rule decision')
-  await answer(ledger, home, terminals, rule.id, 'yes', 'human')
+  await answer(ledger, home, terminals, rule.id, 'yes', 'human:ui')
+  expect(ledger.decision(rule.id).answeredBy).toBe('human:ui')
   await stopped('added-session', 'NOD: done | none')
   await stopped('added-session', 'NOD: done | rule C')
   expect(status(added.retro)).toBe('succeeded')

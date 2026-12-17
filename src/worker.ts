@@ -442,9 +442,9 @@ export function baseOf(ledger: Ledger, task: Task): Task | null {
   return ledger.after(task.id).find((a) => task.repo !== null && a.repo === task.repo) ?? null
 }
 
-// `actor`: who answers, recorded on the rule a yes to a rule decision adds. `by`: the Claude session
-// that answers, if one does (noticeAnswered). Returns whether the task took the answer; false when
-// the decision only closed, its task having ended.
+// `actor`: who answers (actorFromEnv), recorded on the decision and on the rule a yes to a rule
+// decision adds. `by`: the Claude session that answers, if one does (noticeAnswered). Returns
+// whether the task took the answer; false when the decision only closed, its task having ended.
 export async function answer(
   ledger: Ledger,
   home: string,
@@ -464,21 +464,21 @@ export async function answer(
   }
   // One left open on a task that ended only closes: no turn starts, and the task stays as it is.
   if (finished(ledger, decision.taskId)) {
-    ledger.dismiss(decisionId, text)
+    ledger.dismiss(decisionId, text, actor)
     await told()
     return false
   }
   const yes = YES.test(text.trim())
   // Trust and rules are yes-or-nothing: anything but yes ends the task.
   if ((decision.reason === 'trust' || decision.reason === 'rule') && !yes) {
-    return (await drop(ledger, home, terminals, decisionId, by)) === 'dropped'
+    return (await drop(ledger, home, terminals, decisionId, actor, by)) === 'dropped'
   }
   // A decision on landing (land.ts) waits on no turn: yes lets landing try again (the next pass, or
   // nod land now), and anything else stops landing the task. Its work stands either way.
   if (decision.reason === 'land') {
     ledger.db
       .transaction(() => {
-        ledger.closeAnswered(decisionId, text, 'succeeded')
+        ledger.closeAnswered(decisionId, text, 'succeeded', actor)
         const stopped = yes ? null : `stopped by the person: ${text}`
         ledger.setLanding(decision.taskId, { stopped, note: null })
       })
@@ -503,7 +503,7 @@ export async function answer(
         if (ledger.openAttempt(task.id) !== null) {
           throw new Error(`retrospective r${retroId} is proposing again; answer its next proposal`)
         }
-        ledger.answer(decisionId, text)
+        ledger.answer(decisionId, text, actor)
         const others = closeDecisions(ledger, task.id, (d) => d.id !== decisionId, without)
         ledger.proposeRule(retroId, rule)
         ledger.addRule(rule, retroId, actor)
@@ -531,7 +531,7 @@ export async function answer(
   // Closed first, so of two answers at once only one reaches the worker. The permission dialog has
   // "Yes" selected first (measured on 2.1.290): Enter goes right after nod read what shows, before
   // what may take a while (told, whose notify may take seconds).
-  ledger.answer(decisionId, text)
+  ledger.answer(decisionId, text, actor)
   if (asksYes) terminals.keys(sessionName(decision.taskId), 'Enter')
   await told()
   // The decision is closed, so a message that cannot go in (an account rule that cannot be read,
@@ -644,19 +644,21 @@ async function waitForScreen(terminals: Terminals, name: string, text: string): 
 // landing the task, whose work stands.
 export type Dropped = 'dropped' | 'closed' | 'landing stopped'
 
-// `by`: the Claude session that drops it, if one does (noticeAnswered).
+// `actor`: who drops it (actorFromEnv), recorded on the decision. `by`: the Claude session that
+// drops it, if one does (noticeAnswered).
 export async function drop(
   ledger: Ledger,
   home: string,
   terminals: Terminals,
   decisionId: number,
+  actor: string,
   by: string | null = null,
 ): Promise<Dropped> {
   const decision = ledger.decision(decisionId)
   const task = ledger.get(decision.taskId)
   // One left open on a task that ended only closes, and the task stays as it is.
   if (finished(ledger, task.id)) {
-    ledger.dismiss(decisionId, '(dropped)')
+    ledger.dismiss(decisionId, '(dropped)', actor)
     noticeAnswered(ledger, [decision], by)
     await announce(home, task, [decision], '(dropped)')
     return 'closed'
@@ -670,7 +672,7 @@ export async function drop(
     const closed = ledger.db
       .transaction(() => {
         const others = closeDecisions(ledger, task.id, (d) => d.id !== decisionId, why)
-        ledger.closeAnswered(decisionId, '(dropped)', 'succeeded')
+        ledger.closeAnswered(decisionId, '(dropped)', 'succeeded', actor)
         ledger.setLanding(task.id, { handedAt: null, busy: null, stopped: 'dropped', note: null })
         return others
       })
@@ -689,7 +691,7 @@ export async function drop(
   await endTask(ledger, home, terminals, task, {
     why: '(the task was dropped)',
     end: () => {
-      ledger.drop(decisionId)
+      ledger.drop(decisionId, actor)
       return decision.reason === 'rule' ? 'declined' : 'dropped'
     },
     heard: () => noticeAnswered(ledger, [decision], by),

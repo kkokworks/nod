@@ -889,9 +889,9 @@ test('a number finds every kind it numbers, a prefix only its own kind, nothing 
 
   // A retrospective that ended says how; a decision, whether a person answered it.
   ledger.endRetro(1, 'declined')
-  ledger.answer(d, 'a bar')
+  ledger.answer(d, 'a bar', 'human')
   const d2 = ask(ledger, taskId, 'And the colour?')
-  ledger.dismiss(d2, 'went on without it')
+  ledger.dismiss(d2, 'went on without it', 'nod')
   expect(todos.find('r1').map((f) => f.status)).toEqual(['declined'])
   expect(todos.find('1').at(-1)?.status).toBe('answered')
   expect(todos.find('2').at(-1)?.status).toBe('closed')
@@ -900,7 +900,7 @@ test('a number finds every kind it numbers, a prefix only its own kind, nothing 
 test('a todo whose task was dropped comes back; one waiting on a person or on no task stays', async () => {
   const { ledger, todos } = books()
   const t = captured(todos, 'Fix the build')
-  ledger.drop(ask(ledger, todos.delegate(t.id, task, 'human'), 'Which branch?'))
+  ledger.drop(ask(ledger, todos.delegate(t.id, task, 'human'), 'Which branch?'), 'human')
   await follow(todos)
   expect(todos.get(t.id).status).toBe('next')
   Bun.sleepSync(2)
@@ -1087,7 +1087,7 @@ test('what nod could not tell a project for over a day counts its words and its 
   ledger.claimNotices([words], null)
   expect(untold()).toEqual([[release.id, 2, 0]])
   // Answered before it was told of, the decision is told to none.
-  ledger.dismiss(asked, 'main')
+  ledger.dismiss(asked, 'main', 'nod')
   expect(untold()).toEqual([[release.id, 1, 0]])
   ledger.claimNotices(ids(unsent), null)
   expect(untold()).toEqual([])
