@@ -79,10 +79,11 @@ export async function collect(
       }
     }
     // The last of it, and no reason to list the task again: a temp folder gc may not delete would
-    // keep it in ls for good. A `nod gc` tries again (dropTemps).
+    // keep it in ls for good. A `nod gc` tries again (dropTemps), and one that names the task for the
+    // numbered ones.
     const temp = (): boolean => {
       try {
-        return dropTemp(ledger, home, id, 'ids' in pick ? skip : undefined)
+        return dropTemp(ledger, home, id, true, 'ids' in pick ? skip : undefined)
       } catch (error) {
         skip(tempStays(error))
         return false
@@ -202,28 +203,34 @@ export async function collect(
 }
 
 // Removes the temp folders Claude Code keeps of a collected task's sessions (claude-tmp.ts): those
-// opened in its workspace whose last turn the ledger has as this task's, and that it does not have as
-// a person's (nod open, nod session claim). A task taken back since (restore) keeps them all, and one
-// of a session that something names (namedBy) stays, which `kept` hears of. Returns whether it removed
-// any.
+// opened in its workspace, and those their transcripts name, whose last turn the ledger has as this
+// task's, and that it does not have as a person's (nod open, nod session claim). A task taken back
+// since (restore) keeps them all, and one of a session that something names (namedBy) stays, which
+// `kept` hears of. Returns whether it removed any. Only with `transcripts` does it read those, for the
+// numbered folders.
 function dropTemp(
   ledger: Ledger,
   home: string,
   id: number,
+  transcripts: boolean,
   kept: (reason: string) => void = () => {},
 ): boolean {
   const work = join(home, 'work')
-  const { workspace, account } = ledger.get(id)
+  const { workspace, account, collectedAt } = ledger.get(id)
   if (!workspace?.startsWith(`${work}/`) || !existsSync(work)) return false
   const todos = new Todos(ledger)
+  // '' is Claude Code's default folder, null an account nod never recorded: this shell's, without an
+  // account rule, whose command would run for each such task.
+  const config = (account ?? process.env.CLAUDE_CONFIG_DIR) || null
+  const root = tmpRoot(config)
+  // Once each: a session may have several.
+  const told = new Set<string>()
   return removeTmp(
-    // '' is Claude Code's default folder, null an account nod never recorded: this shell's, without an
-    // account rule, whose command would run for each such task.
-    tmpRoot((account ?? process.env.CLAUDE_CONFIG_DIR) || null),
+    root,
     // The workspace's real path, which Claude Code names the folder after; the workspace is gone.
     join(realpathSync(work), relative(work, workspace)),
     // Asked of each right before it goes, since the one before may take a while.
-    (session) => {
+    (session, folder) => {
       if (
         ledger.get(id).collectedAt === null ||
         ledger.taskOfSession(session) !== id ||
@@ -231,19 +238,31 @@ function dropTemp(
       ) {
         return false
       }
-      const names = namedBy(ledger, todos, session)
+      // By the folder past the root too, as no session ID is in that of a numbered one.
+      const names = namedBy(ledger, todos, [session, folder.slice(root.length)])
       if (names.length === 0) return true
-      kept(
-        `collected, but the temp folder of its session ${session} stays, named in ${names.join(', ')}`,
-      )
+      const reason = `collected, but the temp folder of its session ${session} stays, named in ${names.join(', ')}`
+      if (!told.has(reason)) kept(reason)
+      told.add(reason)
       return false
+    },
+    // None of a task not collected, so the transcripts of one that runs are not read.
+    {
+      config,
+      ids:
+        !transcripts || collectedAt === null
+          ? []
+          : [...new Set(ledger.attempts(id).map((a) => a.sessionId))],
     },
   )
 }
 
-// The tasks gc has not collected and the todos not closed that name the session, as they may go by
-// what it left in its temp folder: a task's brief or what it was told, a todo's title, notes or links.
-function namedBy(ledger: Ledger, todos: Todos, session: string): string[] {
+// The tasks gc has not collected and the todos not closed that name any of `names`, as they may go by
+// what a session left in its temp folder: a task's brief or what it was told, a todo's title, notes
+// or links.
+function namedBy(ledger: Ledger, todos: Todos, names: string[]): string[] {
+  const named = (text: string | null | undefined): boolean =>
+    names.some((name) => text?.includes(name))
   const tasks = ledger
     .list()
     .filter(
@@ -254,7 +273,7 @@ function namedBy(ledger: Ledger, todos: Todos, session: string): string[] {
           ...ledger.attempts(id).map((a) => a.prompt),
           ...ledger.messages(id).map((m) => m.text),
           ...ledger.pendingTells(id).map((m) => m.text),
-        ].some((text) => text.includes(session)),
+        ].some(named),
     )
   const open = todos
     .list({
@@ -264,9 +283,7 @@ function namedBy(ledger: Ledger, todos: Todos, session: string): string[] {
       day: null,
     })
     .filter(({ id, title, notes }) =>
-      [title, notes, ...todos.links(id).flatMap((l) => [l.url, l.title])].some((text) =>
-        text?.includes(session),
-      ),
+      [title, notes, ...todos.links(id).flatMap((l) => [l.url, l.title])].some(named),
     )
   return [...tasks.map((t) => `n${t.id}`), ...open.map((t) => `t${t.id}`)]
 }
@@ -277,12 +294,16 @@ const tempStays = (error: unknown): string =>
 // Removes the temp folders that tasks gc collected before still have (dropTemp): gc left them before
 // it removed them, could not remove them, kept them as something named their session, or was cut off
 // before it did. Only `nod gc` does: the tick would take all that had piled up by itself, minutes
-// after a nod that does this comes in.
+// after a nod that does this comes in. Not the numbered ones, which only their transcripts name: it
+// would read the transcripts of every task gc collected, GBs, each time, and a session's look at the
+// results runs it. `nod gc <task>` removes those of the task.
+// ponytail: a numbered folder gc kept as named, could not remove or was cut off from stays until the
+// task is named; record in the ledger which tasks have some left if that bites.
 export function dropTemps(ledger: Ledger, home: string): Pick<GcReport, 'removed' | 'skipped'> {
   const report: Pick<GcReport, 'removed' | 'skipped'> = { removed: [], skipped: [] }
   for (const { id } of ledger.list()) {
     try {
-      if (dropTemp(ledger, home, id)) report.removed.push(id)
+      if (dropTemp(ledger, home, id, false)) report.removed.push(id)
     } catch (error) {
       report.skipped.push({ id, reason: tempStays(error) })
     }

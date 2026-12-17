@@ -278,8 +278,11 @@ async function review(
     if (dir !== null) rmSync(dir, { recursive: true, force: true })
     // It must not change what the review came to.
     try {
-      const root = tmpRoot(process.env.CLAUDE_CONFIG_DIR || null)
-      removeTmp(root, realpathSync(cwd), (id) => id === session)
+      const config = process.env.CLAUDE_CONFIG_DIR || null
+      removeTmp(tmpRoot(config), realpathSync(cwd), (id) => id === session, {
+        config,
+        ids: [session],
+      })
     } catch (error) {
       console.error(`nod: could not remove a review's temp folder: ${message(error)}`)
     }

@@ -328,8 +328,10 @@ const USAGE = `usage:
                                    default branch, waiting while the branch's pull request is open,
                                    next once none is. The schedule runs both every 5 minutes. With
                                    neither, it also deletes the temp folders tasks collected before
-                                   still have and nothing names, which the schedule does not
-  nod rule ls                      the rules every worker gets after the built-in ones: each one's
+                                   still have and nothing names, which the schedule does not, but
+                                   for a numbered one (s/<n>) only a session's transcript names,
+                                   which nod gc <task> deletes
+  nod rule ls                     the rules every worker gets after the built-in ones: each one's
                                    number, on or off, the retrospective r<n> it came from, and
                                    the rule. Answering yes to a rule decision adds one
   nod rule add <rule...>           add a rule of your own

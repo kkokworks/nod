@@ -13,9 +13,9 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { tempFolder } from '../test/projects'
+import { projectFolder, tempFolder } from '../test/projects'
 import { tempDirs } from '../test/tmp'
-import { removeTmp, TMP, tmpRoot } from './claude-tmp'
+import { removeTmp, scratchpadsIn, TMP, tmpRoot } from './claude-tmp'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -42,6 +42,100 @@ function place(): { base: string; root: string; cwd: string } {
   return { base, root: join(base, uid), cwd: realpathSync(tmp.make('nod-cwd-')) }
 }
 const mine = (id: string): boolean => id === MINE
+
+// A transcript line as Claude Code writes one as a session starts, with its scratchpad.
+const started = (scratchpad: unknown, type = 'environment'): string =>
+  JSON.stringify({
+    type: 'attachment',
+    attachment: { type, snapshot: { workingDirectory: '/w', scratchpadDirectory: scratchpad } },
+  })
+
+test("the numbered folders to remove are those a transcript's environment lines give as the scratchpad, each once", () => {
+  const root = '/made/up/claude-7'
+  expect(
+    scratchpadsIn(
+      [
+        started(`${root}/s/123456789012/scratchpad`),
+        '{"type":"user","message":{"content":"x"}}',
+        // Started again: the same, then another.
+        started(`${root}/s/123456789012/scratchpad`),
+        started(`${root}/s/42/scratchpad`),
+        // Not the shape, outside the root, or not an environment line.
+        ...[
+          `${root}/s/42/scratchpad/more`,
+          `${root}/s/42`,
+          `${root}/s/4a2/scratchpad`,
+          `${root}/s//42/scratchpad`,
+          `${root}/s/../s/42/scratchpad`,
+          `${root}/s/../../elsewhere/s/9/scratchpad`,
+          `${root}/x/s/9/scratchpad`,
+          `${root}-other/s/9/scratchpad`,
+          `/made/up/claude-8/s/9/scratchpad`,
+          `s/9/scratchpad`,
+          `${root}/s/9/scratchpad\n`,
+          9,
+        ].map((value) => started(value)),
+        started(`${root}/s/9/scratchpad`, 'other'),
+        JSON.stringify({ type: 'user', message: { content: started(`${root}/s/9/scratchpad`) } }),
+        started(`${root}/s/9/scratchpad`).slice(0, -2),
+        '',
+      ],
+      root,
+    ),
+  ).toEqual([`${root}/s/123456789012`, `${root}/s/42`])
+})
+
+test('the numbered folders the transcripts of the sessions name go, not through a link, and leftovers of a removal too', () => {
+  const { base, root, cwd } = place()
+  const config = tmp.make('nod-config-')
+  const outside = tmp.make('nod-outside-')
+  writeFileSync(join(outside, 'precious.txt'), 'precious')
+  const numbered = (n: string): string => {
+    const dir = join(root, 's', n)
+    mkdirSync(join(dir, 'scratchpad'), { recursive: true })
+    writeFileSync(join(dir, 'scratchpad', 'a.txt'), 'a')
+    return dir
+  }
+  // The session's own, the one of its second start, its subagent's, and a removal's leftover.
+  const gone = ['111', '222', '333', `111.gone-${crypto.randomUUID()}`].map(numbered)
+  // One `mine` keeps, another session's, one of a session of another folder, and another folder's
+  // leftover.
+  const kept = numbered('444')
+  const stranger = `1110.gone-${crypto.randomUUID()}`
+  const others = ['555', '999', stranger].map(numbered)
+  symlinkSync(outside, join(root, 's', '666'))
+  const at = (n: string): string => started(join(root, 's', n, 'scratchpad'))
+  const transcript = (folder: string, session: string, ...lines: string[]): string => {
+    const file = join(projectFolder(config, folder), `${session}.jsonl`)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, lines.join('\n'))
+    return file
+  }
+  // 888 is gone already.
+  const own = transcript(cwd, MINE, at('111'), at('222'), at('444'), at('666'), at('888'))
+  mkdirSync(join(own.replace(/\.jsonl$/, ''), 'subagents'), { recursive: true })
+  writeFileSync(join(own.replace(/\.jsonl$/, ''), 'subagents', 'agent-a1.jsonl'), at('333'))
+  const other = crypto.randomUUID()
+  transcript(cwd, other, at('555'))
+  transcript(base, THEIRS, at('999'))
+  const asked: string[] = []
+  const ours = (id: string, folder: string): boolean => {
+    asked.push(folder)
+    return id === MINE && folder !== kept
+  }
+
+  // And one with no transcript.
+  const ids = [MINE, other, THEIRS, crypto.randomUUID()]
+  expect(removeTmp(root, cwd, ours, { config, ids })).toBe(true)
+  expect(gone.map((d) => existsSync(d))).toEqual(gone.map(() => false))
+  for (const d of [kept, ...others]) expect(readdirSync(join(d, 'scratchpad'))).toEqual(['a.txt'])
+  expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('precious')
+  // Of those there only, and not of a session of another folder.
+  const all = ['111', '222', '333', '444', '555']
+  expect(asked.sort()).toEqual(all.map((n) => join(root, 's', n)))
+  expect(readdirSync(join(root, 's')).sort()).toEqual([stranger, '444', '555', '666', '999'])
+  expect(removeTmp(root, cwd, ours, { config, ids })).toBe(false)
+})
 
 test("the root is the account's settings' CLAUDE_CODE_TMPDIR, whatever nod's own, else the usual base", () => {
   const config = tmp.make('nod-config-')
