@@ -248,17 +248,16 @@ test("nod open's hooks name nod's home, so the account's copy of them (nod setup
   const { NOD_HOME: _, ...env } = process.env
   // Claude Code runs a command hook in a shell (sh -c). A HOME of its own, so the default home
   // (~/.nod) is no real one if the command lost its NOD_HOME.
-  const proc = Bun.spawn(['sh', '-c', start.hooks[0].command], {
-    env: {
-      ...env,
-      HOME: tmp.make('nod-open-hook-home-'),
-      CLAUDE_CODE_MESSAGING_SOCKET: '/socks/1.sock',
-    },
-    stdin: new Blob([JSON.stringify({ session_id: SESSION, hook_event_name: 'SessionStart' })]),
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  expect(await proc.exited).toBe(0)
-  expect(await new Response(proc.stderr).text()).toBe('')
+  const run = async (more: Record<string, string>): Promise<void> => {
+    const proc = Bun.spawn(['sh', '-c', start.hooks[0].command], {
+      env: { ...env, HOME: tmp.make('nod-open-hook-home-'), ...more },
+      stdin: new Blob([JSON.stringify({ session_id: SESSION, hook_event_name: 'SessionStart' })]),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    expect(await proc.exited).toBe(0)
+    expect(await new Response(proc.stderr).text()).toBe('')
+  }
+  await run({ CLAUDE_CODE_MESSAGING_SOCKET: '/socks/1.sock' })
   expect(todos.session(SESSION)?.socket).toBe('/socks/1.sock')
 })

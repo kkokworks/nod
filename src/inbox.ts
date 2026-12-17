@@ -48,7 +48,8 @@ export const InboxEvent = z.object({
   transcript_path: z.string().optional().catch(undefined),
 })
 
-// The hooks nod open gives a session (openSettings in settings.ts): as it starts, where it takes
+// The hooks nod open gives a session (openSettings in settings.ts), which an account may have for
+// all its sessions too (setupClaude): as it starts, where it takes
 // messages (Claude Code exports the socket to its hooks), and what waited for it goes; once it
 // ends, none, unless the session runs on elsewhere since (nod open of the same session in another
 // terminal). A session nod open did not open records nothing, only takes its socket from any

@@ -545,6 +545,21 @@ test("nod setup claude prints, for an account, nod open's hooks with the same co
     `claude mcp add-json --scope user nod '${JSON.stringify(server)}'`,
   )
   expect(plain).toContain('~/.claude/settings.json')
+  // Paths given relative are named whole, as each session runs these in a folder of its own; nod
+  // open's flags name the home the same way, so their hooks stay the same commands.
+  const rel = setupClaude('rel-acct', '.nod-rel')
+  const home = resolve('.nod-rel')
+  expect(rel).toContain(`CLAUDE_CONFIG_DIR=${`'${resolve('rel-acct')}'`} claude mcp add-json`)
+  expect(rel).toContain(`"env":{"NOD_HOME":"${home}"}`)
+  expect(rel).toContain(`${resolve('rel-acct')}/settings.json`)
+  expect(JSON.parse(rel.slice(rel.indexOf('\n{\n') + 1)).hooks).toEqual(
+    JSON.parse(openSettings(false, home)).hooks,
+  )
+  expect(
+    JSON.parse(openSettings(false, '.nod-rel')).hooks.SessionEnd[0].hooks[0].command,
+  ).toStartWith(`NOD_HOME='${home}' `)
+  const [, config] = openMcp('key-1', { PATH: '/bin', NOD_HOME: '.nod-rel' })
+  expect(JSON.parse(config ?? '').mcpServers.nod.env.NOD_HOME).toBe(home)
 })
 
 test("nod open tells when the account's nod hooks or server (nod setup claude) are of another nod, bun or home, as they fail once that is gone", () => {
@@ -572,4 +587,11 @@ test("nod open tells when the account's nod hooks or server (nod setup claude) a
   // The hooks alone, or the server alone.
   expect(setupDrift(moved, null, '/h')).toBe(true)
   expect(setupDrift(null, account({ ...server, env: {} }), '/h')).toBe(true)
+  // A home given relative, the same home whole.
+  const rel = setupClaude(null, '.nod-rel')
+  const relAdd = rel.split('\n').find((l) => l.startsWith('claude mcp add-json ')) ?? ''
+  const relServer = JSON.parse(relAdd.slice(relAdd.indexOf(" nod '") + 6, -1))
+  const relSettings = rel.slice(rel.indexOf('\n{\n') + 1)
+  expect(setupDrift(relSettings, account(relServer), '.nod-rel')).toBe(false)
+  expect(setupDrift(relSettings, account(relServer), resolve('.nod-rel'))).toBe(false)
 })

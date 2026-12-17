@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { savedEnv } from './env'
 import { nodHome } from './ledger'
@@ -81,9 +81,10 @@ const hook = (event: string): string => `${quote(process.execPath)} ${quote(CLI)
 // back once, as it would hide what was written before it (onAsk). Each names nod's home, as a
 // Claude Code started again without nod open's environment runs the same hooks from the person's
 // settings (setupClaude), and Claude Code runs a hook it finds in both once only if its command is
-// the same (measured on 2.1.351).
+// the same (measured on 2.1.351). A home given relative is named whole: each session runs its hooks
+// in its own folder.
 export function openSettings(relays = false, home = nodHome()): string {
-  const run = (event: string): string => `NOD_HOME=${quote(home)} ${hook(event)}`
+  const run = (event: string): string => `NOD_HOME=${quote(resolve(home))} ${hook(event)}`
   const inbox = [{ hooks: [{ type: 'command', command: run('inbox'), timeout: INBOX_HOOK_SECS }] }]
   const ask = [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: run('ask') }] }]
   const asks = relays ? {} : { PreToolUse: ask }
@@ -103,7 +104,7 @@ export function openMcp(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
   const vars: Record<string, string> = { ...savedEnv(), PATH: env.PATH ?? '' }
-  vars.NOD_HOME = env.NOD_HOME ?? nodHome()
+  vars.NOD_HOME = resolve(env.NOD_HOME ?? nodHome())
   if (env.CLAUDE_CONFIG_DIR) vars.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR
   const nod = { command: process.execPath, args: [CLI, 'mcp', '--session', session], env: vars }
   const config = JSON.stringify({ mcpServers: { nod: { type: 'stdio', ...nod } } })
@@ -119,7 +120,9 @@ export function openMcp(
 // (sessionFromEnv); it gets the whole environment of the Claude Code that starts it but NOD_HOME
 // (measured), which it is given. The board (openBoard) is left out: a plugin of the account would
 // show in every session, not an orchestrator's alone.
-export function setupClaude(config: string | null, home = nodHome()): string {
+export function setupClaude(given: string | null, home = nodHome()): string {
+  // Whole, as each session of the account runs these in a folder of its own.
+  const config = given === null ? null : resolve(given)
   const server = accountServer(home)
   const settings = {
     ...JSON.parse(openSettings(false, home)),
@@ -144,7 +147,7 @@ const accountServer = (home: string) => ({
   type: 'stdio',
   command: process.execPath,
   args: [CLI, 'mcp'],
-  env: { NOD_HOME: home },
+  env: { NOD_HOME: resolve(home) },
 })
 
 const Hooked = z.object({
@@ -189,7 +192,7 @@ export function setupDrift(
     nod !== undefined &&
     (nod.command !== want.command ||
       JSON.stringify(nod.args) !== JSON.stringify(want.args) ||
-      nod.env?.NOD_HOME !== home)
+      nod.env?.NOD_HOME !== want.env.NOD_HOME)
   )
 }
 

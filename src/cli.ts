@@ -448,9 +448,12 @@ const USAGE = `usage:
                                    open gives, as the account's own, so a session another tool
                                    starts again with claude --resume <id>, which keeps none of nod
                                    open's flags, keeps them. nod changes no file of yours. In a
-                                   session nod open opens they run once. Each acts only in a
-                                   session nod knows, not a relay's; the board is left out. nod
-                                   open says when they are of another nod, bun or home
+                                   session nod open opens they run once. ask and decide do
+                                   nothing in a session nod does not know or a relay's; inbox does
+                                   there what nod open's does after a /clear or a copy. The
+                                   board is left out. nod open says when they are of another nod,
+                                   bun or home. For the account of no CLAUDE_CONFIG_DIR give no
+                                   --config-dir: its server goes in ~/.claude.json, not ~/.claude
   nod mcp [--session <id>]         the MCP server nod open gives a project, orchestrator or helper
                                    session (--mcp-config); with no --session, that of the Claude
                                    Code that runs it (nod setup claude). Its tool decide shows the
@@ -1279,9 +1282,9 @@ async function promptHook(): Promise<never> {
   process.exit(0)
 }
 
-// The SessionStart and SessionEnd hook of a session nod open opened (onInbox), the same way: a
-// project session starts and ends whatever becomes of this, and SessionStart's stdout would go
-// into it.
+// The SessionStart and SessionEnd hook of a session nod open opened, or of any session of an
+// account that has nod's hooks (nod setup claude) (onInbox), the same way: a project session starts
+// and ends whatever becomes of this, and SessionStart's stdout would go into it.
 async function inboxHook(): Promise<never> {
   console.log = console.error
   try {
@@ -1399,8 +1402,6 @@ function attach(taskId: number): void {
   process.exit(result.exitCode)
 }
 
-// Claude Code in this terminal, in the project's session, with this shell's environment and how
-// early to compact (compactEnv); nod ends as it does.
 // Says on stderr when what nod setup claude printed, as the Claude account `config` has it, is of
 // another nod, bun or home (setupDrift). A file it cannot read counts as none: the session opens.
 function warnSetupDrift(config: string | null): void {
@@ -1419,6 +1420,8 @@ function warnSetupDrift(config: string | null): void {
   )
 }
 
+// Claude Code in this terminal, in the project's session, with this shell's environment and how
+// early to compact (compactEnv); nod ends as it does.
 function open(args: string[]): void {
   const { values, positionals } = parseArgs({
     args,
