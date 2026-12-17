@@ -649,7 +649,7 @@ exit 3
   }
   const key = (): string => todos.latestSession(p.id)?.sessionKey ?? ''
   const told = (session: string): string =>
-    `--append-system-prompt nod open opened this session for project p1 Release: nod add here puts work in that project, and the project's tasks and decisions are this session's. --settings ${openSettings()} ${openMcp(session, { ...env, CLAUDE_CONFIG_DIR: account }).join(' ')}`
+    `--append-system-prompt nod open opened this session for project p1 Release: nod add here puts work in that project, and the project's tasks and decisions are this session's. --settings ${openSettings(false, home)} ${openMcp(session, { ...env, CLAUDE_CONFIG_DIR: account }).join(' ')}`
 
   // Claude Code starts with its diff panel shut in the account it runs as (shutDiffPanel).
   mkdirSync(account)
@@ -675,6 +675,19 @@ exit 3
   expect(open(here, 'p1').out).toBe(
     `${there} | --resume ${key()} --name Release ${told(key())} | ${account}\n`,
   )
+  // The account has what nod setup claude printed, of this nod and home, then of another bun.
+  const stale = 'nod setup claude prints them anew'
+  const settings = JSON.parse(openSettings(false, home))
+  writeFileSync(join(account, 'settings.json'), JSON.stringify(settings))
+  expect(open(here, 'p1').err).not.toContain(stale)
+  writeFileSync(
+    join(account, 'settings.json'),
+    JSON.stringify(settings).replaceAll(process.execPath, '/old/bun'),
+  )
+  const warned = open(here, 'p1')
+  expect(warned.code).toBe(3)
+  expect(warned.err).toContain(`nod: the Claude account ${account} has nod's hooks or server`)
+  rmSync(join(account, 'settings.json'))
 
   // A session of no project opens by its name, the same way, once --role gave it one.
   for (const role of OPEN_ROLES) {

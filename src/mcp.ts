@@ -15,7 +15,9 @@ import { answer } from './worker'
 // person a decision that takes yes or no as Claude Code's own dialog (elicitation, form mode), and
 // what they pick goes to nod as theirs, not through the model, which must not answer for them:
 // Accept is yes, Decline no, Esc leaves it open. nod words the dialog from the ledger, never from
-// what the model passes. Measured on 2.1.332 in auto mode: the client says elicitation.form as it
+// what the model passes. One the person adds to their Claude account (nod setup claude) runs in each
+// of its sessions, told none: it takes the session from Claude Code's environment (cli.ts), and
+// shows nothing in one nod does not know. Measured on 2.1.332 in auto mode: the client says elicitation.form as it
 // starts, the dialog shows with Accept picked first, and its answer comes as {"action":"accept"}.
 
 // Where the person reads a decision no dialog shows whole: its task's page in the web UI
@@ -66,7 +68,7 @@ type Outcome = { line: string; refused?: boolean; stop?: boolean }
 // `handle`: one line from the client, done once its answer is written. A tool call waits on the
 // client's answer to its dialog, a later line, so lines must not wait on each other (cli.ts).
 // `close`: the client is gone, so no dialog of nod's is answered any more. `session`: the Claude
-// session nod open ran the server for.
+// session nod open ran the server for, or that runs it; null when nothing said which.
 export function mcpServer(o: {
   ledger: Ledger
   home: string
@@ -79,6 +81,9 @@ export function mcpServer(o: {
   const now = o.now ?? Date.now
   const send = (m: object): void => o.write(JSON.stringify({ jsonrpc: '2.0', ...m }))
   const todos = new Todos(o.ledger)
+  // Set for a whole account (nod setup claude), the server runs in every worker too, which it
+  // gives no tool.
+  const inWorker = o.env.NOD_TASK !== undefined || o.env.SANDBOX_RUNTIME === '1'
   let elicits = false
   let gone = false
   let asked = 0
@@ -210,15 +215,28 @@ export function mcpServer(o: {
 
   // The tool call: one decision, or each open one of the session's in turn.
   const decide = async (ref: string | undefined, call: string | number): Promise<Outcome> => {
-    if (o.env.NOD_TASK !== undefined || o.env.SANDBOX_RUNTIME === '1') {
+    if (inWorker) {
       return { line: 'nod shows no decision from a nod worker or a sandbox', refused: true }
     }
-    const me = o.session === null ? null : todos.session(o.session)
-    if (me === null) {
+    // A session nod knows only as one that added work hears its decisions too, and its notices name
+    // this tool, which the account's server (nod setup claude) gives it.
+    const instead = 'tell the person, and nod d<n> <their answer> answers it'
+    if (o.session === null) {
       return {
-        line: 'this session is not one nod open opened: nod shows it no decision',
+        line: `nod could not tell which Claude session runs it (no --session, and its environment names none): nod shows it no decision; ${instead}`,
         refused: true,
       }
+    }
+    const me = todos.session(o.session)
+    if (me === null) {
+      return {
+        line: `this session is not one nod open opened: nod shows it no decision; ${instead}`,
+        refused: true,
+      }
+    }
+    // As nod open gives a relay no server: it hears of no decision.
+    if (me.role === 'relay') {
+      return { line: 'a relay hears of no decision: nod shows it none', refused: true }
     }
     const until = now() + WAIT.maxMs
     if (ref !== undefined) return one(me, o.ledger.decision(parseRef(ref, 'd', true)), until, call)
@@ -271,7 +289,7 @@ export function mcpServer(o: {
         description: 'd<n>, the decision; none shows each open one of this session in turn',
       }
       const inputSchema = { type: 'object', properties: { decision } }
-      return { tools: [{ name: 'decide', description: DESCRIPTION, inputSchema }] }
+      return { tools: inWorker ? [] : [{ name: 'decide', description: DESCRIPTION, inputSchema }] }
     }
     if (method === 'tools/call') {
       const call = Called.parse(params)

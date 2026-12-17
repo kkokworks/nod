@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
@@ -20,6 +21,7 @@ import { AUTOCOMPACT_PCT, compactEnv, compactOn, setCompact } from './env'
 import { collect, dropTemps, type GcPick, type GcReport, remotesHolding } from './gc'
 import {
   AskEvent,
+  asksBack,
   NotificationEvent,
   onAsk,
   onCompact,
@@ -68,6 +70,7 @@ import { pullRequests } from './prs'
 import { MAX_RUNS, runEdit, runLine, runsOf, withRuns } from './runs'
 import { DEFAULT_SCREENS, peekSession, type Screen, screenOf, screenPlugins } from './screens'
 import { heldUp } from './sending'
+import { setupClaude, setupDrift } from './settings'
 import { type Terminals, Tmux } from './tmux'
 import {
   actorFromEnv,
@@ -426,7 +429,8 @@ const USAGE = `usage:
                                    (nod restart)
   nod hook stop|notification|permission|prompt|inbox|ask
                                    called by Claude Code hooks in worker sessions, and (inbox, ask)
-                                   in the sessions nod open opens. ask sends a question dialog
+                                   in the sessions nod open opens, or in each session of an account
+                                   that has them (nod setup claude). ask sends a question dialog
                                    (AskUserQuestion) back once, as the dialog hides what was
                                    written before it: the same questions asked again in the same
                                    prompt show.
@@ -438,18 +442,31 @@ const USAGE = `usage:
                                    tells a project session). Any other prompt becomes a decision
                                    as it shows
   nod run <task> <claude...>       what runs in a worker's terminal: keeps its Claude Code running
-  nod mcp --session <id>           the MCP server nod open gives a project, orchestrator or helper
-                                   session (--mcp-config). Its tool decide shows the person one of
-                                   the session's decisions that take yes or no as a dialog of
-                                   Claude Code's, worded by nod, and answers it as theirs: Accept
-                                   yes, Decline no, Esc or no answer in 10 minutes leaves it open,
-                                   as does an answer within a second of showing. One too long for
-                                   the dialog, one whose command nod could not read or whose
-                                   worker shows a dialog nod cannot tie to it, and any in a
-                                   Claude Code without dialogs are answered on the web UI's task
-                                   page instead. It refuses a worker, a sandbox, and decisions
-                                   that are not the session's work (an orchestrator's: also those
-                                   of the projects in its charge)
+  nod setup claude [--config-dir <dir>]
+                                   print what to add once to the Claude account <dir> (else
+                                   $CLAUDE_CONFIG_DIR, else ~/.claude): nod mcp, and the hooks nod
+                                   open gives, as the account's own, so a session another tool
+                                   starts again with claude --resume <id>, which keeps none of nod
+                                   open's flags, keeps them. nod changes no file of yours. In a
+                                   session nod open opens they run once. ask and decide do
+                                   nothing in a session nod does not know or a relay's; inbox does
+                                   there what nod open's does after a /clear or a copy. The
+                                   board is left out. nod open says when they are of another nod,
+                                   bun or home. For the account of no CLAUDE_CONFIG_DIR give no
+                                   --config-dir: its server goes in ~/.claude.json, not ~/.claude
+  nod mcp [--session <id>]         the MCP server nod open gives a project, orchestrator or helper
+                                   session (--mcp-config); with no --session, that of the Claude
+                                   Code that runs it (nod setup claude). Its tool decide shows the
+                                   person one of the session's decisions that take yes or no as a
+                                   dialog of Claude Code's, worded by nod, and answers it as theirs:
+                                   Accept yes, Decline no, Esc or no answer in 10 minutes leaves it
+                                   open, as does an answer within a second of showing. One too long
+                                   for the dialog, one whose command nod could not read or whose
+                                   worker shows a dialog nod cannot tie to it, and any in a Claude
+                                   Code without dialogs are answered on the web UI's task page
+                                   instead. It refuses a worker, a sandbox, and decisions that are
+                                   not the session's work (an orchestrator's: also those of the
+                                   projects in its charge)
 
 A <task> is n<n>, t<n> for the latest task doing todo t<n>, or r<n> for the task retrospective r<n>
 runs in. A <decision> is d<n>. Each also takes its bare number <n>.
@@ -465,26 +482,26 @@ session does; Claude Code shows it as from another session, not the person. The 
 Claude Code's own, not documented, and the socket answers nothing: a line Claude Code drops counts
 as sent. A session that skips permission prompts holds such messages for the person to approve.
 One reopened with claude --resume instead of nod open, or opened before nod open gave it hooks,
-reports its socket at its first nod command (Claude Code exports it to Bash too), and hears
-nothing before. A nod command in a project's session that cannot hear (not the project's latest,
-or no socket) says so on stderr. So does nod add, tell, resume, restart <task> or an answer in any
-other Claude session, for a project whose latest session cannot hear either (none, no socket known,
-or its socket gone): what that work brings goes meanwhile to the Claude session that added it
-while that one takes messages (one nod open did not open says its socket at nod add and at each
-nod command after), so the line says this session hears it, if it added it; with neither, it waits
-unheard until nod open opens the project's session, and nod --mine and nod ls --mine show it
-meanwhile. Each notice goes once: what one of them heard the other never hears, and a person's
-answer goes where its decision went, while it takes messages. One nod does not know hears too that
-nod session claim p<n> there makes it the project's session, only if the person says it is. /clear
-goes on under an ID nod open did not open: it hears nothing until nod open opens the project's
-session again, or nod session claim p<n> run in it makes it the project's session, its new
-conversation going on. One with no hooks cannot say it cleared, so what went to it after, until its
-next nod command, is lost: once nod open opens it again, nod ls --mine and nod --mine show what it
-missed. A session nod open opened that Claude Code goes on in under a new ID, as a copy (an account
-switch; its title then ends in "(Branch)"), keeps its place, a project's or a role's: the copy
-takes it as it starts, as nod session claim would; not while the session it copied runs on in
-another Claude Code, nor when the copy holds sessions of more than one place, which nod session
-claim then settles.
+reports its socket at its first nod command (Claude Code exports it to Bash too), and hears nothing
+before, unless its account has nod's hooks too (nod setup claude). A nod command in a project's
+session that cannot hear (not the project's latest, or no socket) says so on stderr. So does nod
+add, tell, resume, restart <task> or an answer in any other Claude session, for a project whose
+latest session cannot hear either (none, no socket known, or its socket gone): what that work brings
+goes meanwhile to the Claude session that added it while that one takes messages (one nod open did
+not open says its socket at nod add and at each nod command after), so the line says this session
+hears it, if it added it; with neither, it waits unheard until nod open opens the project's session,
+and nod --mine and nod ls --mine show it meanwhile. Each notice goes once: what one of them heard
+the other never hears, and a person's answer goes where its decision went, while it takes messages.
+One nod does not know hears too that nod session claim p<n> there makes it the project's session,
+only if the person says it is. /clear goes on under an ID nod open did not open: it hears nothing
+until nod open opens the project's session again, or nod session claim p<n> run in it makes it the
+project's session, its new conversation going on. One with no hooks cannot say it cleared, so what
+went to it after, until its next nod command, is lost: once nod open opens it again, nod ls --mine
+and nod --mine show what it missed. A session nod open opened that Claude Code goes on in under a
+new ID, as a copy (an account switch; its title then ends in "(Branch)"), keeps its place, a
+project's or a role's: the copy takes it as it starts, as nod session claim would; not while the
+session it copied runs on in another Claude Code, nor when the copy holds sessions of more than one
+place, which nod session claim then settles.
 A helper hears the same way of the project's tasks it added or was handed (nod hand): the latest
 session of its name, while it takes messages. While it does not, the project's session hears of
 them, so nothing is lost, and a notice not sent yet goes to whichever of the two hears when it is
@@ -744,6 +761,16 @@ switch (command) {
   case 'compact':
     compactCommand(rest)
     break
+  case 'setup': {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      options: { 'config-dir': { type: 'string' } },
+      allowPositionals: true,
+    })
+    if (positionals.join(' ') !== 'claude') throw new Error(USAGE)
+    console.log(setupClaude(values['config-dir'] ?? (process.env.CLAUDE_CONFIG_DIR || null), home))
+    break
+  }
   case 'hook':
     await hook(rest[0])
     break
@@ -1255,9 +1282,9 @@ async function promptHook(): Promise<never> {
   process.exit(0)
 }
 
-// The SessionStart and SessionEnd hook of a session nod open opened (onInbox), the same way: a
-// project session starts and ends whatever becomes of this, and SessionStart's stdout would go
-// into it.
+// The SessionStart and SessionEnd hook of a session nod open opened, or of any session of an
+// account that has nod's hooks (nod setup claude) (onInbox), the same way: a project session starts
+// and ends whatever becomes of this, and SessionStart's stdout would go into it.
 async function inboxHook(): Promise<never> {
   console.log = console.error
   try {
@@ -1324,11 +1351,14 @@ async function toolHook(): Promise<never> {
 
 // The PreToolUse hook of AskUserQuestion in a session nod open opens (onAsk), the same way: it
 // prints Claude Code's deny for a dialog it sends back once, and else nothing, whatever goes wrong
-// (a file it cannot read or write, an input it does not know), so the dialog shows.
+// (a file it cannot read or write, an input it does not know), so the dialog shows. Set for the
+// whole account (nod setup claude), it runs in every session and worker: it acts in one nod knows.
 async function askHook(): Promise<never> {
   console.log = console.error
   try {
-    const answer = onAsk(home, AskEvent.parse(JSON.parse(await Bun.stdin.text())))
+    const event = AskEvent.parse(JSON.parse(await Bun.stdin.text()))
+    const asks = asksBack(new Todos(new Ledger(home)).session(event.session_id))
+    const answer = asks ? onAsk(home, event) : null
     if (answer !== null) await Bun.write(Bun.stdout, `${JSON.stringify(answer)}\n`)
   } catch (error) {
     console.error(`nod: could not check the question dialog: ${message(error)}`)
@@ -1348,7 +1378,9 @@ async function mcpCommand(): Promise<never> {
     ledger: new Ledger(home),
     home,
     terminals,
-    session: values.session ?? null,
+    // One of the account's (nod setup claude) has none: Claude Code gives it the session's ID as it
+    // gives its Bash (measured on 2.1.351).
+    session: values.session ?? sessionFromEnv(),
     env: process.env,
     write: (line) => process.stdout.write(`${line}\n`),
   })
@@ -1368,6 +1400,24 @@ function attach(taskId: number): void {
     env,
   })
   process.exit(result.exitCode)
+}
+
+// Says on stderr when what nod setup claude printed, as the Claude account `config` has it, is of
+// another nod, bun or home (setupDrift). A file it cannot read counts as none: the session opens.
+function warnSetupDrift(config: string | null): void {
+  const read = (file: string): string | null => {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch {
+      return null
+    }
+  }
+  const settings = read(join(config ?? join(homedir(), '.claude'), 'settings.json'))
+  const account = read(join(config ?? homedir(), '.claude.json'))
+  if (!setupDrift(settings, account, home)) return
+  console.error(
+    `nod: the Claude account ${config ?? '~/.claude'} has nod's hooks or server of another nod, bun or home than this one; they fail once that one is gone, and run beside nod open's own meanwhile: nod setup claude prints them anew`,
+  )
 }
 
 // Claude Code in this terminal, in the project's session, with this shell's environment and how
@@ -1396,6 +1446,7 @@ function open(args: string[]): void {
     values.project,
     cleared(values.description),
   )
+  warnSetupDrift(config)
   const env = { ...process.env }
   compactEnv(env, home)
   shutDiffPanel(env)

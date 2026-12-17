@@ -28,7 +28,7 @@ import { message } from './proc'
 import { askedAgain } from './review'
 import { movedTo, wentIn } from './sending'
 import { pasted, running, type Terminals } from './tmux'
-import { SELF } from './todos'
+import { SELF, type Session } from './todos'
 import { derivedFrom, HELD_BACK, PASTE_WRAP, promptMark, transcriptTail } from './transcript'
 import {
   currentTurn,
@@ -430,6 +430,7 @@ const Option = z.object({ label: z.unknown(), description: z.unknown(), preview:
 export const AskEvent = z.object({
   session_id: Id,
   prompt_id: Id.optional(),
+  tool_use_id: Id.optional(),
   tool_input: z.object({
     questions: z.array(
       z
@@ -457,7 +458,8 @@ export const SENT_BACK = {
 }
 
 // Where the session `session` keeps the calls onAsk sent back in its latest prompt and the model has
-// not called again: that prompt's ID on the first line, then a digest a call.
+// not called again: that prompt's ID on the first line, with the last call's ID and its answer
+// (back or shown) when the hook was given one, then a digest a call.
 const askedFile = (home: string, session: string): string => join(home, 'asked', session)
 
 // Called by the PreToolUse hook of AskUserQuestion in a session nod open opens: the dialog hides
@@ -472,6 +474,9 @@ const askedFile = (home: string, session: string): string => join(home, 'asked',
 // option's label and description are shown here, not previews` (2.1.346, measured), and the tool
 // shows no preview of a multi-select question (its description, 2.1.332). Anything else gets no
 // answer, never an allow. What is kept is a digest of each call sent back, no words of it.
+// The same call again (`tool_use_id`) gets the answer it got: the hook set twice under two commands,
+// by nod open's flags and by the account's settings of another nod or bun (nod setup claude), runs
+// twice, and a second answer of its own would show the dialog the first sent back.
 // ponytail: one file a session, never removed; it holds the latest prompt's digests only. Two hooks
 // of a session at once may lose one, which sends that call back once more.
 export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SENT_BACK | null {
@@ -487,15 +492,42 @@ export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SEN
     (q.options ?? []).map((o) => [o.label, o.description]),
   ])
   const digest = createHash('sha256').update(JSON.stringify(shows)).digest('hex')
-  const prompt = event.prompt_id ?? ''
   const file = askedFile(home, event.session_id)
-  const kept = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []
-  const sent = kept[0] === prompt ? kept : [prompt]
-  const again = sent.indexOf(digest, 1)
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, (again > 0 ? sent.toSpliced(again, 1) : [...sent, digest]).join('\n'))
-  return again > 0 ? null : SENT_BACK
+  const kept = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const { back, keep } = askedBack(kept, event.prompt_id ?? '', event.tool_use_id, digest)
+  if (keep !== kept) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, keep)
+  }
+  return back ? SENT_BACK : null
 }
+
+// Whether onAsk sends back call `call` (its tool_use_id, if the hook was given one) of prompt
+// `prompt` whose questions digest to `digest`, by what the session's file holds (`kept`,
+// askedFile), and what it holds after (`keep`). The same call again gets the answer it got and
+// changes nothing.
+export function askedBack(
+  kept: string,
+  prompt: string,
+  call: string | undefined,
+  digest: string,
+): { back: boolean; keep: string } {
+  const [head = '', ...digests] = kept === '' ? [] : kept.split('\n')
+  const [was, lastCall, said] = head.split(' ')
+  if (call !== undefined && call === lastCall) return { back: said === 'back', keep: kept }
+  const sent = was === prompt ? digests : []
+  const again = sent.indexOf(digest)
+  const back = again < 0
+  const mark = call === undefined ? prompt : `${prompt} ${call} ${back ? 'back' : 'shown'}`
+  return { back, keep: [mark, ...(back ? [...sent, digest] : sent.toSpliced(again, 1))].join('\n') }
+}
+
+// Whether the question dialog hook acts in the session the ledger has as `session`: one nod open
+// opens or nod knows by a role, but a relay's, which asks the person nothing (openSettings). Set for
+// a whole account (nod setup claude) it runs in every session, a worker's too, whose dialogs show
+// as they come.
+export const asksBack = (session: Session | null): boolean =>
+  session !== null && session.role !== 'relay'
 
 // The attempt a hook event belongs to. A turn nod did not send, one a person typed straight into
 // the worker's terminal or one Claude Code went on to by itself (once background agents it waited
