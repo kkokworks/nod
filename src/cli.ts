@@ -99,6 +99,7 @@ import {
   DESCRIBES,
   describeHelper,
   helperBeside,
+  helperGone,
   helperLine,
   helperTells,
   namedSeat,
@@ -122,6 +123,7 @@ import {
   oneOf,
   parseRef,
   SELF,
+  type Session,
   type SessionRole,
   seatHelps,
   Todos,
@@ -1788,6 +1790,7 @@ async function open(args: string[]): Promise<void> {
       values.project,
       cleared(values.description),
       values.orchestrator,
+      config,
     )
     const lead = beside.orchestrator.name
     try {
@@ -1797,7 +1800,9 @@ async function open(args: string[]): Promise<void> {
         `could not split the pane of the orchestrator ${clean(lead)} (${message(error)}): nod open ${beside.opens} in another terminal opens the helper`,
       )
     }
-    console.log(`opened the helper ${clean(ref)} in a pane beside the orchestrator ${clean(lead)}`)
+    console.log(
+      `split the pane of the orchestrator ${clean(lead)}: nod open opens the helper ${clean(ref)} there`,
+    )
     return
   }
   const { argv, cwd, orchestrator } = openSession(
@@ -1811,7 +1816,10 @@ async function open(args: string[]): Promise<void> {
     cleared(values.description),
     values.orchestrator,
   )
-  if (orchestrator !== undefined) await openHelpersBeside(home, todos, orchestrator, cwd, nod)
+  if (orchestrator !== undefined) {
+    const gone = (helper: Session) => helperGone(config, helper, orchestrator)
+    await openHelpersBeside(home, todos, orchestrator, cwd, nod, gone)
+  }
   warnSetupDrift(config)
   const env = { ...process.env }
   compactEnv(env, home)

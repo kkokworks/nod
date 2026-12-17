@@ -323,6 +323,30 @@ function opening(
 // A transcript line of something said, by the person or by Claude.
 const SAID = /"type":"(user|assistant)"/
 
+// Whether nod open goes back into `last` (`again`), by its transcript in the account `config`
+// (`kept`, and `said`: something was said in it): when something was said, or none is kept (closed
+// before a word, or kept in another account's folder); not when its transcript holds nothing said.
+function goingBack(config: string | null, last: Session | null) {
+  const kept = last === null ? null : transcriptPath(config, last.sessionKey)
+  // ponytail: reads the whole transcript once per open; one of 69 MB took about 50 ms.
+  const said = kept !== null && SAID.test(readFileSync(kept, 'utf8'))
+  const again = last !== null && (said || kept === null) ? last : null
+  return { kept, said, again }
+}
+
+// Why nod open cannot go back into `again`: the folder it was opened in is gone. `of`, `opens`: as
+// opening names it.
+const goneFolder = (again: Session | null, of: string, opens: string): string | null =>
+  again !== null && !existsSync(again.cwd)
+    ? `${of}'s session was opened in ${again.cwd}, which is gone; nod open ${opens} --new opens a new one here`
+    : null
+
+// Why `nod open <helper>` of the orchestrator `helps` refuses to go back into its latest session,
+// `latest`, as above; null when it does not. Asked before nod splits a pane for it, as a pane whose
+// nod open fails may close with its error.
+export const helperGone = (config: string | null, latest: Session, helps: string): string | null =>
+  goneFolder(goingBack(config, latest).again, clean(latest.name), helperOpens(latest.name, helps))
+
 // What `nod open` runs, and in which folder. The project's latest session is resumed in the folder
 // it was opened in; a new one (`fresh`, or none yet) is recorded with `cwd` first and is the
 // project's from then on. Either way the session has the project's tasks and decisions as its own
@@ -372,15 +396,9 @@ export function openSession(
     ...(orchestrates ? openBoard() : []),
   ]
   const last = fresh ? null : latest
-  const kept = last === null ? null : transcriptPath(config, last.sessionKey)
-  // ponytail: reads the whole transcript once per open; one of 69 MB took about 50 ms.
-  const said = kept !== null && SAID.test(readFileSync(kept, 'utf8'))
-  const again = last !== null && (said || kept === null) ? last : null
-  if (again !== null && !existsSync(again.cwd)) {
-    throw new Error(
-      `${of}'s session was opened in ${again.cwd}, which is gone; nod open ${opens} --new opens a new one here`,
-    )
-  }
+  const { kept, said, again } = goingBack(config, last)
+  const gone = goneFolder(again, of, opens)
+  if (gone !== null) throw new Error(gone)
   if (description !== undefined && helps !== null) todos.describeHelper(helps, ref, description)
   // A named session's name is what nod open knows it by, kept; a project's follows the title.
   if (again?.role === 'project') todos.setSessionName(again.id, name)
@@ -411,7 +429,9 @@ export function openSession(
 // `nod open <name> ... --split`: the orchestrator's helper nod open would open (opening), to open by
 // nod open `args` in a pane beside the orchestrator's latest session (openBeside), which a Claude
 // Code runs (`on`: running), the helper's latest not; what it is for from now on kept as nod open
-// keeps it, once the rest holds. Throws for any other session, and as nod open throws.
+// keeps it, once the rest holds. `opens`: what opens it in another terminal. Throws for any other
+// session, and as nod open throws, its gone folder (the account `config`'s transcript) too: a pane
+// whose nod open fails may close with its error.
 export function helperBeside(
   todos: Todos,
   ref: string,
@@ -420,9 +440,10 @@ export function helperBeside(
   project: string | undefined,
   description: string | null | undefined,
   orchestrator: string | undefined,
+  config: string | null,
   on: (s: Session) => boolean = running,
 ): { orchestrator: Session; args: string[]; opens: string } {
-  const { owner, latest, opens } = opening(todos, ref, role, project, orchestrator)
+  const { of, owner, latest, opens } = opening(todos, ref, role, project, orchestrator)
   const helps = typeof owner === 'object' && owner.role === 'helper' ? seatHelps(owner) : null
   if (typeof helps !== 'string') {
     throw new Error(
@@ -438,6 +459,8 @@ export function helperBeside(
       `no Claude Code runs the orchestrator ${clean(helps)} now, so nod has no pane of it to split: nod open ${clean(quote(helps))} opens it with its helpers beside it`,
     )
   }
+  const gone = goneFolder(goingBack(config, fresh ? null : latest).again, of, opens)
+  if (gone !== null) throw new Error(gone)
   if (description !== undefined) todos.describeHelper(helps, ref, description)
   const args = [
     'open',
@@ -448,7 +471,7 @@ export function helperBeside(
     helps,
     ...(fresh ? ['--new'] : []),
   ]
-  return { orchestrator: lead, args, opens }
+  return { orchestrator: lead, args, opens: fresh ? `${opens} --new` : opens }
 }
 
 // The project `nod add` puts its work in, by the Claude session it runs in (`session`). One nod

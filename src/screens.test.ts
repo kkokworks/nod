@@ -1004,7 +1004,7 @@ test('each default plugin splits its pane, the new one on the right; a line of a
   const home = tmp.make('nod-screens-split-')
   const file = join(home, 'screens.json')
   expect(Object.fromEntries(DEFAULT_SCREENS.map((d) => [d.name, d.split]))).toEqual({
-    tmux: ['tmux', 'split-window', '-d', '-h', '-t', '{}', '{command}'],
+    tmux: ['tmux', 'split-window', '-d', '-h', '-t', '{}', 'sh', '-c', '{command}'],
     orca: [
       'orca',
       'terminal',
@@ -1114,7 +1114,7 @@ test('the line a split pane runs is nod’s words by this nod, in the folder, wi
   expect(existsSync(join(dir, 'ran'))).toBe(false)
 })
 
-test('a split runs the plugin’s split command with the line in its words, with no shell; one Orca says may still open is waited for, not split again; one that fails says why', async () => {
+test('a split runs the plugin’s split command with the line in its words, with no shell; one Orca says may still open is waited for, not split again; one that fails says why, and that its pane may still open when it ran out of time or the wait failed', async () => {
   const dir = tmp.make('nod-split-')
   const calls = join(dir, 'calls')
   // A terminal that splits once it is asked to wait for the pane it said may still open.
@@ -1124,8 +1124,10 @@ test('a split runs the plugin’s split command with the line in its words, with
     `#!/bin/sh
 printf '%s|' "$@" >> ${calls}; echo "$SERVER" >> ${calls}
 case "$*" in
+  *lost*--retry-split*) echo 'Nothing was split' >&2; exit 3 ;;
   *--retry-split*) exit 0 ;;
-  *late*) echo 'Timed out waiting for split pane handle: pane leaf-7 in tab t1 may still open and run its command.' >&2
+  *slow*) sleep 5 ;;
+  *late*|*lost*) echo 'Timed out waiting for split pane handle: pane leaf-7 in tab t1 may still open and run its command.' >&2
     echo 'Next: Do not split again. With an orca CLI that has --retry-split, re-run the same command with --retry-split leaf-7 to wait for this pane and get its handle.' >&2
     exit 1 ;;
   *bad*) echo 'no such pane' >&2; exit 2 ;;
@@ -1138,19 +1140,28 @@ esac
     env: 'TERM_PANE',
     pass: ['SERVER'],
     command: ['true'],
-    split: [term, '--pane={}', '{command}'],
+    // A mark of no text of nod's, as an object's own key, stays as it is.
+    split: [term, '--pane={}', '{constructor}', '{command}'],
   }
   const at = (value: string) => ({ plugin: 'term', value, env: { SERVER: 's1' } })
   const line = "cd '/w' && 'nod' 'open' 'x; y'"
   await splitPane([plugin], at('p1'), line)
-  expect(readFileSync(calls, 'utf8')).toBe(`--pane=p1|${line}|s1\n`)
+  expect(readFileSync(calls, 'utf8')).toBe(`--pane=p1|{constructor}|${line}|s1\n`)
   rmSync(calls)
   await splitPane([plugin], at('late'), line)
   expect(readFileSync(calls, 'utf8')).toBe(
-    `--pane=late|${line}|s1\n--pane=late|${line}|--retry-split|leaf-7|s1\n`,
+    `--pane=late|{constructor}|${line}|s1\n--pane=late|{constructor}|${line}|--retry-split|leaf-7|s1\n`,
   )
   await expect(splitPane([plugin], at('bad'), line)).rejects.toThrow(
-    `the screen plugin term's split command ["${term}","--pane=bad","{command}"] exited 2: no such pane`,
+    `the screen plugin term's split command ["${term}","--pane=bad","{constructor}","{command}"] exited 2: no such pane`,
+  )
+  const mayOpen = '; its pane may still open and run the line: look for it first'
+  await expect(splitPane([plugin], at('bad'), line)).rejects.not.toThrow(mayOpen)
+  await expect(splitPane([plugin], at('lost'), line)).rejects.toThrow(
+    `the screen plugin term's split command ["${term}","--pane=lost","{constructor}","{command}"] with --retry-split leaf-7 exited 3: Nothing was split${mayOpen}`,
+  )
+  await expect(splitPane([plugin], at('slow'), line, 200)).rejects.toThrow(
+    `the screen plugin term's split command ["${term}","--pane=slow","{constructor}","{command}"] did not end in 200 ms${mayOpen}`,
   )
   await expect(splitPane([{ ...plugin, split: [] }], at('p1'), line)).rejects.toThrow(
     'the screen plugin term has no split command',

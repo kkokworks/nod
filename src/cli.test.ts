@@ -2898,6 +2898,24 @@ test('nod open <orchestrator> opens its helpers no Claude Code runs in panes spl
   )
   rmSync(full)
   expect(splits()).toEqual([])
+  // One nod open would refuse, its folder gone, gets no pane, which could close with the error.
+  const gone = join(here, 'gone')
+  mkdirSync(gone)
+  todos.addSession({ role: 'helper', name: 'logs', orchestrator: 'lead' }, 'key-logs', gone)
+  writeFileSync(join(projectFolder(account, here), 'key-logs.jsonl'), said)
+  rmSync(gone, { recursive: true })
+  const logsGone = `logs's session was opened in ${gone}, which is gone; nod open 'logs' --role helper --orchestrator 'lead' --new opens a new one here`
+  expect(nod('pane 1', 'open', 'lead')).toEqual({
+    code: 0,
+    out: lead,
+    err: `nod: the helper logs opens in no pane beside this one: ${logsGone}\n`,
+  })
+  expect(
+    splits().map(([pane, line]) => [
+      pane,
+      line.endsWith(`'notes' '--role' 'helper' '--orchestrator' 'lead'`),
+    ]),
+  ).toEqual([['pane 1', true]])
 
   // --split: beside the orchestrator's pane, as nod recorded it, while a Claude Code runs it.
   const refused = (why: string, ...args: string[]): void => {
@@ -2917,6 +2935,7 @@ test('nod open <orchestrator> opens its helpers no Claude Code runs in panes spl
     JSON.stringify({ plugin: 'fake', value: 'pane 0', env: {} }),
   )
   refused('a Claude Code runs the helper docs already, in its own terminal', 'docs', '--split')
+  refused(logsGone, 'logs', '--split')
   refused(
     "--split opens an orchestrator's helper in a pane beside it: nod open <name> --role helper --orchestrator <name> --split",
     'lead',
@@ -2937,7 +2956,7 @@ test('nod open <orchestrator> opens its helpers no Claude Code runs in panes spl
   )
   expect(added).toEqual({
     code: 0,
-    out: 'opened the helper fresh in a pane beside the orchestrator lead\n',
+    out: 'split the pane of the orchestrator lead: nod open opens the helper fresh there\n',
     err: '',
   })
   expect(todos.helperDescription('lead', 'fresh')).toBe('Reads the logs')
@@ -2953,6 +2972,13 @@ test('nod open <orchestrator> opens its helpers no Claude Code runs in panes spl
     `could not split the pane of the orchestrator lead (none of the screen plugins' variables (A_PANE) was set where it shows: add its terminal's plugin to ${join(home, 'screens.json')} (README)): nod open 'notes' --role helper --orchestrator 'lead' in another terminal opens the helper`,
     'notes',
     '--split',
+  )
+  // What opens it elsewhere keeps --new.
+  refused(
+    "nod open 'notes' --role helper --orchestrator 'lead' --new in another terminal opens the helper",
+    'notes',
+    '--split',
+    '--new',
   )
   expect(splits()).toEqual([])
 }, 30_000)

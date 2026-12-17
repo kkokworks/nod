@@ -51,8 +51,9 @@ export type ScreenPlugin = z.infer<typeof Plugin>
 // The pane first (list-panes fails for one there is not, as display-message does not): a paste to one
 // that is gone fails after the buffer is loaded, and leaves the text in the person's server.
 // ponytail: a pane gone between the check and the paste still leaves it.
-// A split puts the new pane on the right (-h) and leaves the person in theirs (-d); a line in one
-// word goes to tmux's default-shell -c (tmux(1)).
+// A split puts the new pane on the right (-h) and leaves the person in theirs (-d), and runs the line
+// with sh -c: several words run as they are, where one would go to the person's default-shell, which
+// may read the line otherwise (fish) (tmux(1), 3.0 and later).
 export const TMUX_SCREEN: ScreenPlugin = {
   name: 'tmux',
   env: 'TMUX_PANE',
@@ -64,7 +65,7 @@ export const TMUX_SCREEN: ScreenPlugin = {
     ['tmux', 'paste-buffer', '-p', '-r', '-d', '-b', 'nod-send-{}', '-t', '{}'],
     ['tmux', 'send-keys', '-t', '{}', 'Enter'],
   ],
-  split: ['tmux', 'split-window', '-d', '-h', '-t', '{}', '{command}'],
+  split: ['tmux', 'split-window', '-d', '-h', '-t', '{}', 'sh', '-c', '{command}'],
 }
 
 // tmux first, as said above. Orca's read was measured reading a session's screen (README); its
@@ -76,9 +77,10 @@ export const TMUX_SCREEN: ScreenPlugin = {
 // the program asked for one, then sends a carriage return. wezterm cli goes to the instance
 // WEZTERM_UNIX_SOCKET names, when set, before it looks for a running one, so a pane number is the
 // session's instance's as TMUX makes it the session's tmux server's. Their splits put the new pane on
-// the right too: Orca's (its help, and its code: the line goes to the new pane's shell once that is
-// ready) left to right, WezTerm's and kitty's (their documentation) with sh -c, as both run a
-// program, not a line; kitty's in the tab of the session's window, next to it, the person kept there.
+// the right too: Orca's (its guide, orca skills get orca-cli, and its code: the line goes to the new
+// pane's shell once that is ready, so the person's shell reads it) left to right, WezTerm's and
+// kitty's (their documentation) with sh -c, as both run a program, not a line; kitty's in the tab of
+// the session's window, next to it, the person kept there.
 export const DEFAULT_SCREENS: ScreenPlugin[] = [
   TMUX_SCREEN,
   {
@@ -215,10 +217,13 @@ function pluginAt(plugins: ScreenPlugin[], at: At): ScreenPlugin {
 
 // A command's words with the pane's value in place of each `{}` inside them, and each of `named` in
 // place of its mark (`{text}`, `{command}`), a mark not given left as it is; in one pass, so a mark
-// inside what goes in is none. A function, so a `$&` or `$$` in it is no replacement pattern.
+// inside what goes in is none, nor one of an object's own (`{constructor}`). A function, so a `// inside what goes in is none. A function, so a `$&` or `$$` in it is no replacement pattern.`
+// or `$` in it is no replacement pattern.
 const filled = (words: string[], value: string, named: Record<string, string> = {}): string[] =>
   words.map((word) =>
-    word.replace(/\{(\w*)\}/g, (mark, key: string) => (key === '' ? value : (named[key] ?? mark))),
+    word.replace(/\{(\w*)\}/g, (mark, key: string) =>
+      key === '' ? value : Object.hasOwn(named, key) ? (named[key] ?? mark) : mark,
+    ),
   )
 
 // Runs `argv`, a command of the plugin's for the pane `at`, with no shell, so what went into its
@@ -361,7 +366,8 @@ export function openLine(
 // it. One whose error says to run it again with --retry-split <id> (Orca's, when the new pane did
 // not show in time: it may still open and run the line) runs again so, once, to wait for that pane,
 // as a second split would run the line twice. Throws why it could not: no such plugin now, one with
-// no split command, or runPlugin's.
+// no split command, or runPlugin's; and, when the split ran out of time or the wait failed, that the
+// pane may still open, so the line is not run elsewhere before a look.
 export async function splitPane(
   plugins: ScreenPlugin[],
   at: At,
@@ -373,13 +379,21 @@ export async function splitPane(
   if (words.length === 0) throw new Error(`the screen plugin ${plugin.name} has no split command`)
   const argv = filled(words, at.value, { command })
   const shown = `the screen plugin ${plugin.name}'s split command ${JSON.stringify(filled(words, at.value))}`
+  const mayOpen = (error: unknown) =>
+    new Error(`${message(error)}; its pane may still open and run the line: look for it first`)
   try {
     await runPlugin(plugin, at, argv, shown, timeoutMs)
   } catch (error) {
     const split = /--retry-split (\S+)/.exec((error as { stderr?: string }).stderr ?? '')?.[1]
-    if (split === undefined) throw error
+    if (split === undefined) {
+      throw (error as { timedOut?: boolean }).timedOut === true ? mayOpen(error) : error
+    }
     const again = [...argv, '--retry-split', split]
-    await runPlugin(plugin, at, again, `${shown} with --retry-split ${split}`, timeoutMs)
+    try {
+      await runPlugin(plugin, at, again, `${shown} with --retry-split ${split}`, timeoutMs)
+    } catch (retried) {
+      throw mayOpen(retried)
+    }
   }
 }
 
@@ -392,7 +406,9 @@ export const closedHelpers = (
 // `nod open <orchestrator>`, before its Claude Code opens: each of its helpers no Claude Code runs,
 // by nod open in a pane split from the one this runs in (screenOf `env`), in `cwd` (openLine). Where
 // nod cannot split it (splitTarget, or the split failed), stderr says why and the nod open that opens
-// it: nothing here keeps the orchestrator from opening. A project's helpers could open the same way.
+// it; one nod open would refuse (`gone`: why, its folder gone, say) it says why, and splits nothing
+// for, as a pane whose nod open fails may close with its error. Nothing here keeps the orchestrator
+// from opening. A project's helpers could open the same way, given the project for the orchestrator.
 // ponytail: each split halves the orchestrator's pane; splitting the last helper's instead needs the
 // new pane's id, which each terminal prints its own way.
 export async function openHelpersBeside(
@@ -401,6 +417,7 @@ export async function openHelpersBeside(
   orchestrator: string,
   cwd: string,
   nod: string[],
+  gone: (helper: Session) => string | null = () => null,
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   const closed = closedHelpers(todos.helperSessions(orchestrator))
@@ -413,7 +430,13 @@ export async function openHelpersBeside(
   } catch (error) {
     target = message(error)
   }
-  for (const { name } of closed) {
+  for (const helper of closed) {
+    const { name } = helper
+    const refused = gone(helper)
+    if (refused !== null) {
+      console.error(`nod: the helper ${clean(name)} opens in no pane beside this one: ${refused}`)
+      continue
+    }
     const args = ['open', name, '--role', 'helper', '--orchestrator', orchestrator]
     try {
       if (typeof target === 'string') throw new Error(target)
