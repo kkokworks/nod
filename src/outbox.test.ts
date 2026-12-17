@@ -392,11 +392,14 @@ test('nod outbox takes a message from any session with where it came from, refus
   ])
 }, 30_000)
 
-test('nod outbox guard keeps a pattern a line in nod home; a Claude session only adds one, and a worker changes none', () => {
+test('nod outbox guard keeps a pattern a line in nod home, changed from a shell alone, not a Claude session or a worker', () => {
   const home = tmp.make('nod-outbox-cli-')
   const nod = runner(home)
   expect(nod(null, ['outbox', 'guard']).out).toBe('no outbox guard: the hook stops nothing\n')
-  expect(nod(PROJECT, ['outbox', 'guard', 'add', 'chat-script post']).out).toBe(
+  expect(nod(PROJECT, ['outbox', 'guard', 'add', 'post']).err).toContain(
+    'the person sets the outbox guard, from a shell of their own',
+  )
+  expect(nod(null, ['outbox', 'guard', 'add', 'chat-script post']).out).toBe(
     'chat-script post  (Bash commands)\n',
   )
   expect(nod(null, ['outbox', 'guard', 'add', 'mcp__chat__post.*']).out).toBe(
@@ -404,13 +407,13 @@ test('nod outbox guard keeps a pattern a line in nod home; a Claude session only
   )
   expect(readGuards(home)).toEqual(['chat-script post', 'mcp__chat__post.*'])
   expect(nod(PROJECT, ['outbox', 'guard', 'rm', 'chat-script post']).err).toContain(
-    'a Claude session can only add an outbox guard',
+    'a Claude session or a worker changes none',
   )
   expect(nod(null, ['outbox', 'guard', 'add', 'x'], { more: { NOD_TASK: '7' } }).err).toContain(
-    'a worker cannot change the outbox guard',
+    'a Claude session or a worker changes none',
   )
   expect(nod(null, ['outbox', 'guard', 'add', 'post(']).err).toContain('not a regular expression')
-  expect(nod(PROJECT, ['outbox', 'guard', 'add', '.*']).err).toContain('matches more than sends')
+  expect(nod(null, ['outbox', 'guard', 'add', '.*']).err).toContain('matches more than sends')
   expect(nod(null, ['outbox', 'guard', 'rm', 'nope']).err).toContain('no outbox guard nope')
   expect(nod(null, ['outbox', 'guard', 'rm', 'chat-script post']).out).toBe(
     'mcp__chat__post.*  (MCP tools)\n',

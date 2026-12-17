@@ -378,9 +378,8 @@ const USAGE = `usage:
                                    a helper's, a relay's, a worker's, one nod does not know), with
                                    how to put it in the outbox instead. With none, it stops
                                    nothing. One that matches any command (it matches empty
-                                   text), nod outbox add or nod's decide tool is refused. A Claude
-                                   session can add one but not take one away; a worker can do
-                                   neither
+                                   text), nod outbox add or nod's decide tool is refused. Only a
+                                   shell changes it, not a Claude session or a worker
   nod ls [--all] [--mine] [--plain | --json]
                                    tasks not yet collected by gc (--all: every task; --mine: only
                                    this Claude session's: those it added, or, in a session nod
@@ -1175,24 +1174,22 @@ function printOutbox(i: OutboxItem): void {
 }
 
 // `nod outbox guard`: what counts as a send, which the guard stops in any session but an
-// orchestrator's. A Claude session can add one but not take one away, which would let it send; a
-// worker can do neither.
+// orchestrator's. The person sets it from a shell: a Claude session or a worker that took one away
+// could send, and one that added a broad one would stop other commands in every session until the
+// person took it away.
 function guardCommand([sub, ...args]: string[]): void {
   let guards = readGuards(home)
   if (sub !== undefined) {
     const [guard, ...more] = args
     if (guard === undefined || more.length > 0) throw new Error(USAGE)
-    if (process.env.NOD_TASK !== undefined) {
-      throw new Error('a worker cannot change the outbox guard')
+    if (process.env.NOD_TASK !== undefined || process.env.CLAUDECODE) {
+      throw new Error(
+        'the person sets the outbox guard, from a shell of their own; a Claude session or a worker changes none',
+      )
     }
     if (sub === 'add') {
       guards = guardsWith(guards, guard)
     } else if (sub === 'rm') {
-      if (process.env.CLAUDECODE) {
-        throw new Error(
-          'a Claude session can only add an outbox guard; take one away from a shell of your own',
-        )
-      }
       if (!guards.includes(guard)) throw new Error(`no outbox guard ${guard}`)
       guards = guards.filter((g) => g !== guard)
     } else {
