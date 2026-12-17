@@ -139,13 +139,19 @@ test('a task’s tokens are counted by part and model: a response once for its I
 
 // Its rows of the session `s` it copied, either way Claude Code writes them (madeFrom in
 // transcript.ts): after them a row that names `s`, or each naming it in its forkedFrom.
+const forked = (s: string, ...rows: object[]) =>
+  rows.map((r) => ({ ...r, sessionId: 'copy', forkedFrom: { sessionId: s } }))
 const copies = {
   'derived-from': (s: string, ...rows: object[]) => [
     ...rows,
     { type: 'derived-from', sessions: [{ id: s, via: 'branch' }] },
   ],
-  forkedFrom: (s: string, ...rows: object[]) =>
-    rows.map((r) => ({ ...r, sessionId: 'copy', forkedFrom: { sessionId: s } })),
+  forkedFrom: forked,
+  // And compacted since, which names only the copy in a derived-from row.
+  'forkedFrom, compacted': (s: string, ...rows: object[]) => [
+    ...forked(s, ...rows),
+    { type: 'derived-from', sessions: [{ id: 'copy', via: 'compact' }] },
+  ],
 }
 
 test.each(Object.entries(copies))(

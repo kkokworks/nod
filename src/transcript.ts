@@ -149,27 +149,34 @@ export function derivedFrom(file: string): { sessions: string[]; at: number } | 
 // The sessions Claude Code made the session of the transcript `text` from, and where in it, in bytes,
 // the new session's own rows begin; null for one made from none. Claude Code makes one as it goes on
 // in a copy of a session another account started, the choice its dialog "This session belongs to
-// another account" offers, under a new session ID. Its last `derived-from` row, which comes after
-// the rows it copied, those of a copy too, names them (`via: branch`), its own rows from there
-// (2.1.340, whose copied rows keep the session ID they had). Without one, each row it copied says the
+// another account" offers, under a new session ID, in one of two ways. Each row it copied says the
 // new ID, and the one it had in its own `forkedFrom.sessionId`; its own rows begin after the last of
-// those, which have none. Of 56 copies of 2026-12, nod's sessions' and others', 46 had both, the
-// derived-from row a few rows of no turn after those, and all named one ID in their forkedFrom: the
-// latest they went on from. Those IDs come the latest first.
+// those, which have none (56 copies of 2026-12, nod's sessions' and others', each naming one ID
+// there: the latest it went on from). Or its last `derived-from` row, which comes after the rows it
+// copied, those of a copy too, names them (`via: branch`), its own rows from there (2.1.340, whose
+// copied rows keep the session ID they had). Most copies of 2026-12 (46 of the 56) have both, the
+// derived-from row a few rows of no turn after the copied ones, naming the oldest first every session
+// of the line it came down, those it compacted or resumed in too (`via: compact`, `resume`). So the
+// forkedFrom IDs come first, the latest first, then those of the last derived-from row; and its own
+// rows begin after the copied ones: a derived-from row may come later, as it compacts, and one of a
+// copy that had none may name only the session itself (as one with no copy before it does).
 export function madeFrom(text: Buffer): { sessions: string[]; at: number } | null {
-  // Inside a message's text the words are escaped, so only a row's own key matches.
-  for (const { row, start } of rowsWith(text, '"type":"derived-from"')) {
-    const made = DerivedFrom.safeParse(row)
-    if (made.success) return { sessions: made.data.sessions.map((s) => s.id), at: start }
-  }
   let at = -1
   const sessions = new Set<string>()
+  // Inside a message's text the words are escaped, so only a row's own key matches.
   for (const { row, end } of rowsWith(text, '"forkedFrom":{')) {
     // Only one at the row's top: a row may hold one inside another object.
     const copied = ForkedFrom.safeParse(row)
     if (!copied.success) continue
     if (at === -1) at = Math.min(end + 1, text.length)
     sessions.add(copied.data.forkedFrom.sessionId)
+  }
+  for (const { row, start } of rowsWith(text, '"type":"derived-from"')) {
+    const made = DerivedFrom.safeParse(row)
+    if (!made.success) continue
+    for (const { id } of made.data.sessions) sessions.add(id)
+    if (at === -1) at = start
+    break
   }
   return at === -1 ? null : { sessions: [...sessions], at }
 }

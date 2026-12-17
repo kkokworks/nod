@@ -7110,9 +7110,20 @@ test('madeFrom reads what a copy was made from and where its own rows begin, eit
   // Rows saying the new ID, each with the one it had in its forkedFrom: its own rows after the last.
   const prefix = [...head, ...copied(A, 3)]
   expect(made(...prefix, ...own, ...quoted)).toEqual({ sessions: [A], at: bytes(...prefix) })
-  // As Claude Code writes them most: a derived-from row a little after those rows, which says.
+  // As Claude Code writes them most: a derived-from row a little after those rows, naming the line of
+  // sessions they went on from, the oldest first. The one they went on from comes first, and its own
+  // rows begin after those rows, as they do once it compacts, which adds such a row later on.
   const both = [...prefix, ...lines({ type: 'atis-latch' })]
-  expect(made(...both, ...derived, ...own)).toEqual({ sessions: [A], at: bytes(...both) })
+  const line = (...ids: [string, string][]) =>
+    lines({ type: 'derived-from', sessionId: N, sessions: ids.map(([id, via]) => ({ id, via })) })
+  const older = line([B, 'branch'], [A, 'branch'])
+  expect(made(...both, ...older, ...own)).toEqual({ sessions: [A, B], at: bytes(...prefix) })
+  const compacted = line([B, 'branch'], [A, 'branch'], [N, 'compact'])
+  const rows = [...both, ...older, ...own, ...compacted, ...own]
+  expect(made(...rows)).toEqual({ sessions: [A, B, N], at: bytes(...prefix) })
+  // One with no derived-from row compacted, which names only itself there.
+  const alone = line([N, 'compact'])
+  expect(made(...prefix, ...own, ...alone)).toEqual({ sessions: [A, N], at: bytes(...prefix) })
   // The latest first, should it name more than one.
   const twice = [...copied(A, 2), ...copied(B, 2)]
   expect(made(...twice, ...own)).toEqual({ sessions: [B, A], at: bytes(...twice) })
