@@ -55,7 +55,9 @@ export function tmpRoot(config: string | null): string {
 // take seconds: what the worker of a task told to go on meanwhile writes is in a folder made anew.
 // One a removal left under such a name goes too.
 // ponytail: a link put in between the look and the rename is followed; only one to a folder that has
-// a folder by that session's ID or number loses anything.
+// a folder by that session's ID or number loses anything. The transcripts are read in full each time,
+// for as long as Claude Code keeps them, so dropTemps reads those of every task gc collected; record
+// in the ledger that a task's temp folders are gone if that gets slow.
 export function removeTmp(
   root: string,
   cwd: string,
@@ -97,7 +99,8 @@ export function removeTmp(
   for (const session of isFolder(numbered) ? ids : []) {
     let folders: string[]
     try {
-      const file = transcriptPath(config, session, cwd)
+      // In the folder of `cwd` only, as the temp folders above: one gone sends no look through all.
+      const file = transcriptPath(config, session, cwd, false)
       const lines = (file === null ? [] : [file, ...subagentsOf(file)]).flatMap((f) =>
         readFileSync(f, 'utf8').split('\n'),
       )
@@ -107,11 +110,12 @@ export function removeTmp(
       continue
     }
     for (const folder of folders) {
-      if (!mine(session, folder)) continue
       left ??= readdirSync(numbered).filter((n) => GONE.test(n))
       const name = `${basename(folder)}.gone-`
       const leftovers = left.filter((n) => n.startsWith(name)).map((n) => join(numbered, n))
-      for (const at of [folder, ...leftovers]) if (isFolder(at)) drop(at)
+      // Asked only of one that is there, as above: `mine` may tell that it stays.
+      const there = [folder, ...leftovers].filter(isFolder)
+      if (there.length > 0 && mine(session, folder)) for (const at of there) drop(at)
     }
   }
   if (failed.length > 0) throw failed[0]

@@ -84,16 +84,18 @@ export function describeRule(rule: AccountRule): string {
 // so nod looks for the session's ID, which is in no other folder, in all of them. Given `cwd`, where
 // the session was opened, it looks in the folder of that name first: the web page looks for each
 // session that runs every few seconds, and going through every folder took 0.5 to 0.7 ms (655
-// folders, docs/design.md).
+// folders, docs/design.md). Not `elsewhere`, it looks in no other unless a hash may follow the name.
 export function transcriptPath(
   config: string | null,
   sessionId: string,
   cwd?: string,
+  elsewhere = true,
 ): string | null {
   const projects = join(config ?? join(homedir(), '.claude'), 'projects')
   if (cwd !== undefined) {
     const named = join(projects, folderName(cwd), `${sessionId}.jsonl`)
     if (existsSync(named)) return named
+    if (!elsewhere && folderName(cwd).length <= 200) return null
   }
   if (!existsSync(projects)) return null
   const folder = readdirSync(projects).find((f) =>

@@ -98,37 +98,42 @@ test('the numbered folders the transcripts of the sessions name go, not through 
   }
   // The session's own, the one of its second start, its subagent's, and a removal's leftover.
   const gone = ['111', '222', '333', `111.gone-${crypto.randomUUID()}`].map(numbered)
-  // One `mine` keeps, another session's, and another folder's leftover.
+  // One `mine` keeps, another session's, one of a session of another folder, and another folder's
+  // leftover.
   const kept = numbered('444')
   const stranger = `1110.gone-${crypto.randomUUID()}`
-  const others = ['555', stranger].map(numbered)
+  const others = ['555', '999', stranger].map(numbered)
   symlinkSync(outside, join(root, 's', '666'))
-  const transcript = join(projectFolder(config, cwd), `${MINE}.jsonl`)
-  mkdirSync(join(transcript.replace(/\.jsonl$/, ''), 'subagents'), { recursive: true })
   const at = (n: string): string => started(join(root, 's', n, 'scratchpad'))
-  writeFileSync(transcript, [at('111'), at('222'), at('444'), at('666')].join('\n'))
-  writeFileSync(
-    join(transcript.replace(/\.jsonl$/, ''), 'subagents', 'agent-a1.jsonl'),
-    `${at('333')}\n`,
-  )
-  // A session of another folder, and one with no transcript.
-  const theirs = join(projectFolder(config, base), `${THEIRS}.jsonl`)
-  mkdirSync(dirname(theirs), { recursive: true })
-  writeFileSync(theirs, at('555'))
+  const transcript = (folder: string, session: string, ...lines: string[]): string => {
+    const file = join(projectFolder(config, folder), `${session}.jsonl`)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, lines.join('\n'))
+    return file
+  }
+  // 888 is gone already.
+  const own = transcript(cwd, MINE, at('111'), at('222'), at('444'), at('666'), at('888'))
+  mkdirSync(join(own.replace(/\.jsonl$/, ''), 'subagents'), { recursive: true })
+  writeFileSync(join(own.replace(/\.jsonl$/, ''), 'subagents', 'agent-a1.jsonl'), at('333'))
+  const other = crypto.randomUUID()
+  transcript(cwd, other, at('555'))
+  transcript(base, THEIRS, at('999'))
   const asked: string[] = []
   const ours = (id: string, folder: string): boolean => {
     asked.push(folder)
     return id === MINE && folder !== kept
   }
 
-  const ids = [MINE, THEIRS, crypto.randomUUID()]
+  // And one with no transcript.
+  const ids = [MINE, other, THEIRS, crypto.randomUUID()]
   expect(removeTmp(root, cwd, ours, { config, ids })).toBe(true)
   expect(gone.map((d) => existsSync(d))).toEqual(gone.map(() => false))
   for (const d of [kept, ...others]) expect(readdirSync(join(d, 'scratchpad'))).toEqual(['a.txt'])
   expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('precious')
-  const all = ['111', '222', '333', '444', '555', '666']
+  // Of those there only, and not of a session of another folder.
+  const all = ['111', '222', '333', '444', '555']
   expect(asked.sort()).toEqual(all.map((n) => join(root, 's', n)))
-  expect(readdirSync(join(root, 's')).sort()).toEqual([stranger, '444', '555', '666'])
+  expect(readdirSync(join(root, 's')).sort()).toEqual([stranger, '444', '555', '666', '999'])
   expect(removeTmp(root, cwd, ours, { config, ids })).toBe(false)
 })
 
