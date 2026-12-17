@@ -1792,6 +1792,7 @@ export function claudeArgs(
       started,
       sockets,
       task.repo === null ? [] : sharedGitDenies(task.repo, branchOf(task)),
+      home,
     ),
     '--append-system-prompt',
     workerPrompt(ledger, task),

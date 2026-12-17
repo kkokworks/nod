@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { audit, auditLines, byAgent, span, type TurnReport } from './audit'
 import type { Decision, DecisionReason, Task } from './ledger'
+import type { OutboxItem } from './outbox'
 
 const NOW = new Date('2026-12-17T09:00:00.000Z')
 // The period of one day before NOW starts here.
@@ -151,7 +152,7 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
     task(18, { status: 'cancelled', finishedAt: at(1), error: 'cancelled by claude:aaaa1111' }),
   ]
 
-  const found = audit(decisions, tasks, [], NOW, 1)
+  const found = audit(decisions, tasks, [], [], NOW, 1)
   expect(found.since).toBe(SINCE)
   expect(found.personsByAgent).toEqual([
     {
@@ -224,7 +225,7 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
   ])
 
   // Two days take in what one day leaves out, before the period.
-  const two = audit(decisions, tasks, [], NOW, 2)
+  const two = audit(decisions, tasks, [], [], NOW, 2)
   expect(two.agentAnswers.map((x) => x.decision)).toContain(yesterday.id)
   expect(two.agentAnswers.map((x) => x.decision)).toContain(beforeStart.id)
   expect(two.ended.map((x) => x.task)).toEqual([9, 10, 11, 13, 15, 18])
@@ -250,6 +251,7 @@ test('nod audit prints each group that has anything, the question and the answer
     ],
     [...tasks, task(6, { status: 'cancelled', finishedAt: at(1) })],
     [turn(7, 1, 'Decided: kept the flag — both work\u001b[2J\nNOD: done | ok')],
+    [],
     NOW,
     1,
   )
@@ -276,8 +278,10 @@ test('nod audit prints each group that has anything, the question and the answer
     '  n5 cancelled by claude:aaaa1111: not now [2J: Task 5',
     '  n6 dropped by ?: Task 6',
   ])
-  expect(auditLines(audit([], [], [], NOW, 1), 1)).toEqual(['nothing to look at in the last 1 day'])
-  expect(auditLines(audit([], [], [], NOW, 7), 7)).toEqual([
+  expect(auditLines(audit([], [], [], [], NOW, 1), 1)).toEqual([
+    'nothing to look at in the last 1 day',
+  ])
+  expect(auditLines(audit([], [], [], [], NOW, 7), 7)).toEqual([
     'nothing to look at in the last 7 days',
   ])
 })
@@ -300,7 +304,7 @@ test('nod audit shows what workers decided themselves, each line once a task, as
   }
   // Given in any order, read in the order the turns ran.
   const reports = [repeated, again, both, before, other, quoted, none, open, atStart, beforeStart]
-  const found = audit([], [], reports, NOW, 1)
+  const found = audit([], [], reports, [], NOW, 1)
   expect(found.decided).toEqual([
     { task: 20, at: at(1), text: 'b — new' },
     { task: 21, at: at(2), text: 'c' },
@@ -308,7 +312,7 @@ test('nod audit shows what workers decided themselves, each line once a task, as
     { task: 22, at: at(1), text: 'c' },
     { task: 25, at: SINCE, text: 'f' },
   ])
-  expect(audit([], [], reports, NOW, 2).decided.map((x) => [x.task, x.text])).toEqual([
+  expect(audit([], [], reports, [], NOW, 2).decided.map((x) => [x.task, x.text])).toEqual([
     [20, 'a — said yesterday'],
     [20, 'b — new'],
     [21, 'c'],
@@ -325,6 +329,71 @@ test('nod audit shows what workers decided themselves, each line once a task, as
     '  n21 d',
     '  n22 c',
     '  n25 f',
+  ])
+})
+
+test('nod audit shows the messages the outbox has held unsent a day or more, whenever added, neither sent nor dropped', () => {
+  // A message added `hours` before now, by `actor`, to made-up places and people.
+  const message = (
+    id: number,
+    hours: number,
+    o: Partial<OutboxItem> = {},
+    createdAt = at(hours),
+  ): OutboxItem => ({
+    id,
+    place: `https://chat.example.com/archives/C1/p${id}`,
+    recipients: ['U1', 'U2'],
+    body: 'body',
+    requester: 'U1',
+    purpose: `reply ${id}\u001b[2J`,
+    source: null,
+    afterId: null,
+    sessionKey: null,
+    projectId: null,
+    actor: 'claude:aaaa1111',
+    status: 'added',
+    sentUrl: null,
+    note: null,
+    createdAt,
+    closedAt: null,
+    closedBy: null,
+    ...o,
+  })
+  const outbox = [
+    message(4, 30, { recipients: [] }),
+    message(1, 24),
+    message(2, 24, {}, new Date(NOW.getTime() - 24 * 3_600_000 + 1).toISOString()),
+    message(3, 50, { status: 'sent' }),
+    message(5, 72, { status: 'dropped' }),
+    message(6, 1),
+    message(7, 24 * 10, { actor: 'worker:9' }),
+  ]
+  const found = audit([], [], [], outbox, NOW, 1)
+  expect(found.unsent.map((x) => [x.item, x.waitSecs, x.actor])).toEqual([
+    [1, 24 * 3600, 'claude:aaaa1111'],
+    [4, 30 * 3600, 'claude:aaaa1111'],
+    [7, 240 * 3600, 'worker:9'],
+  ])
+  expect(found.unsent[0]).toEqual({
+    item: 1,
+    place: 'https://chat.example.com/archives/C1/p1',
+    recipients: ['U1', 'U2'],
+    purpose: 'reply 1\u001b[2J',
+    actor: 'claude:aaaa1111',
+    waitSecs: 24 * 3600,
+  })
+  // The days asked for do not change it: what waits, waits.
+  expect(audit([], [], [], outbox, NOW, 7).unsent).toEqual(found.unsent)
+  expect(auditLines(found, 1)).toEqual([
+    `nod audit, the last 1 day (since ${SINCE})`,
+    '',
+    'messages in the outbox over 1d0h, neither sent nor dropped:',
+    '  o1 waiting 1d0h, to https://chat.example.com/archives/C1/p1 for U1, U2, added by claude:aaaa1111',
+    '    for: reply 1 [2J',
+    '  o4 waiting 1d6h, to https://chat.example.com/archives/C1/p4, added by claude:aaaa1111',
+    '    for: reply 4 [2J',
+    '  o7 waiting 10d0h, to https://chat.example.com/archives/C1/p7 for U1, U2, added by worker:9',
+    '    for: reply 7 [2J',
   ])
 })
 

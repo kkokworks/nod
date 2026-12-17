@@ -64,6 +64,18 @@ import {
   type Task,
 } from './ledger'
 import { mcpServer } from './mcp'
+import {
+  forWhom,
+  GuardEvent,
+  guardDeny,
+  guardMatch,
+  guardRegExp,
+  guardsWith,
+  Outbox,
+  type OutboxItem,
+  readGuards,
+  writeGuards,
+} from './outbox'
 import { branchOf, sessionName } from './place'
 import { message, readAtOnce, spawn } from './proc'
 import { pullRequests } from './prs'
@@ -101,6 +113,7 @@ import {
   oneOf,
   parseRef,
   SELF,
+  type SessionRole,
   seatHelps,
   Todos,
 } from './todos'
@@ -159,7 +172,9 @@ const USAGE = `usage:
                                    what workers decided themselves instead of asking (their
                                    reports' Decided: lines, each once a task); those that waited
                                    over 2 hours, and every one open now, with how long; the
-                                   tasks dropped or cancelled. One line when there is none.
+                                   tasks dropped or cancelled; the messages the outbox has held
+                                   a day or more, neither sent nor dropped (nod outbox), whenever
+                                   added. One line when there is none.
                                    Each decision records who answered or closed it as a todo's
                                    change does: human, claude:<session>, worker:<n>, $NOD_ACTOR
                                    (the web screen's human:ui), or nod for one nod closed itself
@@ -331,6 +346,39 @@ const USAGE = `usage:
                                    review), so ls and show list it next to the task. Until then
                                    they list the remote branches that hold the task's own
                                    commits, none for a task that made none
+  nod outbox [--all] [--json]      the messages to go outside (a messenger post or reply) that
+                                   sessions put in and that are neither sent nor dropped yet,
+                                   oldest first, each with its body whole (--all: those too;
+                                   --json: a JSON line each). Only the orchestrator session sends:
+                                   it reads these, asks the person, sends them with the person's
+                                   own tools and marks each sent. nod sends nothing itself
+  nod outbox add --to <place> [--for <user ID,...>]... --by <who wants it> --why <one line>
+                 [--source <link>] [--after o<n>] [--project <project>] <body... | ->
+                                   put a message in as o<n>, instead of sending it: --to where it
+                                   goes (a channel, the thread's first message's link, a message's
+                                   link), --for the messenger user IDs it is for, --by who wanted
+                                   it, --why what it is for, --source what it comes from; - reads
+                                   the body from stdin. The Claude session that runs it and its
+                                   project are kept with it (--project: for a session of no
+                                   project). Refused while one to the same place for the same
+                                   user IDs is added or sent, naming it: a reply that follows it on
+                                   purpose (a result after "I'll check") names the latest with
+                                   --after; one that replaces it goes in once it is dropped
+  nod outbox sent <o<n>> <link>    mark it sent, where it went: only from the orchestrator session
+                                   or a shell, not another session or a worker
+  nod outbox drop <o<n>> [--reason <text>]
+                                   mark it dropped, not to be sent. Who marked either and when
+                                   stay with it; one sent or dropped stays so
+  nod outbox guard [add <pattern> | rm <pattern>]
+                                   what counts as a send, kept a line each in <home>/outbox-guards:
+                                   a regular expression a Bash command is matched against,
+                                   anywhere in it, or, starting with mcp__, one an MCP tool's whole
+                                   name must match. nod's PreToolUse hook (nod hook guard) stops
+                                   such a call in every session but an orchestrator's (a project's,
+                                   a helper's, a relay's, a worker's, one nod does not know), with
+                                   how to put it in the outbox instead. With none, it stops
+                                   nothing. A Claude session can add one but not take one away; a
+                                   worker can do neither
   nod ls [--all] [--mine] [--plain | --json]
                                    tasks not yet collected by gc (--all: every task; --mine: only
                                    this Claude session's: those it added, or, in a session nod
@@ -466,13 +514,15 @@ const USAGE = `usage:
                                    the shell or Claude Code's settings wins either way. Workers
                                    running now take a change when their Claude Code starts again
                                    (nod restart)
-  nod hook stop|notification|permission|prompt|inbox|ask
-                                   called by Claude Code hooks in worker sessions, and (inbox, ask)
-                                   in the sessions nod open opens, or in each session of an account
-                                   that has them (nod setup claude). ask sends a question dialog
-                                   (AskUserQuestion) back once, as the dialog hides what was
+  nod hook stop|notification|permission|prompt|inbox|ask|guard
+                                   called by Claude Code hooks in worker sessions, and (inbox, ask,
+                                   guard) in the sessions nod open opens, or in each session of an
+                                   account that has them (nod setup claude). ask sends a question
+                                   dialog (AskUserQuestion) back once, as the dialog hides what was
                                    written before it: the same questions asked again in the same
-                                   prompt show.
+                                   prompt show. guard, before each Bash command and MCP tool, a
+                                   worker's too, stops what nod outbox guard lists but in an
+                                   orchestrator's session.
                                    permission allows a worker's
                                    command that only touches what its folder can make again:
                                    rm -rf of paths holding no uncommitted work in its worktree,
@@ -489,9 +539,11 @@ const USAGE = `usage:
                                    open's flags, keeps them. nod changes no file of yours. In a
                                    session nod open opens they run once. ask and decide do
                                    nothing in a session nod does not know or a relay's; inbox does
-                                   there what nod open's does after a /clear or a copy. The
-                                   board is left out. nod open says when they are of another nod,
-                                   bun or home. For the account of no CLAUDE_CONFIG_DIR give no
+                                   there what nod open's does after a /clear or a copy; guard stops
+                                   a send there too. The board is left out. nod open says when
+                                   they are of another nod, bun or home, or when a hook this nod
+                                   gives is missing (one added since, such as guard): add them
+                                   anew then. For the account of no CLAUDE_CONFIG_DIR give no
                                    --config-dir: its server goes in ~/.claude.json, not ~/.claude
   nod mcp [--session <id>]         the MCP server nod open gives a project, orchestrator or helper
                                    session (--mcp-config); with no --session, that of the Claude
@@ -508,7 +560,7 @@ const USAGE = `usage:
                                    projects in its charge)
 
 A <task> is n<n>, t<n> for the latest task doing todo t<n>, or r<n> for the task retrospective r<n>
-runs in. A <decision> is d<n>. Each also takes its bare number <n>.
+runs in. A <decision> is d<n>. Each also takes its bare number <n>. A message in the outbox is o<n>.
 ${TODO_USAGE}
 
 A project's session (the latest nod open opened) hears from nod itself: a message when each of the
@@ -569,6 +621,7 @@ if (command === 'hook' && rest[0] === 'inbox') await inboxHook()
 if (command === 'hook' && rest[0] === 'permission') await permissionHook()
 if (command === 'hook' && rest[0] === 'tool') await toolHook()
 if (command === 'hook' && rest[0] === 'ask') await askHook()
+if (command === 'hook' && rest[0] === 'guard') await guardHook()
 if (command === 'mcp') await mcpCommand()
 const ledger = new Ledger(home)
 // The projects this command told stderr nobody hears, each told once (onCommand, warnUnheard).
@@ -716,6 +769,7 @@ switch (command) {
       ledger.decisionsSince(since),
       ledger.list(),
       ledger.reportsSince(since),
+      new Outbox(ledger).list(['added']),
       now,
       days,
     )
@@ -764,6 +818,9 @@ switch (command) {
   }
   case 'rule':
     rule(rest)
+    break
+  case 'outbox':
+    await outboxCommand(rest)
     break
   case 'repo':
     repoCommand(rest)
@@ -989,6 +1046,169 @@ function rule([sub, ...args]: string[]): void {
     printRule(ledger.setRule(ruleId(args[0]), sub, actor))
   } else {
     throw new Error(USAGE)
+  }
+}
+
+// `nod outbox`: what sessions put in to be sent outside, which the orchestrator sends (outbox.ts).
+async function outboxCommand([sub, ...args]: string[]): Promise<void> {
+  const box = new Outbox(ledger)
+  if (sub === 'add') {
+    const { values, positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        to: { type: 'string' },
+        for: { type: 'string', multiple: true },
+        by: { type: 'string' },
+        why: { type: 'string' },
+        source: { type: 'string' },
+        after: { type: 'string' },
+        project: { type: 'string' },
+      },
+    })
+    if (values.to === undefined || values.by === undefined || values.why === undefined) {
+      throw new Error(
+        "nod outbox add needs where it goes, who wants it and what for: --to <place> --by <who> --why '<one line>'",
+      )
+    }
+    const body =
+      positionals.length === 1 && positionals[0] === '-'
+        ? await Bun.stdin.text()
+        : positionals.join(' ')
+    const todos = new Todos(ledger)
+    const session = sessionFromEnv()
+    const place = session === null ? null : todos.sessionPlace(session)
+    const given = values.project === undefined ? null : todos.findProject(values.project).id
+    if (place !== null && given !== null && given !== place.project.id) {
+      throw new Error(
+        `this session is for p${place.project.id} ${place.project.title}, so what it puts in the outbox is that project's`,
+      )
+    }
+    const added = box.add(
+      {
+        place: values.to,
+        recipients: values.for ?? [],
+        body,
+        requester: values.by,
+        purpose: values.why,
+        source: values.source ?? null,
+        afterId: values.after === undefined ? null : parseRef(values.after, 'o'),
+        sessionKey: session,
+        projectId: place?.project.id ?? given,
+      },
+      actorFromEnv(),
+    )
+    printOutbox(added)
+    console.log(
+      `o${added.id} waits in the outbox: the orchestrator asks the person and sends it, as no other session does`,
+    )
+    return
+  }
+  if (sub === 'sent' || sub === 'drop') {
+    const { values, positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { reason: { type: 'string' } },
+    })
+    const [ref, url, ...more] = positionals
+    if (ref === undefined || more.length > 0 || (sub === 'sent') !== (url !== undefined)) {
+      throw new Error(USAGE)
+    }
+    if (sub === 'sent' && values.reason !== undefined) throw new Error(USAGE)
+    const id = parseRef(ref, 'o')
+    if (sub === 'drop') {
+      printOutbox(box.close(id, { status: 'dropped', note: values.reason ?? null }, actorFromEnv()))
+      return
+    }
+    // Only the orchestrator sends, so a session that is not one, a worker too, marks nothing sent.
+    const session = sessionFromEnv()
+    const role = session === null ? null : (new Todos(ledger).session(session)?.role ?? null)
+    if (process.env.NOD_TASK !== undefined || (session !== null && role !== 'orchestrator')) {
+      throw new Error(
+        'only the orchestrator sends, so only its session, or you from a shell, marks a message sent',
+      )
+    }
+    printOutbox(box.close(id, { status: 'sent', url: url ?? '' }, actorFromEnv()))
+    return
+  }
+  if (sub === 'guard') {
+    guardCommand(args)
+    return
+  }
+  const { values, positionals } = parseArgs({
+    args: sub === 'ls' ? args : sub === undefined ? [] : [sub, ...args],
+    allowPositionals: true,
+    options: { all: { type: 'boolean' }, json: { type: 'boolean' } },
+  })
+  if (positionals.length > 0) throw new Error(USAGE)
+  const items = box.list(values.all ? undefined : ['added'])
+  if (values.json) {
+    for (const i of items) console.log(JSON.stringify({ ref: `o${i.id}`, ...i }))
+  } else if (items.length === 0) {
+    console.log(values.all ? 'the outbox is empty' : 'nothing waits in the outbox')
+  } else {
+    for (const i of items) printOutbox(i)
+  }
+}
+
+// One message of the outbox: its head line, then what it is for and from, then its body whole.
+// What sessions wrote shows with its control characters as spaces.
+function printOutbox(i: OutboxItem): void {
+  const at = (iso: string): string => localTime(new Date(iso))
+  const project = i.projectId === null ? '' : ` p${i.projectId}`
+  console.log(
+    `o${i.id} ${i.status} ${at(i.createdAt)} to ${clean(i.place)}${clean(forWhom(i))}, added by ${clean(i.actor)}${project}`,
+  )
+  console.log(`  wanted by: ${clean(i.requester)}`)
+  console.log(`  for: ${clean(i.purpose)}`)
+  if (i.source !== null) console.log(`  source: ${clean(i.source)}`)
+  if (i.afterId !== null) console.log(`  follows: o${i.afterId}`)
+  const by = `by ${clean(i.closedBy ?? '?')} ${i.closedAt === null ? '' : at(i.closedAt)}`.trim()
+  if (i.status === 'sent') console.log(`  sent ${by}: ${clean(i.sentUrl ?? '')}`)
+  if (i.status === 'dropped') {
+    console.log(`  dropped ${by}${i.note === null ? '' : `: ${clean(i.note)}`}`)
+  }
+  for (const line of i.body.split('\n')) console.log(`  > ${clean(line)}`)
+}
+
+// `nod outbox guard`: what counts as a send, which the guard stops in any session but an
+// orchestrator's. A Claude session can add one but not take one away, which would let it send; a
+// worker can do neither.
+function guardCommand([sub, ...args]: string[]): void {
+  let guards = readGuards(home)
+  if (sub !== undefined) {
+    const [guard, ...more] = args
+    if (guard === undefined || more.length > 0) throw new Error(USAGE)
+    if (process.env.NOD_TASK !== undefined) {
+      throw new Error('a worker cannot change the outbox guard')
+    }
+    if (sub === 'add') {
+      guards = guardsWith(guards, guard)
+    } else if (sub === 'rm') {
+      if (process.env.CLAUDECODE) {
+        throw new Error(
+          'a Claude session can only add an outbox guard; take one away from a shell of your own',
+        )
+      }
+      if (!guards.includes(guard)) throw new Error(`no outbox guard ${guard}`)
+      guards = guards.filter((g) => g !== guard)
+    } else {
+      throw new Error(USAGE)
+    }
+    writeGuards(home, guards)
+  }
+  if (guards.length === 0) {
+    console.log('no outbox guard: the hook stops nothing')
+    return
+  }
+  for (const g of guards) {
+    const kind =
+      guardRegExp(g) === null
+        ? 'not a regular expression, so it matches nothing'
+        : g.startsWith('mcp__')
+          ? 'MCP tools'
+          : 'Bash commands'
+    console.log(`${g}  (${kind})`)
   }
 }
 
@@ -1425,6 +1645,33 @@ async function askHook(): Promise<never> {
   process.exit(0)
 }
 
+// `nod hook guard`: the outbox guard (outbox.ts), before each Bash command and MCP tool of a
+// session with nod's hooks. It prints the deny alone, for a call that matches a guard the person
+// registered in a session that is no orchestrator's, and nothing else; it exits 0 whatever goes
+// wrong. With no guard, or none matching, it reads no ledger. A call that matched in a session
+// whose role the ledger could not give (busy, say) is stopped as any other's: it goes to the
+// outbox, or is tried again.
+async function guardHook(): Promise<never> {
+  console.log = console.error
+  try {
+    const event = GuardEvent.parse(JSON.parse(await Bun.stdin.text()))
+    const guard = guardMatch(readGuards(home), event.tool_name, event.tool_input)
+    if (guard !== null) {
+      let role: SessionRole | null = null
+      try {
+        role = new Todos(new Ledger(home)).session(event.session_id)?.role ?? null
+      } catch (error) {
+        console.error(`nod: could not read this session's role: ${message(error)}`)
+      }
+      const deny = guardDeny(guard, role)
+      if (deny !== null) await Bun.write(Bun.stdout, `${JSON.stringify(deny)}\n`)
+    }
+  } catch (error) {
+    console.error(`nod: could not check the outbox guard: ${message(error)}`)
+  }
+  process.exit(0)
+}
+
 // `nod mcp`: nod's MCP server (mcp.ts) for the session nod open names, until Claude Code closes
 // stdin. Its stdout is the protocol's alone, and each line is handled as it comes: a tool call
 // waits on the client's answer to its dialog, a later line. An answer the person gave goes all the
@@ -1462,7 +1709,8 @@ function attach(taskId: number): void {
 }
 
 // Says on stderr when what nod setup claude printed, as the Claude account `config` has it, is of
-// another nod, bun or home (setupDrift). A file it cannot read counts as none: the session opens.
+// another nod, bun or home, or lacks a hook this nod gives (setupDrift). A file it cannot read
+// counts as none: the session opens.
 function warnSetupDrift(config: string | null): void {
   const read = (file: string): string | null => {
     try {
@@ -1473,9 +1721,14 @@ function warnSetupDrift(config: string | null): void {
   }
   const settings = read(join(config ?? join(homedir(), '.claude'), 'settings.json'))
   const account = read(join(config ?? homedir(), '.claude.json'))
-  if (!setupDrift(settings, account, home)) return
+  const drift = setupDrift(settings, account, home)
+  if (drift === null) return
+  const said = {
+    moved: `has nod's hooks or server of another nod, bun or home than this one; they fail once that one is gone, and run beside nod open's own meanwhile`,
+    missing: `has nod's hooks, but not all this nod gives (the outbox guard, say), so a session started again without nod open goes without them`,
+  }
   console.error(
-    `nod: the Claude account ${config ?? '~/.claude'} has nod's hooks or server of another nod, bun or home than this one; they fail once that one is gone, and run beside nod open's own meanwhile: nod setup claude prints them anew`,
+    `nod: the Claude account ${config ?? '~/.claude'} ${said[drift]}: nod setup claude prints them anew`,
   )
 }
 

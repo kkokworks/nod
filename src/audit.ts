@@ -1,4 +1,5 @@
 import { type Attempt, type Decision, ROOT_ANSWERS, type Task } from './ledger'
+import { forWhom, type OutboxItem } from './outbox'
 import { decidedLines } from './report'
 import { clean, firstLine } from './view'
 
@@ -8,6 +9,8 @@ import { clean, firstLine } from './view'
 
 // A decision that waited longer than this is worth a look.
 export const LONG_WAIT_SECS = 2 * 60 * 60
+// So is a message the outbox has held unsent this long (outbox.ts).
+export const STALE_OUTBOX_SECS = 24 * 60 * 60
 
 // A Claude session or a nod worker (actorFromEnv's `claude`, `claude:<session>`, `worker:<n>`),
 // not a person (`human`, NOD_ACTOR's value such as `human:ui`) nor nod itself.
@@ -48,6 +51,15 @@ export type Ended = {
   by: string | null
   note: string | null
 }
+// A message added to the outbox that waited STALE_OUTBOX_SECS or more, neither sent nor dropped.
+export type Unsent = {
+  item: number
+  place: string
+  recipients: string[]
+  purpose: string
+  actor: string
+  waitSecs: number
+}
 export type Audit = {
   since: string
   // ① What only a person answers (all but ROOT_ANSWERS: permission, trust, stuck, rule, land) that
@@ -61,6 +73,8 @@ export type Audit = {
   waited: Waited[]
   // ⑤ The tasks dropped or cancelled since.
   ended: Ended[]
+  // ⑥ The messages that wait in the outbox, added a day ago or more.
+  unsent: Unsent[]
 }
 
 // Where the period of the last `days` days starts.
@@ -71,11 +85,12 @@ const ms = (from: string, to: string): number => Date.parse(to) - Date.parse(fro
 
 // `decisions`: those open now and those answered since (Ledger.decisionsSince), or more; `tasks`:
 // any, of which the cancelled ones count; `reports`: every turn's of the tasks that had one end in
-// the period, or more.
+// the period, or more; `outbox`: any, of which those still added count, whenever added.
 export function audit(
   decisions: readonly Decision[],
   tasks: readonly Task[],
   reports: readonly TurnReport[],
+  outbox: readonly OutboxItem[],
   now: Date,
   days: number,
 ): Audit {
@@ -149,6 +164,18 @@ export function audit(
             return finishedAt >= since ? [{ task: taskId, at: finishedAt, text }] : []
           }),
     )
+  const unsent = outbox
+    .map((i) => ({ i, waited: ms(i.createdAt, now.toISOString()) }))
+    .filter(({ i, waited }) => i.status === 'added' && waited >= STALE_OUTBOX_SECS * 1000)
+    .sort((a, b) => a.i.id - b.i.id)
+    .map(({ i, waited }) => ({
+      item: i.id,
+      place: i.place,
+      recipients: i.recipients,
+      purpose: i.purpose,
+      actor: i.actor,
+      waitSecs: Math.floor(waited / 1000),
+    }))
   return {
     since,
     personsByAgent: byAgents.filter((x) => !ROOT_ANSWERS.includes(x.reason)),
@@ -156,6 +183,7 @@ export function audit(
     decided,
     waited,
     ended,
+    unsent,
   }
 }
 
@@ -208,6 +236,13 @@ export function auditLines(a: Audit, days: number): string[] {
         const how = x.how === 'dropped' ? `dropped by ${who(x.by)}` : clean(x.note ?? 'cancelled')
         return `n${x.task} ${how}: ${x.title}`
       }),
+    ],
+    [
+      `messages in the outbox over ${span(STALE_OUTBOX_SECS)}, neither sent nor dropped`,
+      a.unsent.flatMap((x) => [
+        `o${x.item} waiting ${span(x.waitSecs)}, to ${clean(x.place)}${clean(forWhom(x))}, added by ${who(x.actor)}`,
+        `  for: ${clean(x.purpose)}`,
+      ]),
     ],
   ]
   const shown = groups.filter(([, lines]) => lines.length > 0)

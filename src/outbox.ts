@@ -1,0 +1,297 @@
+import type { Database } from 'bun:sqlite'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { Compilable, Generated } from 'kysely'
+import { z } from 'zod'
+import { type Ledger, now, queryBuilder, runQuery } from './ledger'
+import type { SessionRole } from './todos'
+
+// The outbox: what a session wants sent outside (a messenger post or reply), kept in the ledger
+// until the orchestrator, the one session that sends, has asked the person and sent it, or it is
+// dropped. So the person approves in one place, and nothing sent or waiting is lost between
+// sessions. nod sends nothing itself: the orchestrator sends with the person's own tools, then
+// records where it went (`nod outbox sent`). The guard (guardMatch, guardDeny) is a PreToolUse
+// hook of nod's (settings.ts) that stops any other session running what the person registered as
+// a send. What decides is pure here; cli.ts reads and prints.
+
+export const OUTBOX_STATUSES = ['added', 'sent', 'dropped'] as const
+export type OutboxStatus = (typeof OUTBOX_STATUSES)[number]
+
+// `place`: where it goes, as the session wrote it: a channel, a thread, a message's link; broad, so
+// a code review's comment could go here too. `recipients`: the messenger's user IDs it is for,
+// each once, sorted (recipientsOf); none for a post to a channel. `requester`: who wanted it sent,
+// `purpose`: what it is for, one line, `source`: a link to what it comes from. `afterId`: the
+// message it follows on purpose (--after). `sessionKey`: the Claude session that added it, null
+// for a shell; `projectId`: that session's project, or the one given. `actor`: who added it, as a
+// todo's change records (actorFromEnv). `sentUrl`: where it went once sent; `note`: why it was
+// dropped. `closedBy`: who marked it sent or dropped.
+export type OutboxItem = {
+  id: number
+  place: string
+  recipients: string[]
+  body: string
+  requester: string
+  purpose: string
+  source: string | null
+  afterId: number | null
+  sessionKey: string | null
+  projectId: number | null
+  actor: string
+  status: OutboxStatus
+  sentUrl: string | null
+  note: string | null
+  createdAt: string
+  closedAt: string | null
+  closedBy: string | null
+}
+export type NewOutboxItem = Pick<
+  OutboxItem,
+  | 'place'
+  | 'recipients'
+  | 'body'
+  | 'requester'
+  | 'purpose'
+  | 'source'
+  | 'afterId'
+  | 'sessionKey'
+  | 'projectId'
+>
+
+type Row = Omit<OutboxItem, 'id' | 'recipients'> & { id: Generated<number>; recipients: string }
+const q = queryBuilder<{ outbox: Row }>()
+
+// The recipients as nod keeps and compares them: comma-separated or given apart, each once, sorted.
+export const recipientsOf = (given: string[]): string[] =>
+  [
+    ...new Set(
+      given
+        .flatMap((g) => g.split(','))
+        .map((r) => r.trim())
+        .filter((r) => r !== ''),
+    ),
+  ].sort()
+
+// The message in the outbox that a new one, `next`, would go beside: the latest added or sent to
+// the same place for the same recipients, unless `next` follows that one on purpose (afterId). Null
+// when `next` may go in. So two sessions putting in the same reply, or one putting it in twice,
+// leave one; a reply that follows another (a result after "I'll check") names the one it follows,
+// and only the latest, so two follow-ups of the same message do not both go in.
+// ponytail: the place compared as written; the same thread written two ways (its link, its
+// channel and time) is two places. And no time limit: each new post to a channel, for the same
+// people, follows the last one there with --after; a window on sent ones if that grows tiresome.
+export function overlap(
+  items: readonly OutboxItem[],
+  next: Pick<OutboxItem, 'place' | 'recipients' | 'afterId'>,
+): OutboxItem | null {
+  const to = recipientsOf(next.recipients).join(',')
+  const latest = items
+    .filter(
+      (i) =>
+        i.status !== 'dropped' &&
+        i.place === next.place.trim() &&
+        recipientsOf(i.recipients).join(',') === to,
+    )
+    .reduce<OutboxItem | null>((a, i) => (a === null || i.id > a.id ? i : a), null)
+  return latest === null || latest.id === next.afterId ? null : latest
+}
+
+// Each line of text the outbox keeps on one line.
+function oneLineOf(what: string, value: string): string {
+  const v = value.trim()
+  if (v === '') throw new Error(`empty ${what}`)
+  if (/[\r\n]/.test(v)) throw new Error(`${what} takes one line`)
+  return v
+}
+
+export class Outbox {
+  private readonly db: Database
+
+  constructor(readonly ledger: Ledger) {
+    this.db = ledger.db
+  }
+
+  // Puts a message in the outbox, refused, with the one it goes beside, when overlap finds one.
+  add(n: NewOutboxItem, actor: string): OutboxItem {
+    const item = {
+      place: oneLineOf('place', n.place),
+      recipients: recipientsOf(n.recipients),
+      // Blank lines around it go; the first line keeps its indent, as a quote or code may have one.
+      body: n.body.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd(),
+      requester: oneLineOf('requester', n.requester),
+      purpose: oneLineOf('purpose', n.purpose),
+      source: n.source === null ? null : oneLineOf('source', n.source),
+      afterId: n.afterId,
+      sessionKey: n.sessionKey,
+      projectId: n.projectId,
+    }
+    if (item.body === '') throw new Error('empty body')
+    // Immediate (ledger.ts), so a session putting in the same message at once sees this one.
+    return this.db.transaction(() => {
+      if (item.afterId !== null) this.get(item.afterId)
+      const beside = overlap(this.list(), item)
+      if (beside !== null) {
+        const o = `o${beside.id}`
+        throw new Error(
+          `${o} (${beside.status}) already goes to ${beside.place}${forWhom(beside)}: to follow it on purpose, add this with --after ${o}; to put this in its place, drop it first (nod outbox drop ${o})`,
+        )
+      }
+      const at = now()
+      const id = this.insert(
+        q
+          .insertInto('outbox')
+          .values({
+            ...item,
+            recipients: JSON.stringify(item.recipients),
+            actor,
+            status: 'added',
+            sentUrl: null,
+            note: null,
+            createdAt: at,
+            closedAt: null,
+            closedBy: null,
+          })
+          .returning('id'),
+      )
+      return this.get(id)
+    })()
+  }
+
+  get(id: number): OutboxItem {
+    const row = this.first(q.selectFrom('outbox').selectAll().where('id', '=', id))
+    if (!row) throw new Error(`no outbox message o${id}`)
+    return item(row)
+  }
+
+  // Oldest first.
+  list(statuses: readonly OutboxStatus[] = OUTBOX_STATUSES): OutboxItem[] {
+    return this.run(
+      q
+        .selectFrom('outbox')
+        .selectAll()
+        .where('status', 'in', [...statuses])
+        .orderBy('id'),
+    ).map(item)
+  }
+
+  // Marks an added message sent, where it went `url`, or dropped, why `note` (null: not said).
+  // One sent or dropped already stays as it is.
+  close(
+    id: number,
+    to: { status: 'sent'; url: string } | { status: 'dropped'; note: string | null },
+    actor: string,
+  ): OutboxItem {
+    const sentUrl = to.status === 'sent' ? oneLineOf('link', to.url) : null
+    const note = to.status === 'dropped' && to.note?.trim() ? to.note.trim() : null
+    return this.db.transaction(() => {
+      const was = this.get(id)
+      if (was.status !== 'added') throw new Error(`o${id} is ${was.status} already`)
+      this.run(
+        q
+          .updateTable('outbox')
+          .set({ status: to.status, sentUrl, note, closedAt: now(), closedBy: actor })
+          .where('id', '=', id),
+      )
+      return this.get(id)
+    })()
+  }
+
+  private insert(query: Compilable<{ id: number }>): number {
+    const row = this.first(query)
+    if (!row) throw new Error('insert returned no id')
+    return row.id
+  }
+
+  private run<O>(query: Compilable<O>): O[] {
+    return runQuery(this.db, query)
+  }
+
+  private first<O>(query: Compilable<O>): O | null {
+    return this.run(query)[0] ?? null
+  }
+}
+
+const item = (row: Omit<Row, 'id'> & { id: number }): OutboxItem => ({
+  ...row,
+  recipients: JSON.parse(row.recipients) as string[],
+})
+
+// ` for U1, U2`, or nothing for a message to no one in particular.
+export const forWhom = (i: Pick<OutboxItem, 'recipients'>): string =>
+  i.recipients.length === 0 ? '' : ` for ${i.recipients.join(', ')}`
+
+// ── the guard ──
+
+// Where the person keeps what counts as a send (nod outbox guard): a pattern a line, in nod's home.
+export const guardsFile = (home: string): string => join(home, 'outbox-guards')
+
+export function readGuards(home: string): string[] {
+  const file = guardsFile(home)
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+}
+
+export const writeGuards = (home: string, guards: readonly string[]): void => {
+  const file = guardsFile(home)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, guards.map((g) => `${g}\n`).join(''))
+}
+
+// A guard that starts with `mcp__` names MCP tools: a regular expression the whole tool name must
+// match (mcp__chat__post_message, mcp__chat__.*). Any other is one a Bash command is matched
+// against, anywhere in it, as grep matches a line. Null for one that is no regular expression.
+export function guardRegExp(guard: string): RegExp | null {
+  try {
+    return guard.startsWith('mcp__') ? new RegExp(`^(?:${guard})$`) : new RegExp(guard)
+  } catch {
+    return null
+  }
+}
+
+// The guard a call of tool `tool` with input `input` matches, as the PreToolUse hook gets them;
+// null for none. A guard that is no regular expression matches nothing.
+export function guardMatch(
+  guards: readonly string[],
+  tool: string,
+  input: Record<string, unknown>,
+): string | null {
+  const command = tool === 'Bash' && typeof input.command === 'string' ? input.command : null
+  return (
+    guards.find((g) => {
+      const re = guardRegExp(g)
+      if (re === null) return false
+      return g.startsWith('mcp__') ? re.test(tool) : command !== null && re.test(command)
+    }) ?? null
+  )
+}
+
+// What the PreToolUse hook passes on stdin that the guard reads.
+export const GuardEvent = z.object({
+  session_id: z.string(),
+  tool_name: z.string(),
+  tool_input: z.record(z.string(), z.unknown()),
+})
+
+// The guards with `guard` added, as nod outbox guard add keeps it: one line, a regular expression.
+export function guardsWith(guards: readonly string[], guard: string): string[] {
+  if (guard.trim() === '') throw new Error('empty guard')
+  if (/[\r\n]/.test(guard)) throw new Error('a guard takes one line')
+  if (guardRegExp(guard) === null) throw new Error(`not a regular expression: ${guard}`)
+  return guards.includes(guard) ? [...guards] : [...guards, guard]
+}
+
+// The hook's answer to a call that matched `guard` in a session of `role` (null: one nod knows by
+// no role, a worker's or one nod open did not open among them): none for an orchestrator's, which
+// sends; a deny for any other's, whose reason Claude Code gives the model as the call's result.
+export function guardDeny(guard: string, role: SessionRole | null) {
+  if (role === 'orchestrator') return null
+  const who = role === null ? 'a session nod knows by no role' : `a ${role} session`
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way. Put it in nod's outbox instead: nod outbox add --to '<channel, thread or message link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox. A nod worker cannot reach the outbox: put the draft in your final report instead.`,
+    },
+  }
+}
