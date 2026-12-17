@@ -2,8 +2,10 @@ import { afterAll, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
-import { onAsk, SENT_BACK } from './hooks'
+import { asksBack, onAsk, SENT_BACK } from './hooks'
+import { Ledger } from './ledger'
 import { openSettings, workerSettings } from './settings'
+import { Todos } from './todos'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -124,8 +126,48 @@ test('the same questions in another prompt, other questions, or another session 
   expect(onAsk(home, asked(undefined, 'prompt-1'))).toEqual(SENT_BACK)
 })
 
-test('nod hook ask prints the deny once and nothing else, exiting 0 whatever goes wrong', async () => {
+test('the same call twice, as the hook set by nod open and by the account under two commands runs, gets one answer', () => {
+  const home = tmp.make('nod-ask-')
+  const call = (id: string, prompt = 'prompt-1') => ({
+    ...asked(undefined, prompt),
+    tool_use_id: id,
+  })
+  expect(onAsk(home, call('toolu_1'))).toEqual(SENT_BACK)
+  expect(onAsk(home, call('toolu_1'))).toEqual(SENT_BACK)
+  expect(onAsk(home, call('toolu_2'))).toBeNull()
+  expect(onAsk(home, call('toolu_2'))).toBeNull()
+  expect(readFileSync(join(home, 'asked', SESSION), 'utf8')).toBe('prompt-1 toolu_2 shown')
+  expect(onAsk(home, call('toolu_3'))).toEqual(SENT_BACK)
+  // In another prompt the same questions are sent back once again, and one call ID matters there.
+  expect(onAsk(home, call('toolu_4', 'prompt-2'))).toEqual(SENT_BACK)
+  expect(onAsk(home, call('toolu_4', 'prompt-2'))).toEqual(SENT_BACK)
+  expect(onAsk(home, call('toolu_5', 'prompt-2'))).toBeNull()
+  // A file kept by an earlier nod, with no call ID, reads as it did.
+  expect(onAsk(home, asked(undefined, 'prompt-3'))).toEqual(SENT_BACK)
+  expect(onAsk(home, call('toolu_6', 'prompt-3'))).toBeNull()
+})
+
+test("the question dialog hook acts in a session nod knows but a relay's, and in none it does not, a worker's among them", () => {
+  const todos = new Todos(new Ledger(tmp.make('nod-ask-')))
+  const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  const id = (n: number) => `f3a1c2d4-0000-4000-8000-00000000001${n}`
+  expect(asksBack(todos.addSession(p.id, id(1), '/w'))).toBe(true)
+  expect(
+    asksBack(todos.addSession({ role: 'helper', name: 'review', project: p.id }, id(2), '/w')),
+  ).toBe(true)
+  expect(asksBack(todos.addSession({ role: 'orchestrator', name: 'north' }, id(3), '/w'))).toBe(
+    true,
+  )
+  expect(asksBack(todos.addSession({ role: 'relay', name: 'mail' }, id(4), '/w'))).toBe(false)
+  expect(asksBack(todos.session(id(5)))).toBe(false)
+})
+
+test("nod hook ask prints the deny once and nothing else, in a session nod knows but a relay's alone, exiting 0 whatever goes wrong", async () => {
   const home = tmp.make('nod-ask-home-')
+  // Set for the whole account (nod setup claude), the hook runs in sessions nod does not know too.
+  const todos = new Todos(new Ledger(home))
+  todos.addSession(todos.addProject({ title: 'Release', outcome: null }, 'human').id, SESSION, '/w')
+  todos.addSession({ role: 'relay', name: 'mail' }, OTHER, '/w')
   const run = async (stdin: string) => {
     const proc = Bun.spawn(['bun', cli, 'hook', 'ask'], {
       env: { ...process.env, NOD_HOME: home },
@@ -136,28 +178,31 @@ test('nod hook ask prints the deny once and nothing else, exiting 0 whatever goe
     expect(await proc.exited).toBe(0)
     return new Response(proc.stdout).text()
   }
-  const event = (previews?: (string | undefined)[], session = SESSION) =>
+  const event = (previews?: (string | undefined)[], session = SESSION, call = 'toolu_1') =>
     JSON.stringify({
       ...asked(previews, 'prompt-1', session),
       transcript_path: '/transcript.jsonl',
       cwd: '/work',
       hook_event_name: 'PreToolUse',
       tool_name: 'AskUserQuestion',
-      tool_use_id: 'toolu_ask',
+      tool_use_id: call,
     })
   expect(JSON.parse(await run(event()))).toEqual(SENT_BACK)
-  expect(await run(event())).toBe('')
-  expect(await run(event(['a draft', undefined]))).toBe('')
+  expect(await run(event(undefined, SESSION, 'toolu_2'))).toBe('')
+  expect(await run(event(['a draft', undefined], SESSION, 'toolu_3'))).toBe('')
+  // A relay's, and a session nod does not know, keep nothing.
+  expect(await run(event(undefined, OTHER))).toBe('')
+  expect(await run(event(undefined, 'f3a1c2d4-0000-4000-8000-000000000009'))).toBe('')
   // A session ID that is no file name, or a prompt ID that is no line, gets no answer, and keeps
   // nothing.
   expect(await run(event(undefined, '../x'))).toBe('')
   expect(await run(JSON.stringify({ ...JSON.parse(event()), prompt_id: 'a\nb' }))).toBe('')
-  expect(readdirSync(home).sort()).toEqual(['asked'])
-  expect(readFileSync(join(home, 'asked', SESSION), 'utf8')).toBe('prompt-1')
+  expect(readdirSync(join(home, 'asked'))).toEqual([SESSION])
+  expect(readFileSync(join(home, 'asked', SESSION), 'utf8')).toBe('prompt-1 toolu_2 shown')
   expect(await run('{"tool_input": 3}')).toBe('')
   expect(await run('not json')).toBe('')
-  // Seven runs of nod, each starting Bun, on a machine busy with other work.
-}, 20_000)
+  // Nine runs of nod, each starting Bun, on a machine busy with other work.
+}, 30_000)
 
 test("nod open's sessions get the hook on AskUserQuestion, but a relay's and a worker's do not", () => {
   const preToolUse = (settings: string) => JSON.parse(settings).hooks.PreToolUse
@@ -172,4 +217,22 @@ test("nod open's sessions get the hook on AskUserQuestion, but a relay's and a w
     JSON.parse(openSettings()).hooks.SessionStart,
   )
   expect(workerSettings(null, '/sockets', [])).not.toContain('AskUserQuestion')
+})
+
+test("nod open's hooks name nod's home, so the account's copy of them (nod setup claude) reaches the same ledger from a Claude Code started again with no NOD_HOME", async () => {
+  const home = tmp.make("nod-open-hook-'home-")
+  const todos = new Todos(new Ledger(home))
+  todos.addSession(todos.addProject({ title: 'Release', outcome: null }, 'human').id, SESSION, '/w')
+  const [start] = JSON.parse(openSettings(false, home)).hooks.SessionStart
+  const { NOD_HOME: _, ...env } = process.env
+  // Claude Code runs a command hook in a shell (sh -c).
+  const proc = Bun.spawn(['sh', '-c', start.hooks[0].command], {
+    env: { ...env, CLAUDE_CODE_MESSAGING_SOCKET: '/socks/1.sock' },
+    stdin: new Blob([JSON.stringify({ session_id: SESSION, hook_event_name: 'SessionStart' })]),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  expect(await proc.exited).toBe(0)
+  expect(await new Response(proc.stderr).text()).toBe('')
+  expect(todos.session(SESSION)?.socket).toBe('/socks/1.sock')
 })

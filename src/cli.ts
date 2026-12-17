@@ -20,6 +20,7 @@ import { AUTOCOMPACT_PCT, compactEnv, compactOn, setCompact } from './env'
 import { collect, dropTemps, type GcPick, type GcReport, remotesHolding } from './gc'
 import {
   AskEvent,
+  asksBack,
   NotificationEvent,
   onAsk,
   onCompact,
@@ -68,6 +69,7 @@ import { pullRequests } from './prs'
 import { MAX_RUNS, runEdit, runLine, runsOf, withRuns } from './runs'
 import { DEFAULT_SCREENS, peekSession, type Screen, screenOf, screenPlugins } from './screens'
 import { heldUp } from './sending'
+import { setupClaude } from './settings'
 import { type Terminals, Tmux } from './tmux'
 import {
   actorFromEnv,
@@ -426,7 +428,8 @@ const USAGE = `usage:
                                    (nod restart)
   nod hook stop|notification|permission|prompt|inbox|ask
                                    called by Claude Code hooks in worker sessions, and (inbox, ask)
-                                   in the sessions nod open opens. ask sends a question dialog
+                                   in the sessions nod open opens, or in each session of an account
+                                   that has them (nod setup claude). ask sends a question dialog
                                    (AskUserQuestion) back once, as the dialog hides what was
                                    written before it: the same questions asked again in the same
                                    prompt show.
@@ -438,8 +441,17 @@ const USAGE = `usage:
                                    tells a project session). Any other prompt becomes a decision
                                    as it shows
   nod run <task> <claude...>       what runs in a worker's terminal: keeps its Claude Code running
-  nod mcp --session <id>           the MCP server nod open gives a project, orchestrator or helper
-                                   session (--mcp-config). Its tool decide shows the person one of
+  nod setup claude [--config-dir <dir>]
+                                   print what to add once to the Claude account <dir> (else
+                                   $CLAUDE_CONFIG_DIR, else ~/.claude): nod mcp, and the hooks nod
+                                   open gives, as the account's own, so a session another tool
+                                   starts again with claude --resume <id>, which keeps none of nod
+                                   open's flags, keeps them. nod changes no file of yours. In a
+                                   session nod open opens they run once. Each acts only in a
+                                   session nod knows (ask: not a relay's); the board is left out
+  nod mcp [--session <id>]         the MCP server nod open gives a project, orchestrator or helper
+                                   session (--mcp-config); with no --session, that of the Claude
+                                   Code that runs it (nod setup claude). Its tool decide shows the person one of
                                    the session's decisions that take yes or no as a dialog of
                                    Claude Code's, worded by nod, and answers it as theirs: Accept
                                    yes, Decline no, Esc or no answer in 10 minutes leaves it open,
@@ -466,7 +478,7 @@ Claude Code's own, not documented, and the socket answers nothing: a line Claude
 as sent. A session that skips permission prompts holds such messages for the person to approve.
 One reopened with claude --resume instead of nod open, or opened before nod open gave it hooks,
 reports its socket at its first nod command (Claude Code exports it to Bash too), and hears
-nothing before. A nod command in a project's session that cannot hear (not the project's latest,
+nothing before, unless its account has nod's hooks too (nod setup claude). A nod command in a project's session that cannot hear (not the project's latest,
 or no socket) says so on stderr. So does nod add, tell, resume, restart <task> or an answer in any
 other Claude session, for a project whose latest session cannot hear either (none, no socket known,
 or its socket gone): what that work brings goes meanwhile to the Claude session that added it
@@ -744,6 +756,16 @@ switch (command) {
   case 'compact':
     compactCommand(rest)
     break
+  case 'setup': {
+    const { values, positionals } = parseArgs({
+      args: rest,
+      options: { 'config-dir': { type: 'string' } },
+      allowPositionals: true,
+    })
+    if (positionals.join(' ') !== 'claude') throw new Error(USAGE)
+    console.log(setupClaude(values['config-dir'] ?? (process.env.CLAUDE_CONFIG_DIR || null), home))
+    break
+  }
   case 'hook':
     await hook(rest[0])
     break
@@ -1324,11 +1346,14 @@ async function toolHook(): Promise<never> {
 
 // The PreToolUse hook of AskUserQuestion in a session nod open opens (onAsk), the same way: it
 // prints Claude Code's deny for a dialog it sends back once, and else nothing, whatever goes wrong
-// (a file it cannot read or write, an input it does not know), so the dialog shows.
+// (a file it cannot read or write, an input it does not know), so the dialog shows. Set for the
+// whole account (nod setup claude), it runs in every session and worker: it acts in one nod knows.
 async function askHook(): Promise<never> {
   console.log = console.error
   try {
-    const answer = onAsk(home, AskEvent.parse(JSON.parse(await Bun.stdin.text())))
+    const event = AskEvent.parse(JSON.parse(await Bun.stdin.text()))
+    const asks = asksBack(new Todos(new Ledger(home)).session(event.session_id))
+    const answer = asks ? onAsk(home, event) : null
     if (answer !== null) await Bun.write(Bun.stdout, `${JSON.stringify(answer)}\n`)
   } catch (error) {
     console.error(`nod: could not check the question dialog: ${message(error)}`)
@@ -1348,7 +1373,9 @@ async function mcpCommand(): Promise<never> {
     ledger: new Ledger(home),
     home,
     terminals,
-    session: values.session ?? null,
+    // One of the account's (nod setup claude) has none: Claude Code gives it the session's ID as it
+    // gives its Bash (measured on 2.1.351).
+    session: values.session ?? sessionFromEnv(),
     env: process.env,
     write: (line) => process.stdout.write(`${line}\n`),
   })

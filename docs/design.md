@@ -43,7 +43,7 @@ nod 는 여러 에이전트를 동시에 돌려 일을 처리하고, 사람에�
 | `src/turns.ts` | 워커의 차례(시도) 장부. 훅이 온 차례 찾기·열기(`currentTurn`·`openTurn`)와 사람이 칸에 친 차례의 표지(`TYPED`), Stop 훅 없이 끝난 차례 닫기: 사람이 Escape 로 멈췄거나 훅이 메시지를 막은 차례(`endTurnWithoutStop`·`stoppedDialogs`·`forgetHeldBack`, 대화 기록으로 판정), Claude Code 나 칸이 사라져 끊긴 차례(`cutOff`, 결정으로). 훅이 막았는데 아무도 못 본 메시지(`unseenHeldBack`). 장부·대화 기록(`transcript.ts`)·결정(`decisions.ts`)과 질문에 넣을 한 줄 요약(`view.ts` 의 `oneLine`)만 쓰고 터미널은 받지 않습니다. 칸에 메시지를 넣는 일(`deliver`·`carryUnheard`)은 `worker.ts` 에 있습니다. `worker.ts`·`hooks.ts`·`land.ts` 를 부르지 않습니다. |
 | `src/worker.ts` | 워커 생명주기. 띄우기, 칸 안에서 Claude Code 를 지켜 다시 띄우기(`keepWorker`), 끝난 차례 판정(`settle`: 보고 읽기 → 검증(`verify.ts`) → 다시 시키거나 결정 열기, 백그라운드 작업이 남았으면 기다리기, `NOD: tell` 을 다른 작업에 보내기), 답·후속 지시를 같은 세션에 보내기, 끝난 세션을 대화 기록에서 다시 열기, 앞 작업이 끝나면 기다리던 작업 띄우기, 계정이 바뀐 워커 다시 띄우기, 칸째 사라진 차례와 워커가 입력창에서 쉬는 열린 차례(`restingTurns`)와 너무 오래 기다린 작업을 결정으로, 끝난 지 한 시간이 지난 작업의 칸 닫기. 터미널을 받지 않는 차례·결정 장부 일은 `turns.ts`·`decisions.ts` 에 있습니다. `hooks.ts` 를 부르지 않습니다. |
 | `src/hooks.ts` | 워커의 Claude Code 훅이 왔을 때 하는 일(`nod hook <사건>`). 훅이 온 세션의 작업 찾기(`taskOf`, Claude Code 가 복사해 새 ID 로 이어 간 세션이면 원래 세션의 작업). 훅이 넘기는 사건의 모양과 그 처리: Stop(`onStop`, 판정은 `settle`), StopFailure(API 오류 표시, 사용량 한도가 아닌 오류는 끊긴 차례로 결정), UserPromptSubmit(사람이 칸에 친 차례를 시작할 때 그 글과 함께 장부에 열기), nod 가 스스로 답하지 않은 PermissionRequest(그 자리에서 결정, `onPermissionAsk`), 도구가 돈 뒤(칸에서 허락한 확인의 결정 닫기, `onToolRan`), Notification(보이는 확인창 → 결정, `dialog.ts` 의 `askOnScreen`), 압축 뒤 SessionStart(지시 원문 다시 넣기, `onCompact`). `nod open` 세션의 AskUserQuestion 앞 PreToolUse(초안을 가릴 수 있는 선택창을 한 번 돌려보내기, `onAsk`)도 여기 있습니다. Stop 사건의 모양(`StopEvent`)은 `settle` 이 받으므로 `worker.ts` 에 있습니다. |
-| `src/settings.ts` | 워커 세션과 `nod open` 세션의 Claude Code 설정(`--settings`). 워커의 샌드박스와 훅(`workerSettings`), `nod open` 세션의 훅(`openSettings`: 수신 소켓, 릴레이가 아니면 선택창), 훅이 부르는 명령(`nod hook <사건>`)과 훅마다의 제한 시간. 독립 리뷰어(`verify.ts`)와 폴더 신뢰 확인 세션(`worker.ts` 의 `trustWork`)의 설정은 각자 만듭니다. `worker.ts` 와 `todo-cli.ts` 가 함께 씁니다. nod 의 모듈 가운데 `tmux.ts`(`quote`)와 `verify.ts`(`SANDBOX`)만 부릅니다. |
+| `src/settings.ts` | 워커 세션과 `nod open` 세션의 Claude Code 설정(`--settings`). 워커의 샌드박스와 훅(`workerSettings`), `nod open` 세션의 훅(`openSettings`: 수신 소켓, 릴레이가 아니면 선택창), 훅이 부르는 명령(`nod hook <사건>`)과 훅마다의 제한 시간, `nod open` 세션의 MCP 서버 인자(`openMcp`)와 보드(`openBoard`), 사람이 계정에 한 번 넣을 같은 훅과 서버(`setupClaude`, `nod setup claude`). 독립 리뷰어(`verify.ts`)와 폴더 신뢰 확인 세션(`worker.ts` 의 `trustWork`)의 설정은 각자 만듭니다. `worker.ts` 와 `todo-cli.ts` 가 함께 씁니다. nod 의 모듈 가운데 `env.ts`(`savedEnv`)·`ledger.ts`(`nodHome`)·`tmux.ts`(`quote`)·`verify.ts`(`SANDBOX`)만 부릅니다. |
 | `src/dialog.ts` | 워커 칸에 보이는 Claude Code 의 확인창. 화면에서 창 읽기(`dialogOn`), 보이는 창의 결정 열기(`askOnScreen`), yes 가 그 결정의 창에 들어가는지(`toAnswer`), 답한 창 뒤에 줄 선 창의 결정(`askNext`). `worker.ts`·`hooks.ts` 를 부르지 않습니다. |
 | `src/allow.ts` | 워커의 권한 확인 가운데 nod 가 스스로 답하는 것. PermissionRequest 훅 처리: 그 작업의 폴더 안에서만 영향이 있고 다시 만들 수 있는 Bash 명령이면(`harmless`) 허락을 돌려주고 장부·프로젝트 세션 알림에 남김, 자동 모드가 판정하지 못한 호출이면(`unjudged`, 지우는 명령 `loses` 는 빼고) 거절하며 혼자 다시 보내라고 돌려보내고 장부에만 남김, 아니면 아무것도 돌려주지 않고 그 자리에서 결정을 엶(`hooks.ts` 의 `onPermissionAsk`). |
 | `src/account.ts` | 워커가 쓸 계정(Claude 설정 폴더) 규칙. 기본은 띄우는 셸의 `CLAUDE_CONFIG_DIR`, 그 밖에 파일에서 읽기와 명령 출력(`<홈>/account.json`). 설정 폴더에서 세션의 대화 기록 찾기(`transcriptPath`). |
@@ -3422,7 +3422,7 @@ ponytail 로 남긴 틈은 `src/sending.ts` 에 적었습니다.
   Claude Code 가 키 큰 창을 어떻게 그리는지는 재지 않았습니다. 사람의 터미널이 80칸보다 좁으면 30줄보다 길게 접힙니다(`ponytail:` 주석).
   10분이 지나 보낸 `notifications/cancelled` 로 Claude Code 가 창을 닫는지는 재지 않았습니다. 닫지 않으면 그 뒤의 답은 nod 가 받지 않아 아무 일도 하지 않습니다.
   서버를 연 뒤 `/clear` 로 대화가 바뀌어도 서버는 처음 세션 ID 의 자리(프로젝트·이름)로 판단합니다.
-  Claude Code 가 서버에 제 환경을 얼마나 넘기는지 재지 않아, 환경을 통째로 줍니다: UI 서버가 워커를 위해 남기는 변수(`savedEnv`, 비밀은 빼고, 플래그는 `ps` 에 보이므로)와 `PATH`·`NOD_HOME`·`CLAUDE_CONFIG_DIR`. 비밀은 넘기지 않으니, 서버가 다시 띄우는 워커는 그것을 Claude Code 설정의 `env` 에서 받습니다.
+  Claude Code 가 서버에 제 환경을 얼마나 넘기는지 재지 않아(2.1.351 은 통째로 넘겼음, 「다시 띄운 세션에도 nod 를 붙이기」), 환경을 통째로 줍니다: UI 서버가 워커를 위해 남기는 변수(`savedEnv`, 비밀은 빼고, 플래그는 `ps` 에 보이므로)와 `PATH`·`NOD_HOME`·`CLAUDE_CONFIG_DIR`. 비밀은 넘기지 않으니, 서버가 다시 띄우는 워커는 그것을 Claude Code 설정의 `env` 에서 받습니다.
   `--session` 은 인증이 아닙니다. 세션의 모델이 Bash 에서 `nod mcp` 를 띄워 클라이언트 노릇을 하면 1초 뒤 스스로 답할 수 있고, 답은 사람(`human`)으로 남습니다. 할 수 있는 일은 그 모델이 `nod d<n> yes` 로 이미 할 수 있는 것과 같아(샌드박스 안에서는 둘 다 막힘) 새 권한은 아니지만, 규칙의 기록자가 `claude:…` 대신 `human` 이 됩니다.
   Claude Code 가 창의 글을 Markdown 으로 그리는지 재지 않았습니다. 그렇다면 `**`·백틱이 명령의 모양을 바꿀 수 있습니다.
 - **시험.** `src/mcp.test.ts`: 가짜 클라이언트로 initialize·ping·tools/list·모르는 메서드, accept·decline·Esc 와 창의 글(제어 문자는 공백), 1초 안의 accept·decline, 그 사이 다른 곳의 답과 두 세션, 워커·샌드박스·모르는 세션·다른 프로젝트·말로 답하는 결정·보조와 오케스트레이터의 범위, 긴 결정·폭 0 글자로 짧아 보이는 잘린 명령·확인하지 못한 결정·elicitation 없는 클라이언트, 차례로 띄우기, 워커 칸의 창이 없거나 사라진 권한 결정, 다른 도구의 창이 앞에 보이는 권한 결정, 화면에서 읽은 200칸 창, 칸을 읽지 못함, rule 결정의 yes 를 사람이 넣은 것으로 남기기, 10분(시험에서는 줄임) 뒤 거두기, 호출 취소, 클라이언트가 떠남과 그 뒤의 호출, stdout 에는 프로토콜만 나오는지. `src/todo-cli.test.ts`·`src/cli.test.ts`: `nod open` 이 넘기는 인자(릴레이는 뺌). `src/inbox.test.ts`: 예/아니오 결정 알림의 `next:`. 실제 창은 샌드박스에서 띄울 수 없어 손으로 확인합니다.
@@ -3530,11 +3530,11 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
 `nod open` 으로 연 세션의 모델이 남에게 보낼 글의 초안을 답변 글에 쓰고, 같은 차례에 AskUserQuestion 선택창(「이대로 올리기 / …」)을 열었습니다. 선택창이 열린 동안 사람 화면에는 선택창만 보이고 같은 차례에 앞서 쓴 글은 보이지 않습니다(AskUserQuestion 도구 설명에도 그렇게 적혀 있음). 하루에 세 번 그랬고, 세 번 모두 초안은 인용이나 코드 블록이었고 선택지의 `preview` 는 비어 있었습니다. 사람은 무엇을 승인하는지 볼 수 없었습니다. 세션 메모로는 막지 못해 훅으로 막습니다.
 
 - **하는 일 (`nod hook ask`, `onAsk`).**
-  - `openSettings` 가 matcher `AskUserQuestion` 인 PreToolUse 훅을 줍니다. 릴레이(사람에게 묻지 않음)와 워커(질문을 NOD 줄로 올림)에는 주지 않습니다. 사람의 Claude 설정 파일은 바꾸지 않습니다.
+  - `openSettings` 가 matcher `AskUserQuestion` 인 PreToolUse 훅을 줍니다. 릴레이(사람에게 묻지 않음)와 워커(질문을 NOD 줄로 올림)에는 주지 않습니다. 사람의 Claude 설정 파일은 바꾸지 않습니다. 사람이 계정에 같은 훅을 넣으면(`nod setup claude`, 2026-12-17) 모든 세션에서 돌므로, 장부가 아는 세션이고 릴레이가 아닐 때만 판정합니다(`asksBack`).
   - 선택창을 PreToolUse 의 deny 로 한 번 돌려보냅니다(`SENT_BACK`). 다만 어느 단일 선택 질문의 선택지에 빈칸이 아닌 `preview` 가 있는 호출은 판정하지 않습니다. 대화형 세션에서 Claude Code 가 그런 호출을 스스로 거절했기 때문입니다(2.1.346 에서 잼: `InputValidationError: Only an option's label and description are shown here, not previews. Write what the user needs to compare in your reply or in the descriptions, then ask again with those two fields alone.`). 다중 선택(`multiSelect`) 질문의 preview 는 세지 않습니다. 처음 판에서 도구 설명(2.1.332)이 preview 를 단일 선택 질문에서만 보인다고 해서 둔 조건입니다. 위 오류 문구는 단일 선택으로 한정하지 않습니다.
   - 이유는 이렇습니다. «선택창이 열리면 이 차례에 앞서 쓴 글이 가려진다. 사람이 답하려면 봐야 할 글(초안 등)을 썼으면 선택창 없이 글로 묻고 차례를 끝내라. 그런 글이 없으면 같은 질문을 그대로 다시 불러라, 그러면 뜬다.» 초안을 썼는지는 모델이 압니다. 처음에는 «초안 전문을 선택지 preview 에 넣어라» 도 이유에 있었지만, 대화형 세션이 그 호출을 위 오류로 거절해 헛호출만 하나 늘었으므로 뺐습니다(2.1.346, 대화형 확인).
   - 같은 프롬프트(훅 입력의 `prompt_id`)에서 한 번 돌려보낸 질문을 다시 부르면 아무 판정도 내지 않아 선택창이 뜹니다. 같은 질문은 선택창에 보이는 글(질문, 머리말, 다중 선택인지, 선택지의 이름과 설명)이 같은 것입니다. 키 순서나 `multiSelect: false` 를 적었는지는 보지 않습니다. 한 프롬프트에서 돌려보낸 것을 모두 기억하므로, 질문 둘을 번갈아 불러도 다시 부른 것은 뜹니다(리뷰에서 찾은 것: 마지막 하나만 기억하면 둘 다 끝없이 돌아감). 뜬 것은 잊으므로 선택창마다 한 번씩 돌려보냅니다. 같은 질문을 나중에 또 부르면 다시 한 번 돌려보냅니다(리뷰에서 찾은 것: 잊지 않으면, 한 번 뜬 질문은 그 뒤 초안을 써도 늘 뜸). 다른 프롬프트이거나 보이는 글이 조금이라도 바뀌면 다시 한 번 돌려보냅니다. `prompt_id` 가 없으면(첫 입력 전) 없는 것끼리 한 프롬프트로 봅니다.
-  - 돌려보낸 호출은 세션마다 `<home>/asked/<session_id>` 에 남깁니다. 첫 줄은 마지막 프롬프트의 ID, 그 뒤는 돌려보낸 뒤 아직 다시 부르지 않은 호출마다의 다이제스트(sha256)입니다. 질문의 글은 남기지 않습니다. 새 프롬프트가 오면 그 프롬프트의 것만 남기고, 세션마다 파일 하나라 지우지 않습니다. 세션 ID 나 프롬프트 ID 가 `[\w-]` 밖의 글자를 담으면(파일 이름이나 한 줄이 될 수 없음) 판정하지 않습니다.
+  - 돌려보낸 호출은 세션마다 `<home>/asked/<session_id>` 에 남깁니다. 첫 줄은 마지막 프롬프트의 ID(훅 입력에 `tool_use_id` 가 있으면 그 뒤에 마지막 호출의 ID 와 그 답 `back`·`shown`), 그 뒤는 돌려보낸 뒤 아직 다시 부르지 않은 호출마다의 다이제스트(sha256)입니다. 같은 호출 ID 가 다시 오면 적은 답을 그대로 냅니다. nod open 의 인자와 계정 설정의 명령이 달라(nod 나 bun 을 옮김) 훅이 한 호출에 두 번 돌면, 둘째가 첫째의 다이제스트를 보고 선택창을 띄워 버리기 때문입니다(2026-12-17). 질문의 글은 남기지 않습니다. 새 프롬프트가 오면 그 프롬프트의 것만 남기고, 세션마다 파일 하나라 지우지 않습니다. 세션 ID 나 프롬프트 ID 가 `[\w-]` 밖의 글자를 담으면(파일 이름이나 한 줄이 될 수 없음) 판정하지 않습니다.
   - 그 밖에는 아무 판정도 내지 않습니다. allow 는 돌려주지 않습니다. 입력의 모양을 모르거나 파일을 읽거나 쓰지 못하면 stdout 에 아무것도 내지 않고 0 으로 끝나 선택창이 그대로 뜹니다. 까닭은 stderr 에만 남깁니다.
   - 값: 초안이 없는 것까지 선택창마다 모델이 한 번 더 부릅니다. 이 PC 의 기록에 남은 메인 스레드 AskUserQuestion 은 532건이었습니다(2026-12-14 셈, nod open 세션만이 아닌 모든 세션).
 - **글을 보고 막지 않는 까닭 (2026-12-14, Claude Code 2.1.346, 대화형).**
@@ -3552,7 +3552,7 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
   - 다른 세션의 메시지나 작업 알림이 연 차례의 `prompt_id`. 앞 차례의 것을 그대로 쓰면, 앞 차례에 돌려보내고 다시 부르지 않은 질문을 이 차례에 같은 글로 물을 때 돌려보내지 않고 띄웁니다(그 사이 새 초안을 썼어도).
   - 훅에 오는 `tool_input` 을 Claude Code 가 고쳐 넘기는지. 보이는 글이 같으면 같은 질문으로 보므로 키 순서나 기본값이 달라도 됩니다.
 - **한계.**
-  - 이미 열린 세션은 다시 `nod open` 해야 이 훅을 받습니다. `claude --resume` 으로 직접 연 세션도 받지 않습니다.
+  - 이미 열린 세션은 다시 `nod open` 해야 이 훅을 받습니다. `claude --resume` 으로 직접 연 세션도 받지 않습니다. 계정에 `nod setup claude` 를 넣었으면 둘 다 받습니다(「다시 띄운 세션에도 nod 를 붙이기」).
   - 초안을 썼는지는 모델이 판단합니다. 모델이 초안을 쓰고도 같은 질문을 그대로 다시 부르면 선택창이 뜹니다.
   - 초안이 없는 선택창도 한 번 돌려보내므로, 그만큼 모델이 한 번 더 부릅니다(시간과 토큰).
   - 사람이 봐야 할 글이 있으면 선택창을 쓰지 못합니다. 선택지의 설명(`description`)에 짧게 넣는 길은 이유에 적지 않았습니다.
@@ -3797,6 +3797,36 @@ Claude Code 2.1.332 는 넓은 창의 새 세션마다 오른쪽 diff 패널(«N
 - **답한 쪽은 자기 신고입니다.** `actorFromEnv` 는 `NOD_ACTOR` 를 `NOD_TASK`·`CLAUDECODE` 보다 먼저 보므로, 세션이나 워커가 `NOD_ACTOR=human nod d<n> yes` 로 부르면 `human` 으로 적혀 ①에 오르지 않습니다. 이것으로 막지는 못하고, 지키는 길은 사람의 승인을 decide 도구로 받는 것입니다. 사람이 준 글(`NOD_ACTOR`, `--reason`)은 audit·`nod show` 에서 제어 문자를 빈칸으로 찍습니다.
 - **남은 것: 사람이 세션 창에서 `!` 로 친 `nod d<n> yes`.** 그 명령은 그 Claude 세션의 환경(`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`)으로 돌 수 있어 `claude:<세션>` 으로 적힐 수 있습니다. 고치지 않았습니다. 사람의 승인은 decide 도구로 받는 것이 정한 방향입니다. 가릴 길로 보이는 것은 대화 기록입니다. Claude Code 는 사람이 `!` 로 친 명령을 `type: user` 줄의 `<bash-input>…</bash-input>` 으로 남기고(nod 도 그 줄을 차례로 세지 않음, `src/transcript.ts`), 모델의 Bash 호출은 assistant 줄의 tool_use 로 남깁니다. 그래서 `nod d<n>` 이 `CLAUDE_CODE_SESSION_ID` 의 기록에서 자기 명령을 찾아 그것이 `<bash-input>` 줄이면 `human` 으로 적을 수 있습니다. 명령이 도는 동안 그 줄이 이미 기록에 쓰였는지, `!` 명령에 그 환경 변수가 실제로 있는지는 재지 않았습니다(짐작).
 - **시험.** `src/audit.test.ts`: 묶음마다 고르는 것과 빼는 것(기간의 시작 바로 그때와 1ms 전, 정확히 두 시간과 0.5초·1초 더, nod 가 닫은 것, 옛 행, stuck 은 ①), 출력 줄, 제어 문자, 모두 빈 때, 기다린 시간의 글. `src/ledger.test.ts`: 네 닫기 함수가 닫은 쪽을 적는지, `decisionsSince`, v42 장부의 결정이 null 로 남는지. `src/inbox.test.ts`: 셸·세션·워커의 `nod <결정>`·`nod drop`(CLI 로), 웹 화면이 넘기는 `human:ui` 를 준 `answer()`(웹 서버 경로는 돌리지 않음), 끝난 작업, 착지, 신뢰 거절, 함께 닫힌 결정(`nod`). `src/mcp.test.ts`: decide 도구가 `human`. `src/worker.test.ts`: 도는 작업의 질문에 세션이 답한 것과 규칙 결정의 yes. `src/cli.test.ts`: `nod audit` 의 글·`--json`·잘못된 `--days`(`0x10`·`1e9` 처럼 숫자로 읽히는 글 포함, 1~99999 만), `nod show` 의 `by`.
+
+## 다시 띄운 세션에도 nod 를 붙이기 (2026-12-17)
+
+`nod open` 은 훅(`--settings`)·MCP 서버(`--mcp-config`, `--allowedTools`)·보드(`--plugin-dir`)를 명령줄 인자로만 붙입니다. 터미널 앱이 계정을 바꾸거나 다시 켤 때 세션을 `claude --resume <ID>` 와 그 앱의 인자로 다시 띄우면, 이것들이 모두 빠졌습니다. 한 PC 에서 돌던 루트 세션 20여 개 가운데 `--mcp-config` 가 붙은 것은 0개였습니다(`ps`). decide 도구는 어느 세션에도 없었고, 시작 훅도 돌지 않아 소켓은 세션의 첫 nod 명령이 메웠습니다. 계정 전환으로 새 ID(«(Branch)»)로 이어지는 세션도 같은 길로 다시 떠, 앞 절의 자리 이어받기(SessionStart 훅)가 돌지 않을 수 있었습니다. 다시 띄울 때 인자를 지키는 일은 그 앱의 몫이라 여기서는 다루지 않습니다.
+
+- **잰 것 (Claude Code 2.1.351, `claude -p`).** 실제 계정의 설정을 건드리지 않으려고 `CLAUDE_CONFIG_DIR` 을 빈 새 폴더로 두었습니다. 받은 것을 파일에 적는 훅과 stdio MCP 서버를 붙이고, API 는 닿지 않는 주소로 두었습니다. 그러면 훅과 서버가 돈 뒤에 요청이 실패합니다.
+  - MCP 서버: 환경에 `CLAUDECODE=1` 과 `CLAUDE_CODE_SESSION_ID` 가 있었습니다. 값은 새 세션이면 그 ID, `--resume <ID>` 면 그 ID, `--resume <ID> --fork-session` 이면 새 ID 입니다. 부모 프로세스는 Claude Code 였습니다. Claude Code 를 띄운 환경의 변수(`HOME`·`PATH`·`TMPDIR`·`USER`·`CLAUDE_CONFIG_DIR`·API 변수·시험용 변수)도 모두 왔습니다. 서버에 제 환경을 통째로 넘기는 셈입니다.
+  - 훅: 입력의 `session_id` 와 같은 값의 `CLAUDE_CODE_SESSION_ID`, 그리고 `CLAUDE_PID` 를 받았습니다. Claude Code 문서는 이 변수들을 말하지 않습니다.
+  - 사용자 범위 등록: `claude mcp add --scope user` 와 `claude mcp add-json --scope user` 는 `<설정 폴더>/.claude.json` 의 `mcpServers` 에 적었습니다. 같은 이름이 있으면 `already exists in user config` 로 거절했습니다.
+  - 다시 띄운 세션: 사용자 범위 서버와 `<설정 폴더>/settings.json` 의 훅은 새 세션에도, `--resume <ID>` 로 다시 띄운 세션에도 붙었습니다(SessionStart 의 `source` 는 `resume`).
+  - 설정 폴더: 다른 설정 폴더로 띄운 세션에는 붙지 않았습니다. 설정 폴더마다 따로입니다. `CLAUDE_CONFIG_DIR` 이 없을 때(`~/.claude.json`·`~/.claude/settings.json`)는 재지 않았습니다.
+  - 겹칠 때: 명령이 같은 훅을 `--settings` 파일과 settings.json 에 함께 두면(timeout 만 다름) SessionStart·SessionEnd 가 한 번씩만 돌았습니다. 명령이 다른 두 UserPromptSubmit 훅은 둘 다 돌았습니다. 문서도 «같은 핸들러를 여러 설정 파일에 두면 한 번 돈다» 고 하지만, 무엇으로 같다고 보는지는 말하지 않습니다. 같은 이름의 서버를 사용자 범위와 `--mcp-config` 에 두면 `--mcp-config` 의 것만 떴습니다. 문서는 `--mcp-config` 의 우선순위를 말하지 않습니다.
+  - 고친 nod 로 다시 잼: `nod setup claude` 의 출력을 그대로 빈 설정 폴더에 넣고(장부도 따로 둠) 띄우면, 시작 이벤트(`--output-format stream-json`)에 서버 `nod` 가 `connected`(`source: user`)로, 도구에 `mcp__nod__decide` 가 있었습니다. 같은 세션을 `nod open` 의 인자(`openSettings`·`openMcp`)와 함께 `--resume` 하면 SessionStart 훅은 한 번 돌았고, 서버는 인자의 `nod`(`source: dynamic`) 하나였습니다.
+  - `--resume <ID> --fork-session` 의 새 기록은 앞 세션의 줄도 새 ID 로 적었습니다(60줄 모두). 그래서 앞 절의 복사본 이어받기는 이 길로 띄운 세션의 자리를 잇지 않습니다. 시작 훅은 돌았고(`SessionStart:fork`), 장부의 자리는 앞 세션에 그대로 있었습니다. 앞 세션의 ID 를 그대로 둔 줄이 있는 «(Branch)» 복사본과 다른 방식입니다.
+- **고친 것.**
+  - `nod mcp`: `--session` 이 없으면 `sessionFromEnv`(Bash 의 nod 명령과 같은 함수)로 세션을 찾습니다. 찾지 못하면 `decide` 가 «어느 세션인지 모른다» 고, 장부가 모르는 세션이면 전처럼 «nod open 이 연 세션이 아니다» 고 답합니다. 계정에 붙인 서버는 워커에서도 뜨므로, 워커(`NOD_TASK`)와 샌드박스에서는 도구 목록을 비웁니다. 장부가 모르는 세션에는 도구를 그대로 보입니다. 시작 때 모르던 세션도 `nod session claim` 이나 복사본 이어받기로 알게 될 수 있어서입니다.
+  - `nod setup claude [--config-dir <폴더>]`(`setupClaude`): 붙일 것을 출력만 합니다. 하나는 `claude mcp add-json --scope user nod '<서버>'` 이고, 서버는 `--session` 없는 `nod mcp`, 환경은 `NOD_HOME` 하나입니다. 다른 하나는 settings.json 에 합칠 JSON 으로, `openSettings` 의 훅 그대로와 `permissions.allow` 의 `mcp__nod__decide` 입니다. 폴더를 주지 않으면 `CLAUDE_CONFIG_DIR`, 그것도 없으면 `~/.claude` 입니다. nod 는 사람의 설정 파일을 고치지 않습니다.
+  - `nod open` 의 훅 명령에 `NOD_HOME=<홈>` 을 붙였습니다. 다시 띄운 세션은 `nod open` 의 환경을 받지 않아, 다른 홈을 쓰는 사람의 훅이 `~/.nod` 의 장부에 적을 수 있기 때문입니다. `nod setup claude` 도 같은 함수로 명령을 만들어 두 명령이 같으므로, `nod open` 으로 연 세션에서도 훅이 한 번씩만 돕니다. MCP 서버는 이름이 같아 `nod open` 의 것(`--session` 을 받음) 하나만 뜹니다.
+  - 선택창 훅(`nod hook ask`): 계정에 붙이면 모든 세션과 워커에서 돌기 때문에, 장부가 아는 세션이고 릴레이가 아닐 때만 판정합니다(`asksBack`).
+  - 시작·끝 훅(`onInbox`)은 고치지 않았습니다. 장부가 모르는 세션에서는 전처럼 같은 소켓을 가졌던 세션에서 소켓을 거두기만 합니다(새 프로세스의 소켓은 아무도 갖지 않음). 기다리던 알림 보내기(`sendNotices`)는 알림을 장부에서 먼저 잡고 보내므로, 두 번 돌아도 같은 알림이 두 번 가지 않습니다. 앞 절의 복사본 이어받기도 그대로 돌고, 다시 띄운 세션에도 시작 훅이 붙으므로 이제 그 길에서도 돕니다.
+  - nod 나 bun 을 옮기면 두 명령이 달라져 훅이 두 번 돕니다(`process.execPath` 는 bun 판 번호가 든 경로일 수 있음). 선택창 훅은 같은 호출(`tool_use_id`)에 첫 답을 그대로 냅니다(「선택창이 가리는 초안」). 출력은 nod 나 bun 을 옮긴 뒤 다시 넣으라고 말합니다.
+- **바뀐 것.** `nod open` 으로 연 세션에서 `/clear` 한 대화(장부가 모르는 새 ID)의 선택창은 이제 돌려보내지 않습니다. 그 대화는 알림도 받지 않는, nod 가 모르는 대화입니다. 그리고 인자의 훅이 계정의 훅과 명령이 같아야 한 번만 돌므로, 같은 판정을 씁니다.
+- **보드는 붙이지 않았습니다.** 보드(`mods/nod-board`)는 플러그인이라 계정에 붙이면 모든 세션에 보이고, 보드는 세션이 오케스트레이터인지 보지 않습니다. 그래서 `nod setup claude` 는 보드를 출력하지 않고, 다시 띄운 오케스트레이터 세션에는 보드가 없습니다.
+- **재지 못한 것.**
+  - 대화형 세션과 PreToolUse 는 재지 못했습니다. 샌드박스가 가상 터미널을 막고, PreToolUse 는 모델이 도구를 불러야 도는데 가짜 API 서버를 띄울 로컬 포트도 막혀 있었습니다. PreToolUse 훅이 겹칠 때 한 번만 도는지는 SessionStart·SessionEnd 의 결과와 문서로 미루어 봅니다.
+  - `/clear` 나 같은 프로세스가 새 ID 로 이어 갈 때 Claude Code 가 MCP 서버를 다시 띄우는지. 다시 띄우지 않으면 서버의 `CLAUDE_CODE_SESSION_ID` 는 처음 ID 로 남아, `--session` 을 받은 서버처럼 처음 세션의 자리로 판단합니다.
+  - 설정 파일을 고친 뒤 이미 열린 세션이 새 훅과 서버를 받는지. 그래서 다시 띄운 세션부터라고 적었습니다.
+- **시험.**
+  - `src/mcp.test.ts`: 세션을 모를 때의 답, 워커·샌드박스의 빈 도구 목록. `nod mcp` 를 `--session` 없이 띄웠을 때 환경의 세션 ID 로 장부의 세션을 찾는지, 장부가 모르는 세션과 세션 ID 가 없을 때. `setupClaude` 의 서버(`--session` 없음, `NOD_HOME`)와 훅이 `openSettings` 와 같은지, 작은따옴표가 든 폴더.
+  - `src/hooks.test.ts`: 같은 호출 ID 에 같은 답, 호출 ID 가 없던 파일. `asksBack`(프로젝트·보조·오케스트레이터는 예, 릴레이·모르는 세션은 아니오). `nod hook ask` 가 릴레이·모르는 세션에서 아무것도 남기지 않는지. `openSettings` 의 시작 훅 명령을 `NOD_HOME` 없는 셸로 돌려도 그 홈의 장부에 소켓을 적는지.
 
 ## 할 일 (G1, 2026-10-20)
 

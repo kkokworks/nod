@@ -76,10 +76,14 @@ const hook = (event: string): string => `${quote(process.execPath)} ${quote(CLI)
 // that it takes none once it ends (onInbox in inbox.ts). SessionEnd hooks share a
 // budget of 1.5 s unless one sets a longer timeout (docs), less than a busy ledger may wait for.
 // And, but for a relay's (`relays`), which asks the person nothing, one that sends a question dialog
-// back once, as it would hide what was written before it (onAsk).
-export function openSettings(relays = false): string {
-  const inbox = [{ hooks: [{ type: 'command', command: hook('inbox'), timeout: INBOX_HOOK_SECS }] }]
-  const ask = [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: hook('ask') }] }]
+// back once, as it would hide what was written before it (onAsk). Each names nod's home, as a
+// Claude Code started again without nod open's environment runs the same hooks from the person's
+// settings (setupClaude), and Claude Code runs a hook it finds in both once only if its command is
+// the same (measured on 2.1.351).
+export function openSettings(relays = false, home = nodHome()): string {
+  const run = (event: string): string => `NOD_HOME=${quote(home)} ${hook(event)}`
+  const inbox = [{ hooks: [{ type: 'command', command: run('inbox'), timeout: INBOX_HOOK_SECS }] }]
+  const ask = [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: run('ask') }] }]
   const asks = relays ? {} : { PreToolUse: ask }
   return JSON.stringify({ hooks: { SessionStart: inbox, SessionEnd: inbox, ...asks } })
 }
@@ -102,6 +106,40 @@ export function openMcp(
   const nod = { command: process.execPath, args: [CLI, 'mcp', '--session', session], env: vars }
   const config = JSON.stringify({ mcpServers: { nod: { type: 'stdio', ...nod } } })
   return ['--mcp-config', config, '--allowedTools', DECIDE_TOOL]
+}
+
+// `nod setup claude`: what a person adds once to the Claude account `config` (null: ~/.claude) so
+// each of its sessions has nod's hooks and server, one that another tool starts again with
+// `claude --resume <id>` too, which keeps none of nod open's flags. nod prints it and changes no
+// file of the person's. A session nod open opens has both: Claude Code runs a hook found in its
+// flags and in the settings once, as the commands are the same, and of two servers named nod the
+// one of its flags alone (measured on 2.1.351). This server is told no session and finds it itself
+// (sessionFromEnv); it gets the whole environment of the Claude Code that starts it but NOD_HOME
+// (measured), which it is given. The board (openBoard) is left out: a plugin of the account would
+// show in every session, not an orchestrator's alone.
+export function setupClaude(config: string | null, home = nodHome()): string {
+  const server = {
+    type: 'stdio',
+    command: process.execPath,
+    args: [CLI, 'mcp'],
+    env: { NOD_HOME: home },
+  }
+  const settings = {
+    ...JSON.parse(openSettings(false, home)),
+    permissions: { allow: [DECIDE_TOOL] },
+  }
+  const account = config === null ? '' : `CLAUDE_CONFIG_DIR=${quote(config)} `
+  return [
+    `nod changes no file of yours. Add these once to the Claude account ${config ?? '~/.claude'}, so its sessions keep nod's hooks and decide tool when started again without nod open (claude --resume <id>), and again once nod or bun moves.`,
+    '',
+    "nod's MCP server, for each session of the account (after claude mcp remove --scope user nod, if one is there):",
+    '',
+    `${account}claude mcp add-json --scope user nod ${quote(JSON.stringify(server))}`,
+    '',
+    `Its hooks, and decide allowed without a prompt, merged into what ${config === null ? '~/.claude/settings.json' : join(config, 'settings.json')} has:`,
+    '',
+    JSON.stringify(settings, null, 2),
+  ].join('\n')
 }
 
 // The Claude Code mod that shows the ledger in a pane beside the chat (mods/nod-board), in the

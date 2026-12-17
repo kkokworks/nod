@@ -6,7 +6,7 @@ import { decide, permissionQuestion } from './decisions'
 import { dialogOn } from './dialog'
 import { type DecisionReason, Ledger, type NewTask } from './ledger'
 import { mcpServer, WAIT } from './mcp'
-import { DECIDE_TOOL, openMcp } from './settings'
+import { CLI, DECIDE_TOOL, openMcp, openSettings, setupClaude } from './settings'
 import { Tmux } from './tmux'
 import { Todos } from './todos'
 
@@ -165,6 +165,14 @@ test('nod mcp answers initialize, ping and tools/list, and nothing for a notific
       inputSchema: { type: 'object', properties: { decision: expect.any(Object) } },
     },
   ])
+  // A worker's, as one the account has (nod setup claude) runs there too, and a session nod does not
+  // know or cannot tell have it the same: what it shows comes at the call.
+  const listed = async (o: Parameters<typeof client>[0]) =>
+    ((await (await client(o)).request('tools/list')).result as { tools: object[] }).tools.length
+  expect(await listed({ env: { NOD_TASK: '3' } })).toBe(0)
+  expect(await listed({ env: { SANDBOX_RUNTIME: '1' } })).toBe(0)
+  expect(await listed({ session: null })).toBe(1)
+  expect(await listed({ session: 'dddd' })).toBe(1)
   expect((await c.request('resources/list')).error?.code).toBe(-32601)
   const before = c.out.length
   await c.handle('{"jsonrpc":"2.0","method":"notifications/initialized"}')
@@ -267,7 +275,7 @@ test("a rule the person accepts is added as theirs, not the session's", async ()
   expect(ledger.db.query('select actor from rule_changes').all()).toEqual([{ actor: 'human' }])
 })
 
-test('refuses a worker, a sandbox, a session nod open did not open, and decisions not of the session', async () => {
+test('refuses a worker, a sandbox, a session nod cannot tell or did not open, and decisions not of the session', async () => {
   const { todos, p, q, asking, client, worker } = setup()
   worker.screen = dialog('ls')
   const mine = await asking('permission', permissionQuestion('Bash', { command: 'ls' }))
@@ -285,7 +293,7 @@ test('refuses a worker, a sandbox, a session nod open did not open, and decision
   }
   await refused({ env: { NOD_TASK: '3' } }, mine, 'from a nod worker or a sandbox')
   await refused({ env: { SANDBOX_RUNTIME: '1' } }, mine, 'from a nod worker or a sandbox')
-  await refused({ session: null }, mine, 'not one nod open opened')
+  await refused({ session: null }, mine, 'could not tell which Claude session runs it')
   await refused({ session: 'dddd' }, mine, 'not one nod open opened')
   await refused({}, other, `d${other} is of task n2, not this session's work`)
   // A question the session answers itself while that only goes on with the task; a stuck one, the
@@ -472,4 +480,62 @@ test('nod mcp speaks on stdout alone, a line a message', async () => {
       },
     },
   ])
+})
+
+test('nod mcp with no --session takes the session of the Claude Code that runs it, as one the account has (nod setup claude) is', async () => {
+  const home = tmp.make('nod-mcp-env-')
+  const todos = new Todos(new Ledger(home))
+  todos.addSession(todos.addProject({ title: 'Release', outcome: null }, 'human').id, MAIN, '/w')
+  const said = async (env: Record<string, string | undefined>): Promise<string> => {
+    const lines = [
+      { id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {} } },
+      { id: 2, method: 'tools/call', params: { name: 'decide', arguments: {} } },
+    ]
+    const proc = Bun.spawn(['bun', CLI, 'mcp'], {
+      // What Claude Code 2.1.351 gives a stdio server of the person's account, among its own.
+      env: { PATH: process.env.PATH, NOD_HOME: home, ...env },
+      stdin: new Blob(lines.map((l) => `${JSON.stringify({ jsonrpc: '2.0', ...l })}\n`)),
+      stdout: 'pipe',
+    })
+    const out = (await new Response(proc.stdout).text()).trim().split('\n')
+    expect(await proc.exited).toBe(0)
+    return JSON.parse(out.at(-1) ?? '').result.content[0].text
+  }
+  expect(await said({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: MAIN })).toBe(
+    'no decision of this session that takes yes or no is open',
+  )
+  expect(await said({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: HELPER })).toBe(
+    'this session is not one nod open opened: nod shows it no decision',
+  )
+  expect(await said({ CLAUDECODE: '1' })).toStartWith(
+    'nod could not tell which Claude session runs it',
+  )
+}, 20_000)
+
+test("nod setup claude prints, for an account, nod open's hooks with the same commands, decide allowed, and a nod server told no session but nod's home", () => {
+  const out = setupClaude("/acct's dir", '/h')
+  const add = out.split('\n').find((l) => l.includes(' claude mcp add-json '))
+  expect(add).toStartWith(
+    `CLAUDE_CONFIG_DIR='/acct'\\''s dir' claude mcp add-json --scope user nod '`,
+  )
+  const server = JSON.parse(add?.slice(add.indexOf(" nod '") + 6, -1) ?? '')
+  expect(server).toEqual({
+    type: 'stdio',
+    command: process.execPath,
+    args: [resolve(import.meta.dir, 'cli.ts'), 'mcp'],
+    env: { NOD_HOME: '/h' },
+  })
+  const settings = JSON.parse(out.slice(out.indexOf('\n{\n') + 1))
+  // The same commands as nod open's flags, so a session nod open opens runs each hook once.
+  expect(settings).toEqual({
+    ...JSON.parse(openSettings(false, '/h')),
+    permissions: { allow: [DECIDE_TOOL] },
+  })
+  expect(settings.hooks.SessionStart[0].hooks[0].command).toStartWith("NOD_HOME='/h' ")
+  expect(out).toContain("/acct's dir/settings.json")
+  const plain = setupClaude(null, '/h')
+  expect(plain.split('\n')).toContain(
+    `claude mcp add-json --scope user nod '${JSON.stringify(server)}'`,
+  )
+  expect(plain).toContain('~/.claude/settings.json')
 })
