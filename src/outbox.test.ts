@@ -46,6 +46,11 @@ const item = (o: Partial<OutboxItem> = {}): OutboxItem => ({
   closedBy: null,
   ...o,
 })
+// A made-up now, an hour after the fixtures were put in, and a time that many hours before it.
+const NOW = new Date('2026-12-17T10:00:00.000Z')
+const hoursAgo = (h: number): string => new Date(NOW.getTime() - h * 60 * 60 * 1000).toISOString()
+const sentAgo = (h: number, o: Partial<OutboxItem> = {}): OutboxItem =>
+  item({ status: 'sent', sentUrl: `${THREAD}#reply`, closedAt: hoursAgo(h), ...o })
 const next = (o: Partial<Pick<OutboxItem, 'place' | 'recipients' | 'afterId'>> = {}) => ({
   place: THREAD,
   recipients: ['U1'],
@@ -58,29 +63,50 @@ test('recipients are kept each once, trimmed and sorted, comma-separated or apar
   expect(recipientsOf([])).toEqual([])
 })
 
-test('a message to the same place for the same recipients goes beside the latest added or sent there, unless it follows that one on purpose', () => {
+test('a message to the same place for the same recipients goes beside the latest added or lately sent there, unless it follows that one on purpose', () => {
   ids = 0
-  expect(overlap([], next())).toBeNull()
+  expect(overlap([], next(), NOW)).toBeNull()
   const added = item()
-  expect(overlap([added], next())).toBe(added)
+  expect(overlap([added], next(), NOW)).toBe(added)
   // The same people in another order or spelled twice, and the place with spaces around it.
-  expect(overlap([added], next({ recipients: [' U1', 'U1,'], place: ` ${THREAD} ` }))).toBe(added)
-  const sent = item({ status: 'sent', sentUrl: `${THREAD}#reply` })
-  expect(overlap([sent], next())).toBe(sent)
+  expect(overlap([added], next({ recipients: [' U1', 'U1,'], place: ` ${THREAD} ` }), NOW)).toBe(
+    added,
+  )
+  const sent = sentAgo(0.5)
+  expect(overlap([sent], next(), NOW)).toBe(sent)
   // A dropped one is gone; another place or other recipients are another message.
-  expect(overlap([item({ status: 'dropped' })], next())).toBeNull()
-  expect(overlap([added], next({ place: OTHER_THREAD }))).toBeNull()
-  expect(overlap([added], next({ recipients: ['U1', 'U2'] }))).toBeNull()
-  expect(overlap([added], next({ recipients: [] }))).toBeNull()
-  expect(overlap([item({ recipients: [] })], next({ recipients: [] }))).not.toBeNull()
+  expect(overlap([item({ status: 'dropped' })], next(), NOW)).toBeNull()
+  expect(overlap([added], next({ place: OTHER_THREAD }), NOW)).toBeNull()
+  expect(overlap([added], next({ recipients: ['U1', 'U2'] }), NOW)).toBeNull()
+  expect(overlap([added], next({ recipients: [] }), NOW)).toBeNull()
+  expect(overlap([item({ recipients: [] })], next({ recipients: [] }), NOW)).not.toBeNull()
   // A follow-up names the latest, in any order of the list; naming an earlier one is beside it.
-  const followed = item({ status: 'sent', afterId: sent.id })
-  expect(overlap([followed, sent], next({ afterId: followed.id }))).toBeNull()
-  expect(overlap([followed, sent], next({ afterId: sent.id }))).toBe(followed)
-  expect(overlap([sent], next({ afterId: 999 }))).toBe(sent)
+  const followed = sentAgo(0.2, { afterId: sent.id })
+  expect(overlap([followed, sent], next({ afterId: followed.id }), NOW)).toBeNull()
+  expect(overlap([followed, sent], next({ afterId: sent.id }), NOW)).toBe(followed)
+  expect(overlap([sent], next({ afterId: 999 }), NOW)).toBe(sent)
   // Following a message elsewhere is no follow-up of this one.
   const elsewhere = item({ place: OTHER_THREAD })
-  expect(overlap([elsewhere, sent], next({ afterId: elsewhere.id }))).toBe(sent)
+  expect(overlap([elsewhere, sent], next({ afterId: elsewhere.id }), NOW)).toBe(sent)
+})
+
+test('a sent message counts for a day after it was sent, an added one however old', () => {
+  ids = 0
+  const within = sentAgo(23)
+  expect(overlap([within], next(), NOW)).toBe(within)
+  expect(overlap([sentAgo(25)], next(), NOW)).toBeNull()
+  // A day to the millisecond is past it; a clock a little behind the one that marked it sent still counts it.
+  expect(overlap([sentAgo(24)], next(), NOW)).toBeNull()
+  const ahead = sentAgo(-1)
+  expect(overlap([ahead], next(), NOW)).toBe(ahead)
+  // Sent when marked, not when put in.
+  const putInLongAgo = sentAgo(1, { createdAt: hoursAgo(72) })
+  expect(overlap([putInLongAgo], next(), NOW)).toBe(putInLongAgo)
+  const old = item({ createdAt: hoursAgo(24 * 30) })
+  expect(overlap([old], next(), NOW)).toBe(old)
+  // Past the day, the latest that still counts is the one to follow.
+  expect(overlap([old, sentAgo(25, { afterId: old.id })], next(), NOW)).toBe(old)
+  expect(overlap([sentAgo(48), sentAgo(25)], next(), NOW)).toBeNull()
 })
 
 const message = (o: Partial<NewOutboxItem> = {}): NewOutboxItem => ({

@@ -72,25 +72,32 @@ export const recipientsOf = (given: string[]): string[] =>
     ),
   ].sort()
 
-// The message in the outbox that a new one, `next`, would go beside: the latest added or sent to
-// the same place for the same recipients, unless `next` follows that one on purpose (afterId). Null
-// when `next` may go in. So two sessions putting in the same reply, or one putting it in twice,
-// leave one; a reply that follows another (a result after "I'll check") names the one it follows,
-// and only the latest, so two follow-ups of the same message do not both go in.
+// How long a sent message still keeps another from going in beside it: the overlap it stops is two
+// sessions putting in the same reply at about the same time, not a new post days later.
+export const SENT_OVERLAP_SECS = 24 * 60 * 60
+
+// The message in the outbox that a new one, `next`, would go beside at `now`: the latest added, or
+// sent less than SENT_OVERLAP_SECS before `now`, to the same place for the same recipients, unless
+// `next` follows that one on purpose (afterId). Null when `next` may go in. So two sessions putting
+// in the same reply, or one putting it in twice, leave one; a reply that follows another (a result
+// after "I'll check") names the one it follows, and only the latest, so two follow-ups of the same
+// message do not both go in. One added counts however old, as it may still be sent.
 // ponytail: the place compared as written; the same thread written two ways (its link, its
-// channel and time) is two places. And no time limit: each new post to a channel, for the same
-// people, follows the last one there with --after; a window on sent ones if that grows tiresome.
+// channel and time) is two places.
 export function overlap(
   items: readonly OutboxItem[],
   next: Pick<OutboxItem, 'place' | 'recipients' | 'afterId'>,
+  now: Date,
 ): OutboxItem | null {
   const to = recipientsOf(next.recipients).join(',')
+  const recent = (i: OutboxItem): boolean =>
+    i.status === 'added' ||
+    (i.status === 'sent' &&
+      now.getTime() - Date.parse(i.closedAt ?? i.createdAt) < SENT_OVERLAP_SECS * 1000)
   const latest = items
     .filter(
       (i) =>
-        i.status !== 'dropped' &&
-        i.place === next.place.trim() &&
-        recipientsOf(i.recipients).join(',') === to,
+        recent(i) && i.place === next.place.trim() && recipientsOf(i.recipients).join(',') === to,
     )
     .reduce<OutboxItem | null>((a, i) => (a === null || i.id > a.id ? i : a), null)
   return latest === null || latest.id === next.afterId ? null : latest
@@ -129,14 +136,14 @@ export class Outbox {
     // Immediate (ledger.ts), so a session putting in the same message at once sees this one.
     return this.db.transaction(() => {
       if (item.afterId !== null) this.get(item.afterId)
-      const beside = overlap(this.list(), item)
+      const at = now()
+      const beside = overlap(this.list(), item, new Date(at))
       if (beside !== null) {
         const o = `o${beside.id}`
         throw new Error(
           `${o} (${beside.status}) already goes to ${clean(beside.place)}${clean(forWhom(beside))}: to follow it on purpose, add this with --after ${o}; to put this in its place, drop it first (nod outbox drop ${o})`,
         )
       }
-      const at = now()
       const id = this.insert(
         q
           .insertInto('outbox')

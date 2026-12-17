@@ -361,9 +361,10 @@ const USAGE = `usage:
                                    the body from stdin. The Claude session that runs it and its
                                    project are kept with it (--project: for a session of no
                                    project). Refused while one to the same place for the same
-                                   user IDs is added or sent, naming it: a reply that follows it on
-                                   purpose (a result after "I'll check") names the latest with
-                                   --after; one that replaces it goes in once it is dropped
+                                   user IDs is added, or was sent in the last 24 hours, naming it:
+                                   a reply that follows it on purpose (a result after "I'll check")
+                                   names the latest with --after; one that replaces it goes in once
+                                   it is dropped
   nod outbox sent <o<n>> <link>    mark it sent, where it went, one dropped meanwhile too (it keeps
                                    why): only from the orchestrator session or a shell, not
                                    another session or a worker
