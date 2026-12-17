@@ -24,7 +24,8 @@ import { allowedLine, clean, firstLine, helperOpens, indent, oneLine, taskLabel 
 // a worker itself, each decision a person answered elsewhere (decisions.ts), and the reviews and
 // failed CI of a finished task's pull request (pr-events.ts). A helper of the
 // project hears the same of the tasks it added or was handed, while it takes messages; an
-// orchestrator, of the tasks in no project it added (Todos.listener). While that session takes no
+// orchestrator, of the tasks in no project it added, and its helper the same of those it added or
+// was handed (Todos.listener). While that session takes no
 // messages, the session that added a task hears of it, if it does (Todos.hearer). The ledger
 // records each as a notice with the change itself (ledger.ts); sendNotices sends what is unsent into
 // the session's inbox socket, as another Claude session on this machine does (SendMessage), after
@@ -136,28 +137,36 @@ function adoptCopy(todos: Todos, session: string, transcript: string, socket: st
   }
   const from = heard.get(forkedFrom(known) ?? '')
   if (from === undefined) return
-  const { session: had, projectId } = from
+  const { session: had, helps } = from
   const { role, name } = had
-  if (role === 'project' || role === 'helper') {
-    if (projectId === null) return
-    const seat = role === 'project' ? projectId : { role, name, project: projectId }
-    todos.claimSession(seat, session, had.cwd)
+  if (role === 'project') {
+    if (typeof helps === 'number') todos.claimSession(helps, session, had.cwd)
+  } else if (role === 'helper') {
+    if (typeof helps === 'number')
+      todos.claimSession({ role, name, project: helps }, session, had.cwd)
+    else if (helps !== null)
+      todos.claimSession({ role, name, orchestrator: helps }, session, had.cwd)
   } else todos.claimSession({ role, name }, session, had.cwd)
 }
 
 // What a session nod knows hears for: `ref`, what nod names it by, and `opens`, what nod open opens
-// it by (a helper's: helperOpens); its project, none in a role of no project; and whether it is the
-// latest of those (of its name, for a helper), which alone hears. Null for any other session.
+// it by (a helper's: helperOpens); its project, none in a role of no project; whom it helps (its
+// project for a project's own session, Todos.helps); and whether it is the latest of those (of its
+// name, for a helper), which alone hears. Null for any other session. A session of a name goes by
+// what the latest of the name is, so the older sessions of an orchestrator whose latest became a
+// helper are of that helper's place, as a copy's transcript holds them all (forkedFrom).
 function hearing(todos: Todos, sessionKey: string) {
   const session = todos.session(sessionKey)
   if (session === null) return null
   const place = todos.sessionPlace(sessionKey)
-  const helps = session.role === 'helper' ? place : null
-  const ref =
-    place === null ? session.name : helps !== null ? clean(session.name) : `p${place.project.id}`
-  const opens = helps === null ? ref : helperOpens(session.name, helps.project.id)
+  const helps = todos.helps(session.id)
+  const stands = session.role === 'project' ? session : (todos.latestNamed(session.name) ?? session)
+  const standsHelps = stands.id === session.id ? helps : todos.helps(stands.id)
+  const helper = stands.role === 'helper' && standsHelps !== null
+  const ref = helper ? clean(session.name) : place === null ? session.name : `p${place.project.id}`
+  const opens = helper ? helperOpens(session.name, standsHelps) : ref
   const latest = place?.latest ?? todos.latestNamed(session.name)?.id === session.id
-  return { session, projectId: place?.project.id ?? null, ref, opens, latest }
+  return { session, projectId: place?.project.id ?? null, helps, ref, opens, latest }
 }
 
 // What every nod command run in a Claude session does first (cli.ts), for a session nod knows that
@@ -275,8 +284,9 @@ export { takesMessages }
 // added. A session nod does not know may be the project's own conversation (a /clear, a claude of
 // its own in its terminal), so it hears of nod session claim too, for the person to say; one nod
 // knows would leave its own place by it.
-// Of the tasks in no project that no session hears of (Todos.hearer: no orchestrator added them,
-// a shell's for one), one line for all, to a shell too: nod tells their decisions and ends to none.
+// Of the tasks in no project that no session hears of (Todos.hearer: no orchestrator or helper of
+// one added them, a shell's for one), one line for all, to a shell too: nod tells their decisions
+// and ends to none.
 export function unheardWork(
   ledger: Ledger,
   session: string | null,
@@ -303,7 +313,7 @@ export function unheardWork(
   const told: string[] = []
   if (loose.length > 0) {
     told.push(
-      `nod: no session hears of the decisions and ends of ${loose.map((id) => `n${id}`).join(', ')}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them`,
+      `nod: no session hears of the decisions and ends of ${loose.map((id) => `n${id}`).join(', ')}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them`,
     )
   }
   if (session === null) return told
@@ -421,10 +431,12 @@ export async function tellSessions(home: string): Promise<void> {
 // Sends each session its unsent notices, oldest first, one message for each project's, or for none:
 // each project's to its latest session, or a task's to its helper while that takes messages, a
 // person's words for a helper to it (nod tell <helper>), and those of tasks in no project to the
-// orchestrator that added them (Todos.listener); while that one takes no messages, a task's go to the
+// orchestrator whose work they are, or its helper while that takes messages (Todos.listener); while
+// that one takes no messages, a task's go to the
 // session that added it while that does (Todos.hearer), and stay sent: the session opened after
 // does not hear them again. Each is read as it is sent: what a helper was handed (nod hand) and has
-// not heard yet goes to it. One of a task in no project nobody hears (no orchestrator added it), and
+// not heard yet goes to it. One of a task in no project nobody hears (no orchestrator or helper of
+// one added it), and
 // a decision's opening once it was answered, goes to none. A session not running keeps them. A send
 // that fails keeps them too, and a socket that is gone (the session ended without its SessionEnd
 // hook, `ended`) is forgotten until the session says it again.

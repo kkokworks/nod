@@ -900,6 +900,26 @@ export const MIGRATIONS = [
   `alter table tasks add column from_commit text`,
   // v43: who answered or closed each decision (nod audit); null for those closed before, unknown.
   `alter table decisions add column answered_by text`,
+  // v44: helper sessions of an orchestrator (nod open --role helper --orchestrator), each with a row
+  // naming the orchestrator, as project_orchestrators holds one, where a project's helper has its
+  // project_sessions row; and what each is for, by its name, as helper_descriptions keeps a
+  // project's. A helper with none has no description row. And for a task in no project, the
+  // orchestrator whose work it stays (task_hands.orchestrator), by name: nod hand writes it, and so
+  // does a helper leaving that orchestrator for the work that was its; null for the rest, whose
+  // orchestrator is that of the session that added it (Todos.noProjectWork).
+  `
+  alter table task_hands add column orchestrator text;
+  create table orchestrator_helpers (
+    session_id integer primary key references sessions(id),
+    orchestrator text not null
+  );
+  create table orchestrator_helper_descriptions (
+    orchestrator text not null,
+    name text not null,
+    description text not null,
+    primary key (orchestrator, name)
+  );
+  `,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version

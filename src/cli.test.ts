@@ -264,7 +264,7 @@ test("in a helper session add hands over its project's work as the helper's, whi
 
   const loose = add(null, 'in no project').out.trim()
   expect(nod(null, 'hand', `n${loose}`, 'review').err).toContain(
-    `n${loose} is in no project, so no project's session or helper takes it`,
+    `n${loose} is in no project, and no orchestrator or helper of one added it, so no session or helper takes it`,
   )
   expect(nod(null, 'hand', `n${ofA}`, 'docs').err).toContain(`p${p.id} has no helper named docs`)
   for (const args of [[], [`n${ofA}`, 'review', 'docs']]) {
@@ -436,7 +436,7 @@ test("in a session nod open opened, add hands over its project's work only, show
   expect(fromShell.err).toBe('')
   const looseShell = add(null, 'loose from the shell')
   expect(looseShell.err).toBe(
-    `nod: no session hears of the decisions and ends of n${added(looseShell)}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them\n`,
+    `nod: no session hears of the decisions and ends of n${added(looseShell)}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them\n`,
   )
   expect(projectOf(added(looseShell))).toBeNull()
 
@@ -865,10 +865,10 @@ test("nod session claim <name> --role helper --project makes the Claude session 
   refused(
     A,
     ['review', '--role', 'helper'],
-    "a helper is a project's: nod session claim review --role helper --project <project>",
+    "a helper is a project's or an orchestrator's: nod session claim review --role helper --project <project>, or --orchestrator <name>",
   )
   const notHelper =
-    '--project names the project of a helper: nod session claim <name> --role helper --project <project>'
+    '--project names the project of a helper, --orchestrator the orchestrator of one: nod session claim <name> --role helper --project <project>, or --orchestrator <name>'
   refused(A, ['review', '--role', 'relay', '--project', `p${p.id}`], notHelper)
   refused(A, ['review', '--project', `p${p.id}`], notHelper)
   refused(A, ['review', '--role', 'helper', '--project', 'p9'], 'no project p9')
@@ -943,6 +943,169 @@ test("nod session claim <name> --role helper --project makes the Claude session 
     'the name gate is taken by role relay',
   )
   refused(D, ['Health', '--role', 'helper', '--project', `p${p.id}`], 'Health names a project')
+}, 30_000)
+
+test("nod session claim <name> --role helper --orchestrator makes an orchestrator's latest session another's helper, its conversation going on; nod open, project, hand and session set know it", () => {
+  const home = tmp.make('nod-orch-helper-')
+  const account = join(home, 'account')
+  const here = realpathSync(tmp.make('nod-orch-helper-here-'))
+  const opened = realpathSync(tmp.make('nod-orch-helper-opened-'))
+  const bin = tmp.make('nod-orch-helper-bin-')
+  // Stands in for claude: says where it ran and with what.
+  writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho "$(pwd -P) | $*"\n', { mode: 0o755 })
+  const ledger = new Ledger(home)
+  const todos = new Todos(ledger)
+  const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  const {
+    CLAUDECODE: _,
+    CLAUDE_CODE_SESSION_ID: __,
+    NOD_TASK: ___,
+    NOD_ACTOR: ____,
+    CLAUDE_CODE_MESSAGING_SOCKET: _____,
+    ...shell
+  } = process.env
+  for (const key of TERMINAL_VARS) delete shell[key]
+  const env = {
+    ...shell,
+    NOD_HOME: home,
+    CLAUDE_CONFIG_DIR: account,
+    PATH: `${bin}:${process.env.PATH}`,
+  }
+  const nod = (session: string | null, ...args: string[]) => {
+    const inSession = {
+      CLAUDECODE: '1',
+      CLAUDE_CODE_SESSION_ID: `${session}`,
+      CLAUDE_CODE_MESSAGING_SOCKET: `/socks/${session}`,
+    }
+    const r = Bun.spawnSync(['bun', cli, ...args], {
+      cwd: here,
+      env: session === null ? env : { ...env, ...inSession },
+    })
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() }
+  }
+  const failed = (r: ReturnType<typeof nod>, error: string): void => {
+    expect(r.code).not.toBe(0)
+    expect(r.err).toContain(error)
+  }
+  const [NOTES, LEAD] = ['key-notes', 'key-lead']
+  // The orchestrator notes, opened before, with a task it added and the project in its charge.
+  const notes = todos.addSession({ role: 'orchestrator', name: 'notes' }, NOTES, opened)
+  const mine = todos.delegateNew(
+    {
+      brief: 'sort the inbox',
+      repo: null,
+      branch: null,
+      checkCmd: null,
+      model: null,
+      after: [],
+      issue: null,
+      rootSession: NOTES,
+    },
+    null,
+    'human',
+  )
+  todos.setProject(p.id, { orchestrator: 'notes' }, 'human')
+  const becomes = ['session', 'claim', 'notes', '--role', 'helper', '--orchestrator', 'lead']
+
+  // A helper helps one, and only a helper helps.
+  failed(
+    nod(null, 'open', 'x', '--role', 'helper', '--project', `p${p.id}`, '--orchestrator', 'lead'),
+    '--project and --orchestrator do not go together, as a helper helps one',
+  )
+  failed(
+    nod(NOTES, 'session', 'claim', 'x', '--role', 'relay', '--orchestrator', 'lead'),
+    '--project names the project of a helper, --orchestrator the orchestrator of one',
+  )
+  failed(nod(NOTES, ...becomes), 'no orchestrator session is named lead')
+  todos.addSession({ role: 'orchestrator', name: 'lead' }, LEAD, '/work/lead')
+  failed(
+    nod(NOTES, ...becomes),
+    `notes is the orchestrator in charge of p${p.id}; put lead in charge of each first: nod project set p${p.id} --orchestrator lead`,
+  )
+  expect(todos.session(NOTES)?.role).toBe('orchestrator')
+  todos.setProject(p.id, { orchestrator: 'lead' }, 'human')
+
+  // In its own session: the same ID and folder, the role alone changed.
+  const claimed = nod(NOTES, ...becomes, '--description', 'Keeps the todos')
+  expect(claimed).toMatchObject({ code: 0, err: '' })
+  expect(claimed.out).toBe(
+    "this session is the helper notes of the orchestrator lead: it belongs to no project; nod add here takes work in no project alone, as the orchestrator's does, and nod tells this session of the tasks in no project it adds or is handed (nod hand) while it takes messages; the orchestrator hears of the rest, and of these while this one is off. A project's work goes to that project's session (nod tell p<n>), of a project in the orchestrator's charge or in no orchestrator's. The work this helper takes on, and what it keeps to: Keeps the todos\n",
+  )
+  expect(todos.session(NOTES)).toEqual({
+    ...notes,
+    role: 'helper',
+    socket: `/socks/${NOTES}`,
+  })
+  expect(todos.helps(notes.id)).toBe('lead')
+  // What it added stays its own.
+  expect(nod(NOTES, 'ls', '--mine', '--plain').out).toContain('sort the inbox')
+
+  // nod open goes back to it by its seat or its name, named after its orchestrator.
+  mkdirSync(projectFolder(account, opened), { recursive: true })
+  writeFileSync(
+    join(projectFolder(account, opened), `${NOTES}.jsonl`),
+    `${JSON.stringify({ type: 'user', cwd: opened })}\n`,
+  )
+  const resumed = `${opened} | --resume ${NOTES} --name lead · notes `
+  expect(nod(null, 'open', 'notes', '--role', 'helper', '--orchestrator', 'lead').out).toStartWith(
+    resumed,
+  )
+  expect(nod(null, 'open', 'notes').out).toStartWith(resumed)
+  failed(
+    nod(null, 'open', 'notes', '--role', 'orchestrator'),
+    'the name notes is taken by role helper',
+  )
+
+  // nod project shows the helpers of the orchestrator in charge, under it.
+  const shown = nod(null, 'project', `p${p.id}`).out
+  expect(shown).toContain(
+    '  orchestrator lead\n    helper notes off · 1 unfinished task\n      Keeps the todos\n',
+  )
+
+  // nod hand moves work in no project between the orchestrator and its helper.
+  const handed = nod(null, 'hand', `n${mine}`)
+  expect(handed).toMatchObject({ code: 0, err: '' })
+  expect(handed.out).toBe(
+    `n${mine} goes to the orchestrator lead; it takes no messages now, so what comes of n${mine} waits until nod open 'lead' opens it\n`,
+  )
+  expect(todos.noProjectWork(ledger.get(mine))).toEqual({ orchestrator: 'lead', helper: null })
+  const back = nod(null, 'hand', `n${mine}`, 'notes')
+  expect(back.out).toBe(
+    `n${mine} goes to the helper notes of the orchestrator lead; neither it nor the orchestrator lead takes messages now, so what comes of n${mine} waits until nod open 'notes' --role helper --orchestrator 'lead' or nod open 'lead' opens one\n`,
+  )
+  failed(nod(null, 'hand', `n${mine}`, 'mail'), 'the orchestrator lead has no helper named mail')
+
+  // nod session set says what it is for, as nod project shows it.
+  const set = nod(null, 'session', 'set', 'notes', '--description', 'Weekly review')
+  expect(set.out).toStartWith(
+    "helper notes off · 1 unfinished task\n  Weekly review\nnod open 'notes' --role helper --orchestrator 'lead' gives its Claude this from its next open on",
+  )
+  // nod tell reaches a project's helper alone.
+  failed(
+    nod(null, 'tell', 'notes', 'hi'),
+    "notes is the orchestrator lead's helper, which nod tell does not reach",
+  )
+  // nod add there takes work in no project alone, as the orchestrator's does: after a task that
+  // never starts here, so no worker runs.
+  const never = ledger.add({
+    brief: 'never starts',
+    repo: null,
+    branch: null,
+    checkCmd: null,
+    model: null,
+    after: [],
+    issue: null,
+  })
+  const added = nod(NOTES, 'add', 'file the receipts', '--after', String(never))
+  expect(added).toMatchObject({ code: 0, err: '' })
+  expect(todos.noProjectWork(ledger.get(Number(added.out.trim())))).toEqual({
+    orchestrator: 'lead',
+    helper: 'notes',
+  })
+  failed(
+    nod(NOTES, 'add', 'ship it', '--after', String(never), '--project', `p${p.id}`),
+    "this session is the helper notes, which hands over no project's work",
+  )
 }, 30_000)
 
 test("nod session claim <project> makes the Claude session it runs in the project's latest session, which nod open then goes back to, its conversation going on", () => {

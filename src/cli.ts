@@ -71,7 +71,7 @@ import { MAX_RUNS, runEdit, runLine, runsOf, withRuns } from './runs'
 import { DEFAULT_SCREENS, peekSession, type Screen, screenOf, screenPlugins } from './screens'
 import { heldUp } from './sending'
 import { setupClaude, setupDrift } from './settings'
-import { type Terminals, Tmux } from './tmux'
+import { quote, type Terminals, Tmux } from './tmux'
 import {
   actorFromEnv,
   capture,
@@ -92,7 +92,18 @@ import {
   todoCommand,
   toldHelper,
 } from './todo-cli'
-import { cleared, type Found, NAMED_ROLES, oneOf, parseRef, SELF, Todos } from './todos'
+import {
+  cleared,
+  type Found,
+  helpsText,
+  NAMED_ROLES,
+  OPEN_ROLES,
+  oneOf,
+  parseRef,
+  SELF,
+  seatHelps,
+  Todos,
+} from './todos'
 import { taskTokens, tokenLines, tokensSince } from './tokens'
 import { scheduleEnv, scheduleOff, scheduleOn, tick } from './triggers'
 import { tempFiles } from './verify'
@@ -198,11 +209,12 @@ const USAGE = `usage:
                                    records that session as its root. In a session nod open
                                    opened, the work goes in its project, a todo with none
                                    included, and work of another project is refused. In an
-                                   orchestrator or relay session, work of any project is refused,
-                                   with where it goes instead. Work in no project goes in from an
-                                   orchestrator; from a relay or any other Claude session it is
-                                   refused, as no session would hear of it; from a shell it goes
-                                   in, and nod says so on stderr
+                                   orchestrator or relay session, or an orchestrator's helper,
+                                   work of any project is refused, with where it goes instead.
+                                   Work in no project goes in from an orchestrator or its helper;
+                                   from a relay or any other Claude session it is refused, as no
+                                   session would hear of it; from a shell it goes in, and nod
+                                   says so on stderr
   nod open <project> [--new]       Claude Code in this terminal, in the project's session, named
                                    after it each time it opens (a /rename lasts until then):
                                    the latest one nod open opened for it, resumed in the folder
@@ -230,6 +242,18 @@ const USAGE = `usage:
                                    says what work is its, kept by the name for each session of it:
                                    nod open gives it to Claude in it with its role, new or resumed,
                                    and nod project <project> shows it; an empty one clears it
+  nod open <name> --role helper --orchestrator <name> [--new] [--description <text>]
+                                   a helper of the orchestrator, beside it, the same way: named
+                                   "<orchestrator> · <name>" in Claude Code. Its tasks (--mine)
+                                   are those in no project it added or was handed (nod hand), and
+                                   nod tells it of them while it takes messages, the orchestrator
+                                   while it does not. nod add there takes work in no project
+                                   alone, as the orchestrator's does. The orchestrator's decide
+                                   tool shows its decisions too. A name another role or another
+                                   project's or orchestrator's helper has, and an orchestrator no
+                                   session has, are refused; --project and --orchestrator do not
+                                   go together. nod project <project> shows the helpers of the
+                                   orchestrator in charge under it, with their descriptions
   nod open <name> [--new]          the latest session of that name, as a project's is opened, when
                                    no project goes by it; a session of another name runs beside
                                    it. A helper's is as above. In a role of no project, its tasks
@@ -241,6 +265,7 @@ const USAGE = `usage:
                                    is for, hands over no task, and nod tells it of no task
   nod session claim <name> --role orchestrator|relay
   nod session claim <name> --role helper --project <project> [--description <text>]
+  nod session claim <name> --role helper --orchestrator <name> [--description <text>]
   nod session claim <project>
                                    give the Claude session this runs in that role and name, or make
                                    it the project's session, its conversation going on: nod records
@@ -248,7 +273,14 @@ const USAGE = `usage:
                                    was opened in, so it is the project's latest session (one nod
                                    knew keeps its place among them), a project session leaves its
                                    project, and it says where it takes messages. A helper's name and
-                                   description are as nod open's, which opens it again
+                                   description are as nod open's, which opens it again. The latest
+                                   session of an orchestrator becomes another orchestrator's
+                                   helper so by its own name, its ID and conversation kept, and
+                                   what it added in no project stays its own; not while a project
+                                   is in its charge, by that name or the one it leaves (nod
+                                   project set p<n> --orchestrator <name> moves it first). An
+                                   orchestrator with helpers leaves its name for no seat until
+                                   each helper is another's
   nod session set <name> --description <text>
                                    what the helper of that name is for from now on; an empty one
                                    clears it. nod open gives it to the helper's Claude from its
@@ -256,20 +288,24 @@ const USAGE = `usage:
                                    heard until it compacts; --new opens one that has it); nod
                                    pushes nothing into a session of it already running
   nod hand <task> [<helper>]       hand a task in a project to the project's helper of that name,
-                                   or with none back to the project's session: what nod has not
+                                   or with none back to the project's session; a task in no
+                                   project, of an orchestrator's work, to that orchestrator's
+                                   helper of that name, or with none back to the orchestrator,
+                                   whose work it stays though its helpers go: what nod has not
                                    told of it yet, and all after, goes there
   nod tell <task> <message...>     send a follow-up into the task's session
   nod tell p<project> <message...> send a message into the project's session, as nod tells it of
                                    its tasks; kept until that session takes messages, or refused
                                    while it takes none once the project is done or dropped. What
                                    waited 24 hours or more says when it was told. From an
-                                   orchestrator session it is refused when another orchestrator
-                                   is in charge of the project (nod project set --orchestrator)
+                                   orchestrator session, or its helper, it is refused when another
+                                   orchestrator is in charge of the project (nod project set
+                                   --orchestrator)
   nod tell <helper> <message...>   the same into the latest session of a project's helper of that
                                    name, by the socket nod knows of it, whatever name Claude Code
                                    shows for it; kept or refused as above. A name that reads as
                                    a task goes as nod open takes it: <name> --role helper --project
-                                   <project>
+                                   <project>. An orchestrator's helper is not reached so
   nod resume <task>                reopen a task whose session ended, from its transcript; one that
                                    failed before its worker started starts again under the same
                                    number and branch, once you fixed what stopped it; one that
@@ -512,8 +548,10 @@ sent. What a project hears of no task (nod tell p<n>) goes to the project's sess
 nod tell <helper> says to that helper alone, waiting while it is off (or refused, see nod tell).
 An orchestrator hears the same way of the tasks it added in no project: the latest session of its
 name, even while another orchestrator runs. What comes while it is closed waits for it too, unless
-the session that added the task takes messages. No session hears of a task in no project that no
-orchestrator added (a shell's, say): what comes for it goes to no session, nod add and the
+the session that added the task takes messages. Its helper hears of those in no project it added or
+was handed, while it takes messages, as a project's helper does; the orchestrator, while it does
+not. No session hears of a task in no project that no orchestrator, or helper of one, added (a
+shell's, say): what comes for it goes to no session, nod add and the
 commands that set it going say so on stderr, as does nod todo set --project moving its todo out of
 a project, and nod, nod ls and the web screen show it. A relay hears of no task, even one it added.
 
@@ -989,9 +1027,10 @@ function refuseTemp(cmd: string): void {
 }
 
 // `nod hand`: a task in a project goes to the project's helper of that name, or with none back to
-// the project's own session. What nod has not told of it yet goes there too, at once to one that
-// takes messages (Todos.hearer reads it as it sends). It says who hears of it while the one it
-// went to takes no messages, to a shell too.
+// the project's own session; one in no project, to a helper of the orchestrator whose work it is, or
+// back to that orchestrator (Todos.handTask). What nod has not told of it yet goes there too, at
+// once to one that takes messages (Todos.hearer reads it as it sends). It says who hears of it while
+// the one it went to takes no messages, to a shell too.
 async function hand([ref, helper, ...extra]: string[]): Promise<void> {
   if (ref === undefined || extra.length > 0) throw new Error(USAGE)
   const id = taskRef(ref)
@@ -999,25 +1038,35 @@ async function hand([ref, helper, ...extra]: string[]): Promise<void> {
   todos.handTask(id, helper ?? null)
   await tellSessions(home)
   const task = ledger.get(id)
-  const project = todos.projectOf(task) ?? 0
-  const p = `p${project}`
-  const mainOn = takesMessages(todos.latestSession(project))
+  const project = todos.projectOf(task)
+  // handTask took it, so it is a project's or an orchestrator's work.
+  const helps = project ?? todos.noProjectWork(task)?.orchestrator ?? ''
+  // The session it goes back to, as nod names it and nod open opens it.
+  const own =
+    typeof helps === 'number'
+      ? { is: `p${helps}'s session`, opens: `p${helps}`, session: todos.latestSession(helps) }
+      : {
+          is: `the orchestrator ${clean(helps)}`,
+          opens: clean(quote(helps)),
+          session: todos.latestNamed(helps),
+        }
+  const mainOn = takesMessages(own.session)
   const meanwhile = takesMessages(todos.adder(task))
     ? `the session that added n${id} hears of it`
     : `what comes of n${id} waits`
   const waits = (opens: string): string => `${meanwhile} until nod open ${opens}`
   if (helper === undefined) {
-    const off = mainOn ? '' : `; it takes no messages now, so ${waits(p)} opens it`
-    console.log(`n${id} goes to ${p}'s session${off}`)
+    const off = mainOn ? '' : `; it takes no messages now, so ${waits(own.opens)} opens it`
+    console.log(`n${id} goes to ${own.is}${off}`)
     return
   }
-  const opens = helperOpens(helper, project)
+  const opens = helperOpens(helper, helps)
   const off = takesMessages(todos.latestNamed(helper))
     ? ''
     : mainOn
-      ? `; it takes no messages now, so ${p}'s session hears of n${id} until nod open ${opens} opens it`
-      : `; neither it nor ${p}'s session takes messages now, so ${waits(`${opens} or nod open ${p}`)} opens one`
-  console.log(`n${id} goes to the helper ${clean(helper)} of ${p}${off}`)
+      ? `; it takes no messages now, so ${own.is} hears of n${id} until nod open ${opens} opens it`
+      : `; neither it nor ${own.is} takes messages now, so ${waits(`${opens} or nod open ${own.opens}`)} opens one`
+  console.log(`n${id} goes to the helper ${clean(helper)} of ${helpsText(helps)}${off}`)
 }
 
 // Each change to the task's check, with when and who made it.
@@ -1439,6 +1488,7 @@ function open(args: string[]): void {
       new: { type: 'boolean' },
       role: { type: 'string' },
       project: { type: 'string' },
+      orchestrator: { type: 'string' },
       description: { type: 'string' },
     },
     allowPositionals: true,
@@ -1455,6 +1505,7 @@ function open(args: string[]): void {
     values.role === undefined ? undefined : oneOf('session role', values.role, NAMED_ROLES),
     values.project,
     cleared(values.description),
+    values.orchestrator,
   )
   warnSetupDrift(config)
   const env = { ...process.env }
@@ -1469,8 +1520,9 @@ function open(args: string[]): void {
 // would leave for the conversation it opened), its conversation going on. A new row's folder is
 // where its transcript says it was opened, as Bash may stand elsewhere by now and nod open resumes
 // it from there. It then says where it takes messages, as any session does at its first nod
-// command, which sends what waited and tells it when it cannot hear. A helper hears too how other
-// sessions reach it (nod tell <helper>), as Claude Code keeps the name it had.
+// command, which sends what waited and tells it when it cannot hear. A project's helper hears too
+// how other sessions reach it (nod tell <helper>), as Claude Code keeps the name it had. The latest
+// session of an orchestrator becomes another's helper so, by its name (nameRefusal in todos.ts).
 // `nod session set`: a helper's description.
 async function sessionCommand([sub, ...args]: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
@@ -1478,6 +1530,7 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
     options: {
       role: { type: 'string' },
       project: { type: 'string' },
+      orchestrator: { type: 'string' },
       description: { type: 'string' },
     },
     allowPositionals: true,
@@ -1487,7 +1540,12 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
   const todos = new Todos(ledger)
   const description = cleared(values.description)
   if (sub === 'set') {
-    if (description === undefined || values.role !== undefined || values.project !== undefined) {
+    if (
+      description === undefined ||
+      values.role !== undefined ||
+      values.project !== undefined ||
+      values.orchestrator !== undefined
+    ) {
       throw new Error(USAGE)
     }
     console.log(describeHelper(todos, name, description))
@@ -1498,10 +1556,10 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
     values.role === undefined ? undefined : oneOf('session role', values.role, NAMED_ROLES)
   // With no role, the project the name gives, as nod open finds one first.
   const seat =
-    namedSeat(todos, 'nod session claim', name, role, values.project) ??
+    namedSeat(todos, 'nod session claim', name, role, values.project, values.orchestrator) ??
     (todos.namesProject(name) ? todos.findProject(name).id : null)
   if (seat === null) throw new Error(USAGE)
-  const helps = typeof seat !== 'number' && 'project' in seat ? seat.project : null
+  const helps = typeof seat !== 'number' && seat.role === 'helper' ? seatHelps(seat) : null
   if (description !== undefined && helps === null) throw new Error(DESCRIBES)
   const session = sessionFromEnv()
   if (session === null) {
@@ -1522,13 +1580,15 @@ async function sessionCommand([sub, ...args]: string[]): Promise<void> {
   const line =
     typeof seat === 'number'
       ? projectSessionLine(todos.project(seat))
-      : 'project' in seat
-        ? helperLine(todos.project(seat.project), name, todos.helperDescription(seat.project, name))
-        : roleLine(seat.role, name)
+      : typeof helps === 'number'
+        ? helperLine(todos.project(helps), name, todos.helperDescription(helps, name))
+        : typeof helps === 'string'
+          ? helperLine(helps, name, todos.helperDescription(helps, name))
+          : roleLine(oneOf('session role', seat.role, OPEN_ROLES), name)
   console.log(`this session is ${line}`)
   // A Claude already running keeps the name Claude Code gave it, not the one nod open would, so
   // other sessions do not find it by that one (ListAgents); nod tells it by the socket it knows.
-  if (helps !== null) {
+  if (typeof helps === 'number') {
     console.log(
       `other sessions send to this one with nod tell ${helperTells(name, helps)} <message...>, whatever name Claude Code shows for it`,
     )
