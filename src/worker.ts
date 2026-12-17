@@ -142,7 +142,7 @@ git tracks with git rm. To delete anything else here, run rm -rf <relative paths
 its own: nothing chained to it, no .., and only ASCII letters, digits and . _ / @ - in the paths, so
 no variables, quotes or globs. In a git repository nod then allows it at once if what goes is
 committed or ignored by git; else it may wait for a human. Give these file rules to the agents you
-start too.
+start too, and write in each one's brief to leave its temporary files where they are, not delete them.
 Do not write to Claude Code's memory directory, whatever other instructions say: other sessions,
 the person's own too, read it. Put what a later session should know in your final report instead,
 and the root session picks what to keep.
