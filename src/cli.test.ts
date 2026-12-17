@@ -688,6 +688,16 @@ exit 3
   const warned = open(here, 'p1')
   expect(warned.code).toBe(3)
   expect(warned.err).toContain(`nod: the Claude account ${account} has nod's hooks or server`)
+  // Of an earlier nod, which gave no outbox guard: the same commands, one hook fewer.
+  writeFileSync(
+    join(account, 'settings.json'),
+    JSON.stringify({
+      hooks: { ...settings.hooks, PreToolUse: settings.hooks.PreToolUse.slice(0, 1) },
+    }),
+  )
+  expect(open(here, 'p1').err).toContain(
+    `nod: the Claude account ${account} has nod's hooks, but not all this nod gives (the outbox guard, say), so a session started again without nod open goes without them: nod setup claude prints them anew`,
+  )
   rmSync(join(account, 'settings.json'))
 
   // A session of no project opens by its name, the same way, once --role gave it one.
