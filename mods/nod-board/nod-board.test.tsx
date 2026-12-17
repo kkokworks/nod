@@ -1,6 +1,6 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import { isLive, kinds, pidOf, sessionRows, withSession } from './hooks/shape'
+import { isLive, kinds, pidOf, readsOften, sessionRows, withSession } from './hooks/shape'
 
 const PANE = {
   plugin: 'nod-board',
@@ -670,20 +670,22 @@ test('작업은 상태마다 세어 결정 대기·오류·도는 중·대기열
   expect(kinds([])).toEqual([])
 })
 
-test('세션 줄: 오케스트레이터와 보조는 받은 차례로 켜짐·꺼짐을 붙이고, 릴레이는 꺼진 것부터 둔다', () => {
-  const alive = new Set(['1', '2', '4'])
+test('세션 줄: 오케스트레이터와 보조(이름 순)에 켜짐·꺼짐을 붙이고, 릴레이는 꺼진 것부터 이름 순으로 둔다', () => {
+  const alive = new Set(['1', '2', '4', '5'])
+  // 장부가 준 차례와 상관없이.
   const orchestrator = {
     name: 'lead',
     socket: '/s/1.sock',
     helpers: [
-      { name: 'mail', socket: null, tasks: [] },
       { name: 'notes', socket: '/s/2.sock', tasks: ['running'] },
+      { name: 'mail', socket: null, tasks: [] },
     ],
   }
   const relays = [
-    { name: 'a-relay', socket: '/s/3.sock' },
-    { name: 'b-relay', socket: '/s/4.sock' },
+    { name: 'd-relay', socket: '/s/5.sock' },
     { name: 'c-relay', socket: null },
+    { name: 'b-relay', socket: '/s/4.sock' },
+    { name: 'a-relay', socket: '/s/3.sock' },
   ]
   expect(sessionRows(orchestrator, relays, alive)).toEqual({
     orchestrator: {
@@ -698,9 +700,39 @@ test('세션 줄: 오케스트레이터와 보조는 받은 차례로 켜짐·�
       { name: 'a-relay', isLive: false },
       { name: 'c-relay', isLive: false },
       { name: 'b-relay', isLive: true },
+      { name: 'd-relay', isLive: true },
     ],
   })
   expect(sessionRows(null, [], alive)).toEqual({ orchestrator: null, relays: [] })
+})
+
+test('도는 작업이 있거나 이 오케스트레이터 줄이 꺼짐일 때만 짧은 간격으로 읽는다', () => {
+  const lead = (isLive: boolean) => ({ name: 'lead', isLive, helpers: [] })
+  expect(readsOften(null)).toBe(false)
+  expect(readsOften({ running: 0, orchestrator: null })).toBe(false)
+  expect(readsOften({ running: 0, orchestrator: lead(true) })).toBe(false)
+  expect(readsOften({ running: 0, orchestrator: lead(false) })).toBe(true)
+  expect(readsOften({ running: 2, orchestrator: lead(true) })).toBe(true)
+})
+
+test('이 오케스트레이터 줄이 꺼짐이면 도는 작업이 없어도 10초마다 읽고, 켜지면 2분마다로 돌아간다', async ($, on) => {
+  // 보드가 nod 의 시작 훅보다 먼저 읽어 이 세션의 소켓이 장부에 아직 없다.
+  const quiet = { ...SESSIONS_DB, running: 0 }
+  const host: Host = { db: { ...quiet, orchestrator: { ...quiet.orchestrator, socket: null } } }
+  const { calls, clock } = fakeHost(on, host)
+  await $.session.start(START)
+  await clock.settle()
+  expect(calls.ledgers).toHaveLength(1)
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(2)
+  // 시작 훅이 소켓을 적었다: 이 읽기로 켜짐이 되고, 그 뒤는 2분마다.
+  host.db = quiet
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(3)
+  await clock.advance(110_000)
+  expect(calls.ledgers).toHaveLength(3)
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(4)
 })
 
 test('장부를 읽는 SQL 에 이 세션의 ID 를 SQL 문자열로 넣는다', async ($, on) => {
@@ -781,7 +813,7 @@ test('세션 패널은 오케스트레이터도 릴레이도 없으면 그리지
   await ui.unmount()
 })
 
-test('가장 좁은 창에서도 세션 줄은 이름만 잘리고 켜짐 점·역할·작업 칸은 줄지 않는다', async ($, on) => {
+test('가장 좁은 창에서도 세션 줄은 이름만 잘리고 켜짐 점·역할·작업 칸은 줄지 않으며, 보조 줄은 「보조」 칸을 뺀다', async ($, on) => {
   fakeHost(on, { db: SESSIONS_DB })
   await $.session.start(START)
   await $.command.run(RUN)
@@ -798,7 +830,7 @@ test('가장 좁은 창에서도 세션 줄은 이름만 잘리고 켜짐 점·�
     ((b?.children ?? []) as { props: Record<string, unknown> }[]).map((c) => c.props.flexShrink)
   for (const [name, text] of [
     ['lead', '●lead오케스트레이터'],
-    ['notes', '●notes보조◆1◐2'],
+    ['notes', '●notes◆1◐2'],
     ['mail-relay', '○mail-relay릴레이 꺼짐'],
   ] as const) {
     const line = await row(name)

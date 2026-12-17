@@ -1,6 +1,6 @@
 // 장부에서 읽어 온 줄을 창의 모양으로 바꾸는 판단. 장부도 프로세스도 읽지 않는 순수 함수라 시험이
 // 바로 부른다(../nod-board.test.tsx).
-import type { OrchestratorRow, RelayRow } from '../types'
+import type { OrchestratorRow, RelayRow, Snapshot } from '../types'
 
 // 작업 상태: 글리프·이름·색과 놓는 순서(사람이 손댈 것부터). 테마 색 이름이라 밝은·어두운 테마 모두에서 읽힌다.
 const STATUS: Record<string, { glyph: string; label: string; tone: string; order: number }> = {
@@ -33,27 +33,37 @@ export function pidOf(socket: string): string | null {
 export const isLive = (alive: ReadonlySet<string>, socket: string | null): boolean =>
   socket !== null && alive.has(pidOf(socket) ?? '')
 
+// 쉴 때의 긴 간격 대신 작업이 돌 때의 짧은 간격으로 읽을지: 도는 작업이 있거나, 이 오케스트레이터 줄이
+// 꺼짐일 때. 보드는 nod 의 시작 훅이 이 세션의 소켓을 장부에 적기 전에 처음 읽을 수 있어, 그대로 두면
+// 제가 도는 세션을 다음 읽기(2분 뒤)까지 꺼짐으로 보인다.
+export const readsOften = (snapshot: Pick<Snapshot, 'running' | 'orchestrator'> | null): boolean =>
+  (snapshot?.running ?? 0) > 0 || snapshot?.orchestrator?.isLive === false
+
 // 장부가 준 세션 한 줄: 이름과 수신 소켓(없으면 null).
 export type SessionRead = { name: string; socket: string | null }
 // 이 보드를 띄운 오케스트레이터와 그 보조(이름 순). 보조의 tasks 는 그 보조 몫의 끝나지 않은 작업의 상태.
 export type OrchestratorRead = SessionRead & { helpers: (SessionRead & { tasks: string[] })[] }
 
-// 오케스트레이터(없으면 null)와 그 보조, 릴레이를 켜짐·꺼짐으로. 릴레이는 꺼진 것부터, 같은 쪽은 받은
-// 순서(이름 순)대로: 꺼진 릴레이는 바깥에서 온 말을 넘기지 못해 사람이 다시 열어야 한다.
+// 오케스트레이터(없으면 null)와 그 보조(이름 순), 릴레이를 켜짐·꺼짐으로. 릴레이는 꺼진 것부터, 같은
+// 쪽은 이름 순: 꺼진 릴레이는 바깥에서 온 말을 넘기지 못해 사람이 다시 열어야 한다. json_group_array 는
+// 하위 질의의 순서를 지킨다는 보장이 없어 여기서 줄 세운다.
 export function sessionRows(
   orchestrator: OrchestratorRead | null,
   relays: SessionRead[],
   alive: ReadonlySet<string>,
 ): { orchestrator: OrchestratorRow | null; relays: RelayRow[] } {
   const row = (s: SessionRead) => ({ name: s.name, isLive: isLive(alive, s.socket) })
+  // SQL 의 order by 처럼 이름의 코드값 순.
+  const byName = (a: { name: string }, b: { name: string }) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0
   return {
     orchestrator:
       orchestrator === null
         ? null
         : {
             ...row(orchestrator),
-            helpers: orchestrator.helpers.map((h) => ({ ...row(h), tasks: h.tasks })),
+            helpers: orchestrator.helpers.map((h) => ({ ...row(h), tasks: h.tasks })).sort(byName),
           },
-    relays: relays.map(row).sort((a, b) => Number(a.isLive) - Number(b.isLive)),
+    relays: relays.map(row).sort((a, b) => Number(a.isLive) - Number(b.isLive) || byName(a, b)),
   }
 }

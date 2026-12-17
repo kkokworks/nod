@@ -16,6 +16,7 @@ import {
   kinds,
   type OrchestratorRead,
   pidOf,
+  readsOften,
   type SessionRead,
   sessionRows,
   statusOf,
@@ -34,6 +35,9 @@ const TODOS_SHOWN = 8
 // 할 일 줄에 p<프로젝트> 칸을 두는 가장 좁은 창 폭. 더 좁으면 그 칸을 빼 제목 자리를 지킨다
 // (폭 24 에서 마감 지남 제목은 p 칸이 있으면 2칸, 없으면 6칸).
 const PROJECT_MIN_W = 40
+// 보조 줄에 「보조」 칸을 두는 가장 좁은 창 폭. 더 좁으면 들여쓰기로만 보조임을 보인다(폭 24 에서
+// 작업 상태 넷을 가진 보조 줄은 「보조」 칸이 있으면 줄지 않는 칸만 패널 안쪽 20칸을 넘었다).
+const HELPER_LABEL_MIN_W = 40
 
 const EMPTY: Board = { snapshot: null, error: null }
 // ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 작업에 startedAt·question, 스냅숏에
@@ -99,7 +103,9 @@ const SQL = `select json_object(
     from (select * from projects where status = 'active' order by id) p)),
   -- 이 보드를 띄운 세션(세션 ID 가 load 가 넣는 값인 행)이 오케스트레이터일 때 그 세션과 보조. 보조는
   -- 이름마다 그 이름의 최신 세션이 아직 이 오케스트레이터의 보조일 때만(nod 의 helperSessions).
-  'orchestrator', (select json_object('name', o.name, 'socket', o.socket,
+  -- 이 세션이 그 이름의 옛 세션이면 그 이름의 최신 세션도 아직 오케스트레이터일 때만(nod 의 namedSessions):
+  -- 최신 세션이 보조로 옮겨 간 이름은 오케스트레이터가 아니다.
+  'orchestrator', json((select json_object('name', o.name, 'socket', o.socket,
     'helpers', json((select json_group_array(json_object('name', h.name, 'socket', h.socket,
       -- 그 보조 몫의 끝나지 않은 작업(nod 의 noProjectWork): nod hand 로 넘긴 것은 넘긴 이름이
       -- 그 보조이고 넘길 때 이 오케스트레이터의 일이던 것, 넘긴 적 없는 것은 그 보조의 이름인 세션이
@@ -122,7 +128,9 @@ const SQL = `select json_object(
               and s.id = (select max(n.id) from sessions n
                           where n.name = s.name and n.role != 'project')
             order by s.name) h)))
-    from sessions o where o.session_key = :me and o.role = 'orchestrator'),
+    from sessions o where o.session_key = :me and o.role = 'orchestrator'
+      and (select n.role from sessions n where n.name = o.name and n.role != 'project'
+           order by n.id desc limit 1) = 'orchestrator')),
   -- 릴레이는 이름마다 그 이름의 최신 세션이 아직 릴레이일 때 그 세션(nod 의 namedSessions).
   'relays', json((select json_group_array(json_object('name', s.name, 'socket', s.socket))
                   from (select s.name, s.socket from sessions s
@@ -294,13 +302,13 @@ async function reload($: EngineInterface): Promise<void> {
   await refresh($)
 }
 
-// 시계는 BUSY_MS 마다 울리고, 도는 작업이 없으면 IDLE_MS 가 지났을 때만 읽는다.
+// 시계는 BUSY_MS 마다 울리고, 도는 작업이 없으면(readsOften) IDLE_MS 가 지났을 때만 읽는다.
 // 시계가 조금 일찍 울려도 한 번 거르지 않게 반 칸 여유를 둔다.
 async function tick($: EngineInterface): Promise<void> {
   // 읽기가 걸려 값이 바뀌지 않아도 창을 다시 그려, 읽은 지 오래된 것을 호박색으로 보이게 한다.
   $.ui.invalidate('ui.render')
   const [{ snapshot }, now] = await Promise.all([read($, board), $.clock.now()])
-  if ((snapshot?.running ?? 0) === 0 && now - tried < IDLE_MS - BUSY_MS / 2) return
+  if (!readsOften(snapshot) && now - tried < IDLE_MS - BUSY_MS / 2) return
   await reload($)
 }
 
@@ -418,7 +426,8 @@ export const register: Register = (on) => {
           {count}
         </Text>
       ))
-    // 세션 한 줄: 켜짐·꺼짐, 이름, 역할, 그 세션 몫의 작업 글리프. 좁은 창에서는 이름만 잘린다. 꺼진
+    const helperRole = W >= HELPER_LABEL_MIN_W ? '보조' : ''
+    // 세션 한 줄: 켜짐·꺼짐, 이름, 역할(빈 글이면 칸째 뺌), 그 세션 몫의 작업 글리프. 좁은 창에서는 이름만 잘린다. 꺼진
     // 세션은 흐리게, 꺼지면 사람이 다시 열어야 하는 것(isLoud: 릴레이)은 호박색으로 「꺼짐」 을 붙인다.
     const sessionLine = (
       row: { name: string; isLive: boolean },
@@ -436,7 +445,9 @@ export const register: Register = (on) => {
             </Text>
           </Box>
           <Box flexShrink={0} marginLeft={1} columnGap={1}>
-            <Text color={loud ? 'warning' : 'subtle'}>{loud ? `${role} 꺼짐` : role}</Text>
+            {role !== '' && (
+              <Text color={loud ? 'warning' : 'subtle'}>{loud ? `${role} 꺼짐` : role}</Text>
+            )}
             {glyphs(statuses)}
           </Box>
         </Box>
@@ -646,7 +657,7 @@ export const register: Register = (on) => {
               </Box>
               {/* JSX 가 h 로 그려서 변수 이름을 h 로 두지 않는다. */}
               {p.helpers.map((helper) => (
-                <Box paddingLeft={2}>{sessionLine(helper, '보조')}</Box>
+                <Box paddingLeft={2}>{sessionLine(helper, helperRole)}</Box>
               ))}
             </Box>
           )
@@ -672,7 +683,7 @@ export const register: Register = (on) => {
         </Text>
         {s.orchestrator !== null && sessionLine(s.orchestrator, '오케스트레이터')}
         {s.orchestrator?.helpers.map((helper) => (
-          <Box paddingLeft={2}>{sessionLine(helper, '보조', helper.tasks)}</Box>
+          <Box paddingLeft={2}>{sessionLine(helper, helperRole, helper.tasks)}</Box>
         ))}
         {s.relays.map((relay) => sessionLine(relay, '릴레이', [], true))}
       </Box>

@@ -271,3 +271,32 @@ test("the board's SQL reads the orchestrator it runs in, that one's helpers with
       .sort(),
   ).toEqual(['bridge', 'gate'])
 })
+
+test("the board's SQL shows an older session of an orchestrator its name's helpers, and none in an older session of a name whose latest became a helper", () => {
+  const home = tmp.make('nod-board-')
+  const ledger = new Ledger(home)
+  const todos = new Todos(ledger)
+  todos.addSession({ role: 'orchestrator', name: 'lead' }, 'key-lead', '/w')
+  todos.addSession({ role: 'orchestrator', name: 'lead' }, 'key-lead-2', '/w')
+  todos.addSession({ role: 'orchestrator', name: 'boss' }, 'key-boss', '/w')
+  todos.addSession({ role: 'orchestrator', name: 'boss' }, 'key-boss-2', '/w')
+  // What an older session of boss added goes with the name: its helper's work once boss moves under
+  // lead (workOf).
+  todos.delegateNew({ ...brief('do it'), rootSession: 'key-boss' }, null, 'human')
+  todos.claimSession({ role: 'helper', name: 'boss', orchestrator: 'lead' }, 'key-boss-2', '/w')
+
+  const db = new Database(join(home, 'nod.db'), { readonly: true })
+  const read = (me: string): Board['orchestrator'] =>
+    JSON.parse(String(db.query(SQL).values({ ':me': me })[0]?.[0])).orchestrator
+  const lead = {
+    name: 'lead',
+    socket: null,
+    helpers: [{ name: 'boss', socket: null, tasks: ['queued'] }],
+  }
+  const seen = [read('key-lead'), read('key-lead-2'), read('key-boss'), read('key-boss-2')]
+  db.close()
+
+  expect(seen).toEqual([lead, lead, null, null])
+  expect(todos.helpers('lead').map((h) => [h.session.name, h.unfinished])).toEqual([['boss', 1]])
+  expect(todos.namedSessions('orchestrator').map((s) => s.name)).toEqual(['lead'])
+})
