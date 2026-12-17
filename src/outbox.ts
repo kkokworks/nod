@@ -174,8 +174,9 @@ export class Outbox {
     ).map(item)
   }
 
-  // Marks an added message sent, where it went `url`, or dropped, why `note` (null: not said).
-  // One sent or dropped already stays as it is.
+  // Marks an added message sent, where it went `url`, or dropped, why `note` (null: not said). One
+  // sent stays so; one dropped can still be marked sent, keeping why it was dropped: the session
+  // that put it in may drop it while the orchestrator asks the person, who has it sent.
   close(
     id: number,
     to: { status: 'sent'; url: string } | { status: 'dropped'; note: string | null },
@@ -185,11 +186,19 @@ export class Outbox {
     const note = to.status === 'dropped' && to.note?.trim() ? to.note.trim() : null
     return this.db.transaction(() => {
       const was = this.get(id)
-      if (was.status !== 'added') throw new Error(`o${id} is ${was.status} already`)
+      if (was.status === 'sent' || (was.status === 'dropped' && to.status === 'dropped')) {
+        throw new Error(`o${id} is ${was.status} already`)
+      }
       this.run(
         q
           .updateTable('outbox')
-          .set({ status: to.status, sentUrl, note, closedAt: now(), closedBy: actor })
+          .set({
+            status: to.status,
+            sentUrl,
+            note: to.status === 'sent' ? was.note : note,
+            closedAt: now(),
+            closedBy: actor,
+          })
           .where('id', '=', id),
       )
       return this.get(id)
@@ -245,11 +254,12 @@ export const writeGuards = (home: string, guards: readonly string[]): void => {
 
 // A guard that starts with `mcp__` names MCP tools: a regular expression the whole tool name must
 // match (mcp__chat__post_message, mcp__chat__.*). Any other is one a Bash command is matched
-// against, anywhere in it, as grep matches a line. Null for one that is no regular expression,
-// alone too: wrapped, `mcp__a)|(.*` would be one, matching every tool.
+// against, anywhere in it, `.` taking line breaks too, as a message's body may span lines. Null
+// for one that is no regular expression, alone too: wrapped, `mcp__a)|(.*` would be one, matching
+// every tool.
 export function guardRegExp(guard: string): RegExp | null {
   try {
-    const re = new RegExp(guard)
+    const re = new RegExp(guard, 's')
     return guard.startsWith('mcp__') ? new RegExp(`^(?:${guard})$`) : re
   } catch {
     return null
@@ -260,7 +270,13 @@ export function guardRegExp(guard: string): RegExp | null {
 // every command), nod's own way to put a message in the outbox, and nod's decide tool.
 const NOT_SENDS = [
   { tool: 'Bash', input: { command: '' } },
-  { tool: 'Bash', input: { command: "nod outbox add --to x --by y --why 'z' body" } },
+  {
+    tool: 'Bash',
+    input: {
+      command:
+        "nod outbox add --to https://example.com/c/1 --for U1,U2 --by U1 --why 'z' --source https://example.com/c/0 --after o1 'body'",
+    },
+  },
   { tool: 'mcp__nod__decide', input: {} },
 ]
 
@@ -292,6 +308,8 @@ export const GuardEvent = z.object({
 export function guardsWith(guards: readonly string[], guard: string): string[] {
   if (guard.trim() === '') throw new Error('empty guard')
   if (/[\r\n]/.test(guard)) throw new Error('a guard takes one line')
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: what it refuses
+  if (/[\x00-\x1f\x7f]/.test(guard)) throw new Error('a guard takes no control characters')
   if (guardRegExp(guard) === null) throw new Error(`not a regular expression: ${guard}`)
   if (NOT_SENDS.some((c) => guardMatch([guard], c.tool, c.input) !== null)) {
     throw new Error(
@@ -304,14 +322,24 @@ export function guardsWith(guards: readonly string[], guard: string): string[] {
 // The hook's answer to a call that matched `guard` in a session of `role` (null: one nod knows by
 // no role, a worker's or one nod open did not open among them): none for an orchestrator's, which
 // sends; a deny for any other's, whose reason Claude Code gives the model as the call's result.
-export function guardDeny(guard: string, role: SessionRole | null) {
+// `worker`: the hook runs in a nod worker (NOD_TASK), which cannot reach the outbox.
+export function guardDeny(guard: string, role: SessionRole | null, worker = false) {
   if (role === 'orchestrator') return null
+  if (worker) {
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there. Do not send it another way. A nod worker cannot reach nod's outbox: put the draft in your final report, with where it goes and who it is for, and the session that hears of your task puts it in the outbox.`,
+      },
+    }
+  }
   const who = role === null ? 'a session nod knows by no role' : `a ${role} session`
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread or message link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox. A nod worker cannot reach the outbox: put the draft in your final report instead.`,
+      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread or message link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox.`,
     },
   }
 }

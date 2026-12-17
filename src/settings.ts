@@ -174,7 +174,12 @@ const accountServer = (home: string) => ({
 const Hooked = z.object({
   hooks: z.record(
     z.string(),
-    z.array(z.object({ hooks: z.array(z.object({ command: z.unknown() })) })),
+    z.array(
+      z.object({
+        matcher: z.unknown().optional(),
+        hooks: z.array(z.object({ command: z.unknown() })),
+      }),
+    ),
   ),
 })
 const Served = z.object({
@@ -193,22 +198,27 @@ const Served = z.object({
 // hook inbox, ask or guard in other words than openSettings', or a server named nod with another
 // command; those fail once that nod or bun is gone (a bun's path may hold its version), and
 // meanwhile run beside nod open's own hooks. `missing`: the account has nod's hooks, but not all of
-// openSettings' (one this nod added since, as the outbox guard). Null when the account has none of
-// them, or they match. A file that does not parse is Claude Code's to report.
+// openSettings', each under its event and matcher (one this nod added since, as the outbox guard,
+// or its MCP half left out). Null when the account has none of them, or they match. A file that
+// does not parse is Claude Code's to report.
 export function setupDrift(
   settings: string | null,
   account: string | null,
   home = nodHome(),
 ): 'moved' | 'missing' | null {
-  const commands = (text: string | null): unknown[] =>
-    Object.values(Hooked.safeParse(jsonOrNull(text ?? '')).data?.hooks ?? {}).flatMap((matchers) =>
-      matchers.flatMap((m) => m.hooks.map((h) => h.command)),
+  // Each hook as its event, matcher and command.
+  const hooks = (text: string | null) =>
+    Object.entries(Hooked.safeParse(jsonOrNull(text ?? '')).data?.hooks ?? {}).flatMap(
+      ([event, matchers]) =>
+        matchers.flatMap((m) =>
+          m.hooks.map((h) => ({ command: h.command, at: JSON.stringify([event, m.matcher]) })),
+        ),
     )
-  const ours = new Set(commands(openSettings(false, home)))
-  const nods = commands(settings).filter(
-    (c) => typeof c === 'string' && /cli\.ts'? hook (inbox|ask|guard)$/.test(c),
+  const ours = hooks(openSettings(false, home))
+  const nods = hooks(settings).filter(
+    (h) => typeof h.command === 'string' && /cli\.ts'? hook (inbox|ask|guard)$/.test(h.command),
   )
-  if (nods.some((c) => !ours.has(c))) return 'moved'
+  if (nods.some((n) => !ours.some((o) => o.command === n.command))) return 'moved'
   const nod = Served.safeParse(jsonOrNull(account ?? '')).data?.mcpServers.nod
   const want = accountServer(home)
   if (
@@ -219,7 +229,9 @@ export function setupDrift(
   ) {
     return 'moved'
   }
-  return nods.length > 0 && [...ours].some((c) => !nods.includes(c)) ? 'missing' : null
+  const has = (o: (typeof ours)[number]) =>
+    nods.some((n) => n.command === o.command && n.at === o.at)
+  return nods.length > 0 && !ours.every(has) ? 'missing' : null
 }
 
 // The Claude Code mod that shows the ledger in a pane beside the chat (mods/nod-board), in the

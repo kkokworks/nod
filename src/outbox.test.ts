@@ -149,7 +149,21 @@ test('an added message is marked sent with its link or dropped with why, once, b
   expect(box.list(['added'])).toEqual([])
   // Sent, it still keeps the same reply from going in again; dropped, it does not.
   expect(() => box.add(message(), 'human')).toThrow('o1 (sent)')
-  expect(box.add(message({ place: OTHER_THREAD }), 'human').id).toBe(3)
+  const c = box.add(message({ place: OTHER_THREAD }), 'human')
+  expect(c.id).toBe(3)
+  // Dropped while the orchestrator asked, then sent: marked sent, keeping why it was dropped; one
+  // dropped is not dropped again.
+  box.close(c.id, { status: 'dropped', note: 'not needed' }, 'claude:aaaa1111')
+  expect(() => box.close(c.id, { status: 'dropped', note: null }, 'human')).toThrow(
+    'o3 is dropped already',
+  )
+  expect(box.close(c.id, { status: 'sent', url: `${OTHER_THREAD}#1` }, 'human')).toMatchObject({
+    status: 'sent',
+    sentUrl: `${OTHER_THREAD}#1`,
+    note: 'not needed',
+    closedBy: 'human',
+  })
+  expect(() => box.add(message({ place: OTHER_THREAD }), 'human')).toThrow('o3 (sent)')
 })
 
 test('a guard matches a Bash command anywhere in it, or an MCP tool by its whole name, never one for the other', () => {
@@ -159,6 +173,8 @@ test('a guard matches a Bash command anywhere in it, or an MCP tool by its whole
   const bash = (command: unknown) => guardMatch(guards, 'Bash', { command })
   expect(bash('chat-script reply C100 1700.1 "ok" --yes')).toBe(command)
   expect(bash('chat-script post C100 "hi" --yes && echo done')).toBe(command)
+  // A body of several lines between the verb and --yes.
+  expect(bash('chat-script reply C100 1700.1 "Done.\n\nIt ships Friday." --yes')).toBe(command)
   // Without --yes, a read, or the tool's name in a command: no send.
   expect(bash('chat-script post C100 "hi"')).toBeNull()
   expect(bash('chat-script read C100 --yes')).toBeNull()
@@ -190,7 +206,14 @@ test("the guard stops a matching call in every session but an orchestrator's, a 
     expect(why).toContain('Even if the person approved it in this session, it goes to the outbox')
     expect(why).toContain('nor take the orchestrator role for it (nod session claim)')
     expect(why).toContain(role === null ? 'nod knows by no role' : `a ${role} session`)
+    expect(why).not.toContain('worker')
   }
+  // A worker hears what it can do instead, as it cannot reach the outbox.
+  const worker = guardDeny('chat-script post', null, true)?.hookSpecificOutput
+  expect(worker?.permissionDecision).toBe('deny')
+  expect(worker?.permissionDecisionReason).toContain("A nod worker cannot reach nod's outbox")
+  expect(worker?.permissionDecisionReason).not.toContain('nod outbox add')
+  expect(guardDeny('chat-script post', 'orchestrator', true)).toBeNull()
 })
 
 test('a guard is added once, on one line, only as a regular expression, and never one that stops more than sends', () => {
@@ -208,9 +231,23 @@ test('a guard is added once, on one line, only as a regular expression, and neve
   expect(() => guardsWith([], 'mcp__a)|(.*')).toThrow('not a regular expression')
   expect(guardMatch(['mcp__a)|(.*'], 'mcp__chat__read', {})).toBeNull()
   // Any command, nod's own way into the outbox, or nod's decide tool.
-  for (const broad of ['.*', 'x*', '|', '^', 'outbox add', 'nod', 'mcp__.*', 'mcp__nod__.*']) {
+  for (const broad of [
+    '.*',
+    'x*',
+    '|',
+    '^',
+    'outbox add',
+    'nod',
+    '--source',
+    '--for',
+    '--after',
+    'e',
+    'mcp__.*',
+    'mcp__nod__.*',
+  ]) {
     expect(() => guardsWith([], broad)).toThrow('matches more than sends')
   }
+  expect(() => guardsWith([], 'chat\u001b[2Jscript')).toThrow('no control characters')
 })
 
 // The environment of a shell, or of a Claude session `session`, or of a worker, for home `home`:
@@ -288,6 +325,14 @@ test("nod hook guard prints the deny for a registered send in any session but an
     '"mcp__chat__post.*"',
   )
   expect(denied(event(ORCHESTRATOR, 'Bash', send))).toBeNull()
+  // A worker's hook has NOD_TASK.
+  const worker = runner(home)(null, ['hook', 'guard'], {
+    stdin: event('f3a1c2d4-0000-4000-8000-0000000000b1', 'Bash', send),
+    more: { NOD_TASK: '7' },
+  })
+  expect(JSON.parse(worker.out).hookSpecificOutput.permissionDecisionReason).toContain(
+    "A nod worker cannot reach nod's outbox",
+  )
   expect(denied(event(PROJECT, 'Bash', { command: 'chat-script read C100' }))).toBeNull()
   expect(denied('not json')).toBeNull()
 }, 30_000)

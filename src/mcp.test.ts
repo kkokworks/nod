@@ -649,6 +649,12 @@ test("nod open tells when the account's nod hooks or server (nod setup claude) a
       '/h',
     ),
   ).toBe('moved')
+  // The guard's Bash half alone, its MCP half left out: the same command, under another matcher.
+  const half = JSON.parse(settings)
+  half.hooks.PreToolUse = half.hooks.PreToolUse.filter(
+    (m: { matcher: string }) => m.matcher !== 'mcp__.*',
+  )
+  expect(setupDrift(JSON.stringify(half), account(server), '/h')).toBe('missing')
   // A server alone, with no hook of nod's, misses nothing nod open can tell.
   expect(
     setupDrift(

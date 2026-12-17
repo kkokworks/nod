@@ -364,15 +364,17 @@ const USAGE = `usage:
                                    user IDs is added or sent, naming it: a reply that follows it on
                                    purpose (a result after "I'll check") names the latest with
                                    --after; one that replaces it goes in once it is dropped
-  nod outbox sent <o<n>> <link>    mark it sent, where it went: only from the orchestrator session
-                                   or a shell, not another session or a worker
+  nod outbox sent <o<n>> <link>    mark it sent, where it went, one dropped meanwhile too (it keeps
+                                   why): only from the orchestrator session or a shell, not
+                                   another session or a worker
   nod outbox drop <o<n>> [--reason <text>]
                                    mark it dropped, not to be sent. Who marked either and when
-                                   stay with it; one sent or dropped stays so
+                                   stay with it; one sent stays so
   nod outbox guard [add <pattern> | rm <pattern>]
                                    what counts as a send, kept a line each in <home>/outbox-guards:
                                    a regular expression a Bash command is matched against,
-                                   anywhere in it, or, starting with mcp__, one an MCP tool's whole
+                                   anywhere in it, . taking line breaks too, or, starting with
+                                   mcp__, one an MCP tool's whole
                                    name must match. nod's PreToolUse hook (nod hook guard) stops
                                    such a call in every session but an orchestrator's (a project's,
                                    a helper's, a relay's, a worker's, one nod does not know), with
@@ -1663,7 +1665,7 @@ async function guardHook(): Promise<never> {
       } catch (error) {
         console.error(`nod: could not read this session's role: ${message(error)}`)
       }
-      const deny = guardDeny(guard, role)
+      const deny = guardDeny(guard, role, process.env.NOD_TASK !== undefined)
       if (deny !== null) await Bun.write(Bun.stdout, `${JSON.stringify(deny)}\n`)
     }
   } catch (error) {
