@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { transcriptPath } from './account'
 import { dialogOn } from './dialog'
 import { message, runGroup } from './proc'
 import { knownDialog, promptOn } from './sending'
-import { pasted } from './tmux'
+import { pasted, quote } from './tmux'
 import { noHelper, type Session, type Todos, takesMessages } from './todos'
 import { lastTurnOver } from './transcript'
 import { clean, helperOpens } from './view'
@@ -18,7 +18,9 @@ import { clean, helperOpens } from './view'
 // commands' words), any others its commands need to reach the program (`pass`, given to them as
 // they were: tmux's server socket in TMUX, say), the command that prints what that pane shows now,
 // and the commands that type a text into it and press Enter (`send`, the text going into `{text}`
-// and to their stdin). nod comes with those of tmux, Orca, WezTerm and kitty (DEFAULT_SCREENS); the
+// and to their stdin), and the command that splits that pane and runs a shell line in the new one
+// (`split`, the line going into `{command}`: nod open opens an orchestrator's helpers so,
+// openHelpersBeside). nod comes with those of tmux, Orca, WezTerm and kitty (DEFAULT_SCREENS); the
 // person adds others in <home>/screens.json, which come after tmux, and one of a default's name
 // stands in for it, in its place. The first whose variable the session's SessionStart hook, or a
 // nod command run in it, has is where it shows (screenOf), so tmux, run in another terminal's pane,
@@ -35,6 +37,8 @@ const Plugin = z
     command: Command,
     // None (`[]`) keeps a default's terminal from being typed into.
     send: z.array(Command).optional(),
+    // None (`[]`) keeps a default's pane from being split.
+    split: z.array(z.string()).optional(),
   })
   .strict()
 export type ScreenPlugin = z.infer<typeof Plugin>
@@ -47,6 +51,8 @@ export type ScreenPlugin = z.infer<typeof Plugin>
 // The pane first (list-panes fails for one there is not, as display-message does not): a paste to one
 // that is gone fails after the buffer is loaded, and leaves the text in the person's server.
 // ponytail: a pane gone between the check and the paste still leaves it.
+// A split puts the new pane on the right (-h) and leaves the person in theirs (-d); a line in one
+// word goes to tmux's default-shell -c (tmux(1)).
 export const TMUX_SCREEN: ScreenPlugin = {
   name: 'tmux',
   env: 'TMUX_PANE',
@@ -58,6 +64,7 @@ export const TMUX_SCREEN: ScreenPlugin = {
     ['tmux', 'paste-buffer', '-p', '-r', '-d', '-b', 'nod-send-{}', '-t', '{}'],
     ['tmux', 'send-keys', '-t', '{}', 'Enter'],
   ],
+  split: ['tmux', 'split-window', '-d', '-h', '-t', '{}', '{command}'],
 }
 
 // tmux first, as said above. Orca's read was measured reading a session's screen (README); its
@@ -68,7 +75,10 @@ export const TMUX_SCREEN: ScreenPlugin = {
 // \e in a word, wezterm's options a word that starts with -), pastes it as a bracketed paste where
 // the program asked for one, then sends a carriage return. wezterm cli goes to the instance
 // WEZTERM_UNIX_SOCKET names, when set, before it looks for a running one, so a pane number is the
-// session's instance's as TMUX makes it the session's tmux server's.
+// session's instance's as TMUX makes it the session's tmux server's. Their splits put the new pane on
+// the right too: Orca's (its help, and its code: the line goes to the new pane's shell once that is
+// ready) left to right, WezTerm's and kitty's (their documentation) with sh -c, as both run a
+// program, not a line; kitty's in the tab of the session's window, next to it, the person kept there.
 export const DEFAULT_SCREENS: ScreenPlugin[] = [
   TMUX_SCREEN,
   {
@@ -76,6 +86,16 @@ export const DEFAULT_SCREENS: ScreenPlugin[] = [
     env: 'ORCA_TERMINAL_HANDLE',
     command: ['orca', 'terminal', 'read', '--terminal', '{}', '--screen'],
     send: [['orca', 'terminal', 'send', '--terminal', '{}', '--text={text}', '--enter']],
+    split: [
+      'orca',
+      'terminal',
+      'split',
+      '--terminal',
+      '{}',
+      '--direction',
+      'vertical',
+      '--command={command}',
+    ],
   },
   {
     name: 'wezterm',
@@ -85,6 +105,18 @@ export const DEFAULT_SCREENS: ScreenPlugin[] = [
     send: [
       ['wezterm', 'cli', 'send-text', '--pane-id', '{}'],
       ['wezterm', 'cli', 'send-text', '--pane-id', '{}', '--no-paste', '\r'],
+    ],
+    split: [
+      'wezterm',
+      'cli',
+      'split-pane',
+      '--pane-id',
+      '{}',
+      '--right',
+      '--',
+      'sh',
+      '-c',
+      '{command}',
     ],
   },
   {
@@ -96,22 +128,37 @@ export const DEFAULT_SCREENS: ScreenPlugin[] = [
       ['kitty', '@', 'send-text', '--match', 'id:{}', '--stdin', '--bracketed-paste=auto'],
       ['kitty', '@', 'send-text', '--match', 'id:{}', '\\r'],
     ],
+    split: [
+      'kitty',
+      '@',
+      'launch',
+      '--match',
+      'window_id:{}',
+      '--next-to',
+      'id:{}',
+      '--location',
+      'vsplit',
+      '--keep-focus',
+      'sh',
+      '-c',
+      '{command}',
+    ],
   },
 ]
 
 export const screensPath = (home: string): string => join(home, 'screens.json')
 
-// Whether `p` is the default `d` but for the send commands, which it does not give: a line copied
-// from README before nod came with the default, or with send commands. Only then are they the
-// default's: another command or variable may reach another pane than they would.
+// Whether `p` reads the pane as the default `d` does: a line copied from README before nod came with
+// the default, or with send or split commands. Only then are the send and split commands it does not
+// give the default's: another command or variable may reach another pane than they would.
 const sameRead = (p: ScreenPlugin, d: ScreenPlugin): boolean =>
-  p.send === undefined &&
   p.env === d.env &&
   JSON.stringify(p.pass ?? []) === JSON.stringify(d.pass ?? []) &&
   JSON.stringify(p.command) === JSON.stringify(d.command)
 
 // The plugins in the order they are looked for: tmux, the file's others in its order, then the
-// other defaults; each default as the file has it if it names it. A file that cannot be read
+// other defaults; each default as the file has it if it names it, with the default's send and split
+// commands where it gives none and reads as the default does (sameRead). A file that cannot be read
 // throws, with its path.
 export function screenPlugins(home: string): ScreenPlugin[] {
   const path = screensPath(home)
@@ -126,7 +173,8 @@ export function screenPlugins(home: string): ScreenPlugin[] {
   if (twice !== undefined) throw new Error(`${path} names the screen plugin ${twice} twice`)
   const defaults = DEFAULT_SCREENS.map((d) => {
     const p = listed.find((l) => l.name === d.name)
-    return p === undefined || sameRead(p, d) ? d : p
+    if (p === undefined) return d
+    return sameRead(p, d) ? { ...d, ...p, send: p.send ?? d.send, split: p.split ?? d.split } : p
   })
   const others = listed.filter((p) => !DEFAULT_SCREENS.some((d) => d.name === p.name))
   return [...defaults.slice(0, 1), ...others, ...defaults.slice(1)]
@@ -165,14 +213,12 @@ function pluginAt(plugins: ScreenPlugin[], at: At): ScreenPlugin {
   throw new Error(`the screen plugin ${at.plugin} it opened with is not set now (only ${names})`)
 }
 
-// A command's words with the pane's value in place of each `{}` inside them, and the text in place
-// of each `{text}` when one is given; in one pass, so a mark inside the value or the text is none.
-// A function, so a `$&` or `$$` in either is no replacement pattern.
-const filled = (words: string[], value: string, text?: string): string[] =>
+// A command's words with the pane's value in place of each `{}` inside them, and each of `named` in
+// place of its mark (`{text}`, `{command}`), a mark not given left as it is; in one pass, so a mark
+// inside what goes in is none. A function, so a `$&` or `$$` in it is no replacement pattern.
+const filled = (words: string[], value: string, named: Record<string, string> = {}): string[] =>
   words.map((word) =>
-    word.replace(text === undefined ? /\{\}/g : /\{\}|\{text\}/g, (mark) =>
-      mark === '{}' ? value : (text ?? mark),
-    ),
+    word.replace(/\{(\w*)\}/g, (mark, key: string) => (key === '' ? value : (named[key] ?? mark))),
   )
 
 // Runs `argv`, a command of the plugin's for the pane `at`, with no shell, so what went into its
@@ -210,7 +256,7 @@ async function runPlugin(
   }
   if (run.code !== 0) {
     const why = run.stderr.trim() || 'nothing on stderr'
-    throw new Error(`${shown} exited ${run.code}: ${why}`)
+    throw Object.assign(new Error(`${shown} exited ${run.code}: ${why}`), { stderr: run.stderr })
   }
   return run.stdout
 }
@@ -256,7 +302,7 @@ export async function typeInto(
         : ` (${i + 1} of ${send.length}${i === 0 ? '' : ', after those before it ran'})`
     const shown = `the screen plugin ${plugin.name}'s send command ${JSON.stringify(filled(words, at.value))}${which}`
     try {
-      await runPlugin(plugin, at, filled(words, at.value, text), shown, timeoutMs, text)
+      await runPlugin(plugin, at, filled(words, at.value, { text }), shown, timeoutMs, text)
     } catch (error) {
       if (i === 0 && (error as { timedOut?: boolean }).timedOut !== true) throw error
       throw new Error(
@@ -264,6 +310,137 @@ export async function typeInto(
       )
     }
   }
+}
+
+// How long a split command may take: Orca waits up to 30 s for the new pane before it says the pane
+// may still open (its code).
+const SPLIT_TIMEOUT_MS = 60_000
+
+// The pane to split for `screen`, where a session shows, by `plugins`; else why not: nod has no
+// screen of it, none of the plugins' variables was set there, its plugin is not set now, or that has
+// no split command.
+export function splitTarget(
+  home: string,
+  plugins: ScreenPlugin[],
+  screen: Screen | null,
+): At | string {
+  if (screen === null) return 'nod recorded no screen of it'
+  const file = screensPath(home)
+  if ('looked' in screen) {
+    return `none of the screen plugins' variables (${screen.looked.join(', ')}) was set where it shows: add its terminal's plugin to ${file} (README)`
+  }
+  const plugin = plugins.find((p) => p.name === screen.plugin)
+  if (plugin === undefined) return `the screen plugin ${screen.plugin} it shows by is not set now`
+  if ((plugin.split ?? []).length === 0) {
+    return `the screen plugin ${plugin.name} has no split command: add one to ${file} (README)`
+  }
+  return screen
+}
+
+// The shell line a split pane runs: nod's `args` by this nod (`nod`: the words before them, bun and
+// nod's cli), in `cwd`, with the PATH, nod home and Claude account of `env`, as the new pane's shell
+// may have others (a tmux server's, a terminal's started from the Dock). Each word quoted, so it is
+// one word whatever it holds, in sh and the shells like it.
+export function openLine(
+  nod: string[],
+  args: string[],
+  cwd: string,
+  home: string,
+  env: Record<string, string | undefined>,
+): string {
+  const vars = Object.entries({
+    PATH: env.PATH,
+    NOD_HOME: resolve(home),
+    CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
+  }).flatMap(([key, value]) => (value ? [`${key}=${quote(value)}`] : []))
+  return [`cd ${quote(cwd)} &&`, ...vars, ...[...nod, ...args].map(quote)].join(' ')
+}
+
+// Splits the pane `at` by the split command of the plugin of its name among `plugins`, with the
+// value in its words and the shell line `command` in place of each `{command}`, so the new pane runs
+// it. One whose error says to run it again with --retry-split <id> (Orca's, when the new pane did
+// not show in time: it may still open and run the line) runs again so, once, to wait for that pane,
+// as a second split would run the line twice. Throws why it could not: no such plugin now, one with
+// no split command, or runPlugin's.
+export async function splitPane(
+  plugins: ScreenPlugin[],
+  at: At,
+  command: string,
+  timeoutMs = SPLIT_TIMEOUT_MS,
+): Promise<void> {
+  const plugin = pluginAt(plugins, at)
+  const words = plugin.split ?? []
+  if (words.length === 0) throw new Error(`the screen plugin ${plugin.name} has no split command`)
+  const argv = filled(words, at.value, { command })
+  const shown = `the screen plugin ${plugin.name}'s split command ${JSON.stringify(filled(words, at.value))}`
+  try {
+    await runPlugin(plugin, at, argv, shown, timeoutMs)
+  } catch (error) {
+    const split = /--retry-split (\S+)/.exec((error as { stderr?: string }).stderr ?? '')?.[1]
+    if (split === undefined) throw error
+    const again = [...argv, '--retry-split', split]
+    await runPlugin(plugin, at, again, `${shown} with --retry-split ${split}`, timeoutMs)
+  }
+}
+
+// The helpers of these no Claude Code runs (`on`: running), which nod open opens beside.
+export const closedHelpers = (
+  helpers: Session[],
+  on: (s: Session) => boolean = running,
+): Session[] => helpers.filter((s) => !on(s))
+
+// `nod open <orchestrator>`, before its Claude Code opens: each of its helpers no Claude Code runs,
+// by nod open in a pane split from the one this runs in (screenOf `env`), in `cwd` (openLine). Where
+// nod cannot split it (splitTarget, or the split failed), stderr says why and the nod open that opens
+// it: nothing here keeps the orchestrator from opening. A project's helpers could open the same way.
+// ponytail: each split halves the orchestrator's pane; splitting the last helper's instead needs the
+// new pane's id, which each terminal prints its own way.
+export async function openHelpersBeside(
+  home: string,
+  todos: Todos,
+  orchestrator: string,
+  cwd: string,
+  nod: string[],
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const closed = closedHelpers(todos.helperSessions(orchestrator))
+  if (closed.length === 0) return
+  let plugins: ScreenPlugin[] = []
+  let target: At | string
+  try {
+    plugins = screenPlugins(home)
+    target = splitTarget(home, plugins, screenOf(plugins, env))
+  } catch (error) {
+    target = message(error)
+  }
+  for (const { name } of closed) {
+    const args = ['open', name, '--role', 'helper', '--orchestrator', orchestrator]
+    try {
+      if (typeof target === 'string') throw new Error(target)
+      await splitPane(plugins, target, openLine(nod, args, cwd, home, env))
+    } catch (error) {
+      console.error(
+        `nod: the helper ${clean(name)} opens in no pane beside this one (${message(error)}): nod open ${helperOpens(name, orchestrator)} in another terminal opens it`,
+      )
+    }
+  }
+}
+
+// `nod open <helper> --split`: nod open `args` in a pane split from the one the orchestrator's
+// latest session shows in, as its hook or a nod command run in it recorded it, in `cwd`. Throws why
+// it cannot: splitTarget's, or the split failed.
+export async function openBeside(
+  home: string,
+  orchestrator: Session,
+  args: string[],
+  cwd: string,
+  nod: string[],
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const plugins = screenPlugins(home)
+  const target = splitTarget(home, plugins, parseScreen(orchestrator.screen))
+  if (typeof target === 'string') throw new Error(target)
+  await splitPane(plugins, target, openLine(nod, args, cwd, home, env))
 }
 
 // The pid of the Claude Code whose socket it is, which Claude Code names after it (<pid>.sock in

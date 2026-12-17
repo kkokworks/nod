@@ -6,8 +6,10 @@ import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
 import {
   cannotSend,
+  closedHelpers,
   DEFAULT_SCREENS,
   inTurn,
+  openLine,
   PROCESS_STATE,
   readScreen,
   running,
@@ -16,6 +18,8 @@ import {
   screenPlugins,
   sendSession,
   sessionState,
+  splitPane,
+  splitTarget,
   TMUX_SCREEN,
   typeInto,
 } from './screens'
@@ -995,3 +999,173 @@ test.skipIf(!psRuns())(
     }
   },
 )
+
+test('each default plugin splits its pane, the new one on the right; a line of a default’s name takes the default’s split as it takes its send commands, and none of another read', () => {
+  const home = tmp.make('nod-screens-split-')
+  const file = join(home, 'screens.json')
+  expect(Object.fromEntries(DEFAULT_SCREENS.map((d) => [d.name, d.split]))).toEqual({
+    tmux: ['tmux', 'split-window', '-d', '-h', '-t', '{}', '{command}'],
+    orca: [
+      'orca',
+      'terminal',
+      'split',
+      '--terminal',
+      '{}',
+      '--direction',
+      'vertical',
+      '--command={command}',
+    ],
+    wezterm: [
+      'wezterm',
+      'cli',
+      'split-pane',
+      '--pane-id',
+      '{}',
+      '--right',
+      '--',
+      'sh',
+      '-c',
+      '{command}',
+    ],
+    kitty: [
+      'kitty',
+      '@',
+      'launch',
+      '--match',
+      'window_id:{}',
+      '--next-to',
+      'id:{}',
+      '--location',
+      'vsplit',
+      '--keep-focus',
+      'sh',
+      '-c',
+      '{command}',
+    ],
+  })
+  const [tmux, orca] = DEFAULT_SCREENS
+  if (tmux === undefined || orca === undefined) throw new Error('no defaults')
+  const { send: _, split: __, ...readOnly } = orca
+  const orcaOf = (): ScreenPlugin | undefined => screenPlugins(home).find((p) => p.name === 'orca')
+  // A line that reads as the default and gives neither: the default, split and all.
+  writeFileSync(file, JSON.stringify([readOnly]))
+  expect(orcaOf()).toEqual(orca)
+  // Its own send commands, and the default's split.
+  const ownSend = [['orca', 'terminal', 'send', '--terminal', '{}', '--text={text}']]
+  writeFileSync(file, JSON.stringify([{ ...readOnly, send: ownSend }]))
+  expect(orcaOf()).toEqual({ ...orca, send: ownSend })
+  // Its own split, and none, given.
+  const ownSplit = ['orca', 'terminal', 'split', '--terminal', '{}', '--command={command}']
+  writeFileSync(file, JSON.stringify([{ ...readOnly, split: ownSplit }]))
+  expect(orcaOf()).toEqual({ ...orca, split: ownSplit })
+  writeFileSync(file, JSON.stringify([{ ...readOnly, split: [] }]))
+  expect(orcaOf()?.split).toEqual([])
+  // Another variable may reach another pane: none of the default's.
+  writeFileSync(file, JSON.stringify([{ ...readOnly, env: 'ORCA_PANE' }]))
+  expect(orcaOf()).toEqual({ ...readOnly, env: 'ORCA_PANE' })
+  for (const split of ['tmux', [['tmux']], [1]]) {
+    writeFileSync(file, JSON.stringify([{ ...readOnly, split }]))
+    expect(() => screenPlugins(home)).toThrow(file)
+  }
+})
+
+test('nod splits the pane a session shows in by its plugin’s split command; else it says why', () => {
+  const home = '/nod-home'
+  const file = join(home, 'screens.json')
+  const splits: ScreenPlugin = { name: 'a', env: 'A_PANE', command: ['a'], split: ['a', '{}'] }
+  const none: ScreenPlugin = { name: 'b', env: 'B_PANE', command: ['b'], split: [] }
+  const plugins = [splits, none, { name: 'c', env: 'C_PANE', command: ['c'] }]
+  const at = (plugin: string) => ({ plugin, value: 'p1', env: { X: 'y' } })
+  expect(splitTarget(home, plugins, at('a'))).toEqual(at('a'))
+  expect(splitTarget(home, plugins, null)).toBe('nod recorded no screen of it')
+  expect(splitTarget(home, plugins, { looked: ['A_PANE', 'B_PANE'] })).toBe(
+    `none of the screen plugins' variables (A_PANE, B_PANE) was set where it shows: add its terminal's plugin to ${file} (README)`,
+  )
+  expect(splitTarget(home, plugins, at('gone'))).toBe(
+    'the screen plugin gone it shows by is not set now',
+  )
+  for (const name of ['b', 'c']) {
+    expect(splitTarget(home, plugins, at(name))).toBe(
+      `the screen plugin ${name} has no split command: add one to ${file} (README)`,
+    )
+  }
+})
+
+test('the line a split pane runs is nod’s words by this nod, in the folder, with the PATH, home and account; each word whole in sh', () => {
+  const dir = tmp.make('nod-open-line-')
+  const cwd = join(dir, "it's here")
+  mkdirSync(cwd)
+  const env = { PATH: '/usr/bin:/bin', CLAUDE_CONFIG_DIR: '/acct one', HOME: '/h' }
+  const name = `o'k $(touch ${join(dir, 'ran')}) \`x\` "y"`
+  const args = ['open', name, '--role', 'helper', '--orchestrator', 'lead']
+  expect(openLine(['/bin/bun', '/nod/cli.ts'], args, '/w', 'rel/home', env)).toBe(
+    `cd '/w' && PATH='/usr/bin:/bin' NOD_HOME='${resolve('rel/home')}' CLAUDE_CONFIG_DIR='/acct one' '/bin/bun' '/nod/cli.ts' 'open' 'o'\\''k $(touch ${join(dir, 'ran')}) \`x\` "y"' '--role' 'helper' '--orchestrator' 'lead'`,
+  )
+  // No account given: the one the pane's shell has.
+  expect(openLine(['nod'], ['open', 'x'], '/w', '/home', { PATH: '/bin' })).toBe(
+    `cd '/w' && PATH='/bin' NOD_HOME='/home' 'nod' 'open' 'x'`,
+  )
+  // Run by sh, a nod that prints where it runs, with what, and its words.
+  const nod = ['sh', '-c', 'pwd; echo "$NOD_HOME|$CLAUDE_CONFIG_DIR"; printf "[%s]\\n" "$@"', 'sh']
+  const ran = Bun.spawnSync(['sh', '-c', openLine(nod, args, cwd, dir, env)], { env: {} })
+  expect(ran.stdout.toString()).toBe(
+    `${cwd}\n${dir}|/acct one\n${args.map((a) => `[${a}]`).join('\n')}\n`,
+  )
+  expect(existsSync(join(dir, 'ran'))).toBe(false)
+})
+
+test('a split runs the plugin’s split command with the line in its words, with no shell; one Orca says may still open is waited for, not split again; one that fails says why', async () => {
+  const dir = tmp.make('nod-split-')
+  const calls = join(dir, 'calls')
+  // A terminal that splits once it is asked to wait for the pane it said may still open.
+  const term = join(dir, 'term')
+  writeFileSync(
+    term,
+    `#!/bin/sh
+printf '%s|' "$@" >> ${calls}; echo "$SERVER" >> ${calls}
+case "$*" in
+  *--retry-split*) exit 0 ;;
+  *late*) echo 'Timed out waiting for split pane handle: pane leaf-7 in tab t1 may still open and run its command.' >&2
+    echo 'Next: Do not split again. With an orca CLI that has --retry-split, re-run the same command with --retry-split leaf-7 to wait for this pane and get its handle.' >&2
+    exit 1 ;;
+  *bad*) echo 'no such pane' >&2; exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  const plugin: ScreenPlugin = {
+    name: 'term',
+    env: 'TERM_PANE',
+    pass: ['SERVER'],
+    command: ['true'],
+    split: [term, '--pane={}', '{command}'],
+  }
+  const at = (value: string) => ({ plugin: 'term', value, env: { SERVER: 's1' } })
+  const line = "cd '/w' && 'nod' 'open' 'x; y'"
+  await splitPane([plugin], at('p1'), line)
+  expect(readFileSync(calls, 'utf8')).toBe(`--pane=p1|${line}|s1\n`)
+  rmSync(calls)
+  await splitPane([plugin], at('late'), line)
+  expect(readFileSync(calls, 'utf8')).toBe(
+    `--pane=late|${line}|s1\n--pane=late|${line}|--retry-split|leaf-7|s1\n`,
+  )
+  await expect(splitPane([plugin], at('bad'), line)).rejects.toThrow(
+    `the screen plugin term's split command ["${term}","--pane=bad","{command}"] exited 2: no such pane`,
+  )
+  await expect(splitPane([{ ...plugin, split: [] }], at('p1'), line)).rejects.toThrow(
+    'the screen plugin term has no split command',
+  )
+  await expect(splitPane([plugin], { ...at('p1'), plugin: 'gone' }, line)).rejects.toThrow(
+    'the screen plugin gone it opened with is not set now (only term)',
+  )
+})
+
+test('nod open opens those of an orchestrator’s helpers no Claude Code runs', () => {
+  const helper = (name: string): Session => ({ ...session(null), role: 'helper', name })
+  const helpers = [helper('docs'), helper('notes'), helper('logs')]
+  expect(closedHelpers(helpers, (s) => s.name === 'notes').map((s) => s.name)).toEqual([
+    'docs',
+    'logs',
+  ])
+  expect(closedHelpers([], () => false)).toEqual([])
+})

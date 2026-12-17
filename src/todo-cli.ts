@@ -6,7 +6,7 @@ import { type CalendarEvent, calendarBuild, readEvents } from './calendar'
 import { addDays, dayOf, localDay, localTime, parseWhen, REPEATS, type Repeat } from './days'
 import { unheardWork } from './inbox'
 import { message } from './proc'
-import { sessionState } from './screens'
+import { running, sessionState } from './screens'
 import { openBoard, openMcp, openSettings } from './settings'
 import { quote } from './tmux'
 import {
@@ -351,7 +351,7 @@ export function openSession(
   project?: string,
   description?: string | null,
   orchestrator?: string,
-): { argv: string[]; cwd: string } {
+): { argv: string[]; cwd: string; orchestrator?: string } {
   const { of, opens, owner, name, line, latest } = opening(todos, ref, role, project, orchestrator)
   const helps = typeof owner === 'object' && owner.role === 'helper' ? seatHelps(owner) : null
   if (description !== undefined && helps === null) throw new Error(DESCRIBES)
@@ -384,10 +384,13 @@ export function openSession(
   if (description !== undefined && helps !== null) todos.describeHelper(helps, ref, description)
   // A named session's name is what nod open knows it by, kept; a project's follows the title.
   if (again?.role === 'project') todos.setSessionName(again.id, name)
+  // An orchestrator's name, whose helpers nod open opens beside it (openHelpersBeside).
+  const leads = orchestrates ? { orchestrator: ref } : {}
   if (again !== null && said) {
     return {
       argv: ['claude', '--resume', again.sessionKey, '--name', name, ...told(again.sessionKey)],
       cwd: again.cwd,
+      ...leads,
     }
   }
   if (last !== null) {
@@ -402,7 +405,50 @@ export function openSession(
   const session = again ?? todos.addSession(owner, crypto.randomUUID(), cwd)
   const key = session.sessionKey
   const argv = ['claude', '--name', name, '--session-id', key, ...told(key)]
-  return { argv, cwd: session.cwd }
+  return { argv, cwd: session.cwd, ...leads }
+}
+
+// `nod open <name> ... --split`: the orchestrator's helper nod open would open (opening), to open by
+// nod open `args` in a pane beside the orchestrator's latest session (openBeside), which a Claude
+// Code runs (`on`: running), the helper's latest not; what it is for from now on kept as nod open
+// keeps it, once the rest holds. Throws for any other session, and as nod open throws.
+export function helperBeside(
+  todos: Todos,
+  ref: string,
+  fresh: boolean,
+  role: NamedRole | undefined,
+  project: string | undefined,
+  description: string | null | undefined,
+  orchestrator: string | undefined,
+  on: (s: Session) => boolean = running,
+): { orchestrator: Session; args: string[]; opens: string } {
+  const { owner, latest, opens } = opening(todos, ref, role, project, orchestrator)
+  const helps = typeof owner === 'object' && owner.role === 'helper' ? seatHelps(owner) : null
+  if (typeof helps !== 'string') {
+    throw new Error(
+      `--split opens an orchestrator's helper in a pane beside it: nod open <name> --role helper --orchestrator <name> --split`,
+    )
+  }
+  if (latest !== null && on(latest)) {
+    throw new Error(`a Claude Code runs the helper ${clean(ref)} already, in its own terminal`)
+  }
+  const lead = todos.latestNamed(helps)
+  if (lead?.role !== 'orchestrator' || !on(lead)) {
+    throw new Error(
+      `no Claude Code runs the orchestrator ${clean(helps)} now, so nod has no pane of it to split: nod open ${clean(quote(helps))} opens it with its helpers beside it`,
+    )
+  }
+  if (description !== undefined) todos.describeHelper(helps, ref, description)
+  const args = [
+    'open',
+    ref,
+    '--role',
+    'helper',
+    '--orchestrator',
+    helps,
+    ...(fresh ? ['--new'] : []),
+  ]
+  return { orchestrator: lead, args, opens }
 }
 
 // The project `nod add` puts its work in, by the Claude session it runs in (`session`). One nod

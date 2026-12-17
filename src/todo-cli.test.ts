@@ -722,6 +722,8 @@ for (const role of OPEN_ROLES) {
       ...(role === 'relay' ? [] : openMcp(session)),
       ...(role === 'orchestrator' ? ['--plugin-dir', BOARD] : []),
     ]
+    // An orchestrator says its name, whose helpers nod open opens beside it.
+    const leads = role === 'orchestrator' ? { orchestrator: 'north' } : {}
 
     expect(() => open(false, here)).toThrow(
       'no project or session named north; nod open north --role <orchestrator|relay> opens its first session',
@@ -731,6 +733,7 @@ for (const role of OPEN_ROLES) {
     expect(first).toEqual({
       argv: ['claude', '--name', 'north', '--session-id', opened, ...told(opened)],
       cwd: here,
+      ...leads,
     })
     const settings = first.argv[first.argv.indexOf('--settings') + 1] ?? ''
     expect(settings.includes('"matcher":"AskUserQuestion"')).toBe(role !== 'relay')
@@ -744,6 +747,7 @@ for (const role of OPEN_ROLES) {
     const resumed = {
       argv: ['claude', '--resume', opened, '--name', 'north', ...told(opened)],
       cwd: here,
+      ...leads,
     }
     expect(open(false, there)).toEqual(resumed)
     expect(open(false, there, role)).toEqual(resumed)
@@ -754,6 +758,7 @@ for (const role of OPEN_ROLES) {
     expect(second).toEqual({
       argv: ['claude', '--name', 'north', '--session-id', newer, ...told(newer)],
       cwd: there,
+      ...leads,
     })
     keep(newer, there, said)
     expect(open(false, here).argv.slice(0, 3)).toEqual(['claude', '--resume', newer])
