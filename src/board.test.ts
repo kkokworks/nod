@@ -9,7 +9,8 @@ import { type TodoEdit, Todos } from './todos'
 
 // The nod-board mod (mods/nod-board) reads the ledger with one SQL statement of its own, which its
 // own tests (claude plugin test) only fake. This runs it on a ledger nod built, as the mod does:
-// read-only.
+// read-only. The mod puts the ID of the session it runs in where the statement has :me
+// (withSession), which bun binds here; unbound, it is null, a session of none.
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
 
@@ -35,6 +36,12 @@ type Board = {
     tasks: { id: number; status: string; startedAt: string | null; question: string | null }[]
   }[]
   recent: { id: number; kind: string; taskId: number; title: string; at: string }[]
+  orchestrator: {
+    name: string
+    socket: string | null
+    helpers: { name: string; socket: string | null; tasks: string[] }[]
+  } | null
+  relays: { name: string; socket: string | null }[]
 }
 
 test("the board's SQL counts running and waiting tasks, reads each card's current attempt and open question, and the 5 latest ends, decisions and errors", () => {
@@ -164,4 +171,103 @@ test("the board's SQL lists today's focus: open todos picked for today, with the
   // None is due or scheduled, so nod today, which shows a todo in its first group only, shows the
   // same todos as the day's focus, in this machine's time zone.
   expect(todos.day(today).focus.map((t) => t.id)).toEqual(focus.map((t) => t.id))
+})
+
+test("the board's SQL reads the orchestrator it runs in, that one's helpers with the work in no project nod gives each, and each relay's latest session", () => {
+  const home = tmp.make('nod-board-')
+  const ledger = new Ledger(home)
+  const todos = new Todos(ledger)
+  const helper = (name: string, orchestrator: string) =>
+    ({ role: 'helper', name, orchestrator }) as const
+  const [LEAD, NOTES, MAIL] = ['key-lead', 'key-notes', 'key-mail']
+  todos.addSession({ role: 'orchestrator', name: 'lead' }, LEAD, '/w')
+  todos.addSession({ role: 'orchestrator', name: 'north' }, 'key-north', '/w')
+  todos.addSession(helper('notes', 'lead'), NOTES, '/w')
+  todos.addSession(helper('mail', 'lead'), MAIL, '/w')
+  // Another orchestrator's helper, and one that went to a project since: not lead's.
+  todos.addSession(helper('far', 'north'), 'key-far', '/w')
+  const p = todos.addProject({ title: 'Site', outcome: null }, 'human')
+  todos.addSession(helper('gone', 'lead'), 'key-gone', '/w')
+  todos.claimSession({ role: 'helper', name: 'gone', project: p.id }, 'key-gone', '/w')
+  todos.setSocket(LEAD, '/socks/101.sock')
+  todos.setSocket(NOTES, '/socks/102.sock')
+
+  const by = (rootSession: string, projectId: number | null = null) =>
+    todos.delegateNew({ ...brief('do it'), rootSession }, projectId, 'human')
+  // notes': what it added, and lead's that lead handed it. Lead's own: what it added, and what notes
+  // handed back. Mail's: what it added, running.
+  const added = by(NOTES)
+  const handed = by(LEAD)
+  todos.handTask(handed, 'notes')
+  todos.handTask(by(NOTES), null)
+  by(LEAD)
+  const mails = by(MAIL)
+  ledger.setRunning(mails, '/w')
+  // Not lead's helpers' work: in a project though notes added it, another orchestrator's helper's,
+  // and finished.
+  by(NOTES, p.id)
+  by('key-far')
+  ledger.succeed(by(NOTES))
+  const ask = by(NOTES)
+  ledger.ask(
+    ask,
+    ledger.startAttempt({
+      taskId: ask,
+      kind: 'start',
+      decisionId: null,
+      sessionId: 's',
+      prompt: 'p',
+    }),
+    'question',
+    'Go on?',
+  )
+
+  // A relay opened twice, its latest at a new socket; another never said where it takes messages.
+  todos.addSession({ role: 'relay', name: 'gate' }, 'key-gate', '/w')
+  todos.setSocket('key-gate', '/socks/201.sock')
+  todos.addSession({ role: 'relay', name: 'gate' }, 'key-gate-2', '/w')
+  todos.setSocket('key-gate-2', '/socks/202.sock')
+  todos.addSession({ role: 'relay', name: 'bridge' }, 'key-bridge', '/w')
+
+  const db = new Database(join(home, 'nod.db'), { readonly: true })
+  const read = (me: string | null): Board =>
+    JSON.parse(String(db.query(SQL).values({ ':me': me })[0]?.[0]))
+  const board = read(LEAD)
+  // In other sessions, a helper or one nod does not know, there is no orchestrator to show.
+  const others = [read(NOTES), read('key-unknown'), read(null)].map((b) => b.orchestrator)
+  db.close()
+
+  expect(board.orchestrator).toEqual({
+    name: 'lead',
+    socket: '/socks/101.sock',
+    helpers: [
+      { name: 'mail', socket: null, tasks: ['running'] },
+      { name: 'notes', socket: '/socks/102.sock', tasks: expect.any(Array) },
+    ],
+  })
+  const notes = board.orchestrator?.helpers[1]?.tasks ?? []
+  expect([...notes].sort()).toEqual(['needs_decision', 'queued', 'queued'])
+  // The helpers and their unfinished work, as nod project shows them.
+  expect(
+    todos.helpers('lead').map((h) => [h.session.name, h.session.socket, h.unfinished]),
+  ).toEqual((board.orchestrator?.helpers ?? []).map((h) => [h.name, h.socket, h.tasks.length]))
+  expect([todos.noProjectWork(ledger.get(added)), todos.noProjectWork(ledger.get(handed))]).toEqual(
+    [
+      { orchestrator: 'lead', helper: 'notes' },
+      { orchestrator: 'lead', helper: 'notes' },
+    ],
+  )
+  expect(others).toEqual([null, null, null])
+
+  // Each relay once, by its latest session, by name; as nod lists the relays.
+  expect(board.relays).toEqual([
+    { name: 'bridge', socket: null },
+    { name: 'gate', socket: '/socks/202.sock' },
+  ])
+  expect(
+    todos
+      .namedSessions('relay')
+      .map((s) => s.name)
+      .sort(),
+  ).toEqual(['bridge', 'gate'])
 })

@@ -11,6 +11,16 @@ import type {
   TaskRow,
   TodoRow,
 } from '../types'
+import {
+  isLive,
+  kinds,
+  type OrchestratorRead,
+  pidOf,
+  type SessionRead,
+  sessionRows,
+  statusOf,
+  withSession,
+} from './shape'
 
 // nod open 이 오케스트레이터 세션을 띄울 때만 이 모드를 붙인다(--plugin-dir, src/settings.ts 의 openBoard).
 const PANE = 'nod-board'
@@ -29,18 +39,9 @@ const EMPTY: Board = { snapshot: null, error: null }
 // ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 작업에 startedAt·question, 스냅숏에
 // readAt·running·recent 가 붙고 decisions 가 수로 바뀌어 board-6(board-4·5 는 건너뛴다).
 // focus 가 수에서 할 일 목록으로 바뀌고 마감 지남 줄에 projectId 가 붙어 board-7.
+// 스냅숏에 orchestrator(이 오케스트레이터와 그 보조)·relays 가 붙어 board-8.
 // 지난 판이 남긴 값은 받지 않는다.
-const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-7' })
-
-// 작업 상태: 글리프·이름·색과 놓는 순서(사람이 손댈 것부터). 테마 색 이름이라 밝은·어두운 테마 모두에서 읽힌다.
-const STATUS: Record<string, { glyph: string; label: string; tone: string; order: number }> = {
-  needs_decision: { glyph: '◆', label: '결정 대기', tone: 'warning', order: 0 },
-  error: { glyph: '✕', label: '오류', tone: 'error', order: 1 },
-  running: { glyph: '◐', label: '도는 중', tone: 'suggestion', order: 2 },
-  queued: { glyph: '…', label: '대기열', tone: 'subtle', order: 3 },
-}
-const statusOf = (status: string) =>
-  STATUS[status] ?? { glyph: '·', label: status, tone: 'subtle', order: 4 }
+const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-8' })
 // 숫자 칸 폭(글자 칸).
 const NUM_W = 6
 // 작업 카드 한 장의 가장 좁은 폭. 이 폭으로 한 줄에 들어가는 장수까지만 카드로 그리고, 넘치면 한 줄씩 목록으로.
@@ -96,6 +97,39 @@ const SQL = `select json_object(
                      and k.status in ('queued', 'running', 'needs_decision', 'error')
                      and (k.status != 'error' or d.status in ('inbox', 'next', 'waiting'))))))
     from (select * from projects where status = 'active' order by id) p)),
+  -- 이 보드를 띄운 세션(세션 ID 가 load 가 넣는 값인 행)이 오케스트레이터일 때 그 세션과 보조. 보조는
+  -- 이름마다 그 이름의 최신 세션이 아직 이 오케스트레이터의 보조일 때만(nod 의 helperSessions).
+  'orchestrator', (select json_object('name', o.name, 'socket', o.socket,
+    'helpers', json((select json_group_array(json_object('name', h.name, 'socket', h.socket,
+      -- 그 보조 몫의 끝나지 않은 작업(nod 의 noProjectWork): nod hand 로 넘긴 것은 넘긴 이름이
+      -- 그 보조이고 넘길 때 이 오케스트레이터의 일이던 것, 넘긴 적 없는 것은 그 보조의 이름인 세션이
+      -- 넣은 것. 프로젝트 줄의 작업처럼 할 일이 있는 것만(회고는 빠짐), 오류는 할 일이 열린 것만.
+      -- ponytail: nod hand 가 오케스트레이터를 적기 전(v44 전)에 넘긴 프로젝트 작업의 할 일이 뒤에
+      -- 프로젝트를 떠난 것은 nod 가 넣은 세션으로 오케스트레이터를 정하지만 여기서는 세지 않는다.
+      'tasks', json((select json_group_array(k.status) from tasks k
+                     join todos d on d.id = k.todo_id
+                     left join task_hands th on th.task_id = k.id
+                     left join sessions r on r.session_key = k.root_session
+                     where d.project_id is null
+                       and k.status in ('queued', 'running', 'needs_decision', 'error')
+                       and (k.status != 'error' or d.status in ('inbox', 'next', 'waiting'))
+                       and case when th.task_id is null
+                                then r.role in ('orchestrator', 'helper') and r.name = h.name
+                                else th.helper = h.name and th.orchestrator = o.name end))))
+      from (select s.name, s.socket from sessions s
+            join orchestrator_helpers oh on oh.session_id = s.id
+            where oh.orchestrator = o.name and s.role = 'helper'
+              and s.id = (select max(n.id) from sessions n
+                          where n.name = s.name and n.role != 'project')
+            order by s.name) h)))
+    from sessions o where o.session_key = :me and o.role = 'orchestrator'),
+  -- 릴레이는 이름마다 그 이름의 최신 세션이 아직 릴레이일 때 그 세션(nod 의 namedSessions).
+  'relays', json((select json_group_array(json_object('name', s.name, 'socket', s.socket))
+                  from (select s.name, s.socket from sessions s
+                        where s.role = 'relay'
+                          and s.id = (select max(n.id) from sessions n
+                                      where n.name = s.name and n.role != 'project')
+                        order by s.name) s)),
   -- 최근 기록: 작업 끝남·오류(setStatus 가 남김)와 결정 요청(ask 가 남김). attempts 의 outcome 은
   -- 차례(턴)마다 남아 검사 실패·착지로 이어진 작업도 끝난 것처럼 보이므로 notices 를 쓴다.
   'recent', json((select json_group_array(json_object(
@@ -122,6 +156,8 @@ type DbResult = {
     helpers: { name: string; socket: string | null }[]
     tasks: TaskRow[]
   }[]
+  orchestrator: OrchestratorRead | null
+  relays: SessionRead[]
   recent: RecentRow[]
 }
 type CheckTodo = {
@@ -147,10 +183,6 @@ async function run($: EngineInterface, argv: string[]): Promise<string> {
   return ran.stdout
 }
 
-function pidOf(socket: string): string | null {
-  return /(\d+)\.sock$/.exec(socket)?.[1] ?? null
-}
-
 async function livePids($: EngineInterface, pids: string[]): Promise<Set<string>> {
   if (pids.length === 0) return new Set()
   // ps 는 없는 pid 가 하나라도 있으면 1 로 끝나서 종료 코드는 보지 않는다.
@@ -169,7 +201,12 @@ async function ledgerPath($: EngineInterface): Promise<string> {
 
 async function load($: EngineInterface): Promise<Snapshot> {
   const [dbText, checkText, at, readAt] = await Promise.all([
-    run($, ['/usr/bin/sqlite3', '-readonly', await ledgerPath($), SQL]),
+    run($, [
+      '/usr/bin/sqlite3',
+      '-readonly',
+      await ledgerPath($),
+      withSession(SQL, await $.session.id()),
+    ]),
     run($, [NOD, 'todo', 'check', '--json']),
     run($, ['/bin/date', '+%H:%M']),
     $.clock.now(),
@@ -177,12 +214,14 @@ async function load($: EngineInterface): Promise<Snapshot> {
   const db: DbResult = JSON.parse(dbText)
   const check: CheckResult = JSON.parse(checkText)
 
-  const pids = db.projects
-    .flatMap((p) => [...p.sockets, ...p.helpers.map((helper) => helper.socket)])
+  const sessions = [db.orchestrator, ...(db.orchestrator?.helpers ?? []), ...db.relays]
+  const pids = [
+    ...db.projects.flatMap((p) => [...p.sockets, ...p.helpers.map((helper) => helper.socket)]),
+    ...sessions.map((s) => s?.socket ?? null),
+  ]
     .map((socket) => (socket === null ? null : pidOf(socket)))
     .filter((pid) => pid !== null)
   const alive = await livePids($, pids)
-  const isLive = (socket: string | null) => socket !== null && alive.has(pidOf(socket) ?? '')
   const untold = new Map(check.untold.map((u) => [u.project.id, u.count]))
 
   const projects: ProjectRow[] = db.projects.map((p) => ({
@@ -190,10 +229,10 @@ async function load($: EngineInterface): Promise<Snapshot> {
     title: p.title.replace(/ — .*$/s, ''),
     next: p.next,
     waiting: p.waiting,
-    isLive: p.sockets.some(isLive),
+    isLive: p.sockets.some((socket) => isLive(alive, socket)),
     untold: untold.get(p.id) ?? 0,
     helpers: p.helpers.map(
-      (helper): HelperRow => ({ name: helper.name, isLive: isLive(helper.socket) }),
+      (helper): HelperRow => ({ name: helper.name, isLive: isLive(alive, helper.socket) }),
     ),
     tasks: p.tasks,
   }))
@@ -217,6 +256,7 @@ async function load($: EngineInterface): Promise<Snapshot> {
     decisions: db.decisions,
     overdue,
     projects,
+    ...sessionRows(db.orchestrator, db.relays, alive),
     // json_group_array 가 하위 질의의 순서를 지킨다는 보장이 없어 다시 줄 세운다.
     recent: db.recent.sort((a, b) => b.id - a.id),
   }
@@ -365,11 +405,43 @@ export const register: Register = (on) => {
         <Text color={tone}>{value}</Text>
       </Box>
     )
-    const dot = (isLive: boolean) => (
+    const dot = (isLive: boolean, offTone = 'inactive') => (
       <Box width={2} flexShrink={0}>
-        <Text color={isLive ? 'success' : 'inactive'}>{isLive ? '●' : '○'}</Text>
+        <Text color={isLive ? 'success' : offTone}>{isLive ? '●' : '○'}</Text>
       </Box>
     )
+    // 작업을 상태마다 글리프와 수로(◆1 ◐2), 사람이 손댈 것부터.
+    const glyphs = (statuses: string[]) =>
+      kinds(statuses).map(({ status, count }) => (
+        <Text color={statusOf(status).tone}>
+          {statusOf(status).glyph}
+          {count}
+        </Text>
+      ))
+    // 세션 한 줄: 켜짐·꺼짐, 이름, 역할, 그 세션 몫의 작업 글리프. 좁은 창에서는 이름만 잘린다. 꺼진
+    // 세션은 흐리게, 꺼지면 사람이 다시 열어야 하는 것(isLoud: 릴레이)은 호박색으로 「꺼짐」 을 붙인다.
+    const sessionLine = (
+      row: { name: string; isLive: boolean },
+      role: string,
+      statuses: string[] = [],
+      isLoud = false,
+    ) => {
+      const loud = isLoud && !row.isLive
+      return (
+        <Box>
+          {dot(row.isLive, loud ? 'warning' : 'inactive')}
+          <Box flexShrink={1}>
+            <Text wrap="truncate-end" color={row.isLive || loud ? undefined : 'subtle'}>
+              {row.name}
+            </Text>
+          </Box>
+          <Box flexShrink={0} marginLeft={1} columnGap={1}>
+            <Text color={loud ? 'warning' : 'subtle'}>{loud ? `${role} 꺼짐` : role}</Text>
+            {glyphs(statuses)}
+          </Box>
+        </Box>
+      )
+    }
 
     // ---- nod: 상태와 숫자 요약. 라벨은 흐리게, 숫자는 굵게, 0 이면 숫자도 흐리게.
     const stats = [
@@ -554,9 +626,6 @@ export const register: Register = (on) => {
           // 세션이 없고 챙길 것도 없는 줄은 흐리게 둬서 눈이 가야 할 줄만 서게 한다.
           const isQuiet = !p.isLive && p.untold === 0 && p.tasks.length === 0 && p.next > 0
           const tone = isQuiet ? 'subtle' : undefined
-          const kinds = [...new Set(p.tasks.map((t) => t.status))].sort(
-            (a, b) => statusOf(a).order - statusOf(b).order,
-          )
           return (
             <Box flexDirection="column">
               <Box>
@@ -569,12 +638,7 @@ export const register: Register = (on) => {
                 <Box flexShrink={0} marginLeft={2} columnGap={2}>
                   {p.untold > 0 && <Text color="error">못 전한 말 {p.untold}</Text>}
                   {p.next === 0 && <Text color="warning">다음 행동 없음</Text>}
-                  {kinds.map((status) => (
-                    <Text color={statusOf(status).tone}>
-                      {statusOf(status).glyph}
-                      {p.tasks.filter((t) => t.status === status).length}
-                    </Text>
-                  ))}
+                  {glyphs(p.tasks.map((t) => t.status))}
                 </Box>
                 <Box flexGrow={1} />
                 {num(p.next, p.next === 0 ? 'warning' : tone)}
@@ -582,19 +646,35 @@ export const register: Register = (on) => {
               </Box>
               {/* JSX 가 h 로 그려서 변수 이름을 h 로 두지 않는다. */}
               {p.helpers.map((helper) => (
-                <Box paddingLeft={2}>
-                  {dot(helper.isLive)}
-                  <Box flexShrink={1}>
-                    <Text wrap="truncate-end" color={helper.isLive ? undefined : 'subtle'}>
-                      {helper.name}
-                    </Text>
-                  </Box>
-                  <Text color="subtle"> 보조</Text>
-                </Box>
+                <Box paddingLeft={2}>{sessionLine(helper, '보조')}</Box>
               ))}
             </Box>
           )
         })}
+      </Box>
+    )
+
+    // ---- 세션: 이 오케스트레이터와 그 아래 보조(이름 순, 그 보조 몫의 작업을 글리프 개수로), 그리고
+    // 릴레이. 꺼진 릴레이는 바깥에서 온 말을 넘기지 못해 릴레이 가운데 맨 앞에 호박색으로 두고, 제목과
+    // 테두리에도 보인다. 둘 다 없으면 패널째 자리를 차지하지 않는다.
+    const offRelays = s.relays.filter((relay) => !relay.isLive).length
+    const sessionPanel = (s.orchestrator !== null || s.relays.length > 0) && (
+      <Box
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={offRelays > 0 ? 'warning' : 'subtle'}
+        paddingX={1}
+        marginTop={1}
+      >
+        <Text>
+          <Text bold>세션</Text>
+          {offRelays > 0 && <Text color="warning"> 릴레이 꺼짐 {offRelays}</Text>}
+        </Text>
+        {s.orchestrator !== null && sessionLine(s.orchestrator, '오케스트레이터')}
+        {s.orchestrator?.helpers.map((helper) => (
+          <Box paddingLeft={2}>{sessionLine(helper, '보조', helper.tasks)}</Box>
+        ))}
+        {s.relays.map((relay) => sessionLine(relay, '릴레이', [], true))}
       </Box>
     )
 
@@ -648,6 +728,7 @@ export const register: Register = (on) => {
         {mainPanel}
         {flow}
         {recentPanel}
+        {sessionPanel}
         {projectPanel}
         {todoPanel('오늘 집중', 'success', s.focus)}
         {todoPanel('마감 지남', 'error', s.overdue)}
