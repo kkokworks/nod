@@ -55,9 +55,7 @@ export function tmpRoot(config: string | null): string {
 // take seconds: what the worker of a task told to go on meanwhile writes is in a folder made anew.
 // One a removal left under such a name goes too.
 // ponytail: a link put in between the look and the rename is followed; only one to a folder that has
-// a folder by that session's ID or number loses anything. The transcripts are read in full each time,
-// for as long as Claude Code keeps them, so dropTemps reads those of every task gc collected; record
-// in the ledger that a task's temp folders are gone if that gets slow.
+// a folder by that session's ID or number loses anything.
 export function removeTmp(
   root: string,
   cwd: string,

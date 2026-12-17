@@ -908,20 +908,27 @@ test("gc removes the numbered folders a task's transcripts name as its scratchpa
     mkdirSync(join(dir, 'scratchpad'), { recursive: true })
     return dir
   }
-  // As Claude Code writes the start of a session into its transcript.
-  const started = (t: { cwd: string; session: string }, n: string): void => {
+  // As Claude Code writes each start of a session into its transcript.
+  const started = (t: { cwd: string; session: string }, ...ns: string[]): void => {
     const file = join(projectFolder(account, t.cwd), `${t.session}.jsonl`)
-    const snapshot = { scratchpadDirectory: join(root, 's', n, 'scratchpad') }
+    const line = (n: string): string => {
+      const snapshot = { scratchpadDirectory: join(root, 's', n, 'scratchpad') }
+      return JSON.stringify({ attachment: { type: 'environment', snapshot } })
+    }
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify({ attachment: { type: 'environment', snapshot } }))
+    writeFileSync(file, ns.map(line).join('\n'))
   }
   const [done, named] = [task('done'), task('named')]
   started(done, '101')
-  started(named, '202')
-  const folders = ['101', '202', '303'].map(numbered)
+  started(named, '202', '204')
+  const folders = ['101', '202', '204', '303'].map(numbered)
   // By another spelling of the root.
-  const reader = task('read /tmp/claude-0/s/202/scratchpad/report.md')
+  const reader = task(
+    'read /tmp/claude-0/s/202/scratchpad/a.md and /tmp/claude-0/s/204/scratchpad/b.md',
+  )
+  const there = (): boolean[] => folders.map((d) => existsSync(d))
 
+  // Said once for both.
   expect(await collect(ledger, home, Tmux.of(home), { ids: [done.id, named.id] })).toEqual({
     removed: [done.id, named.id],
     clean: [],
@@ -932,8 +939,19 @@ test("gc removes the numbered folders a task's transcripts name as its scratchpa
       },
     ],
   })
-  expect(folders.map((d) => existsSync(d))).toEqual([false, true, true])
+  expect(there()).toEqual([false, true, true, true])
   expect([done.kept, named.kept].map((d) => existsSync(d))).toEqual([false, false])
+  // Once nothing names them, the nod gc that looks at all tasks collected before reads no
+  // transcript, and one that names the task does.
+  await collect(ledger, home, Tmux.of(home), { ids: [reader.id] })
+  expect(dropTemps(ledger, home)).toEqual({ removed: [], skipped: [] })
+  expect(there()).toEqual([false, true, true, true])
+  expect(await collect(ledger, home, Tmux.of(home), { ids: [named.id] })).toEqual({
+    removed: [named.id],
+    clean: [],
+    skipped: [],
+  })
+  expect(there()).toEqual([false, false, false, true])
 })
 
 test('gc leaves the temp folder of a task whose workspace Claude Code names as the collected one', async () => {

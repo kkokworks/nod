@@ -79,10 +79,11 @@ export async function collect(
       }
     }
     // The last of it, and no reason to list the task again: a temp folder gc may not delete would
-    // keep it in ls for good. A `nod gc` tries again (dropTemps).
+    // keep it in ls for good. A `nod gc` tries again (dropTemps), and one that names the task for the
+    // numbered ones.
     const temp = (): boolean => {
       try {
-        return dropTemp(ledger, home, id, 'ids' in pick ? skip : undefined)
+        return dropTemp(ledger, home, id, true, 'ids' in pick ? skip : undefined)
       } catch (error) {
         skip(tempStays(error))
         return false
@@ -205,11 +206,13 @@ export async function collect(
 // opened in its workspace, and those their transcripts name, whose last turn the ledger has as this
 // task's, and that it does not have as a person's (nod open, nod session claim). A task taken back
 // since (restore) keeps them all, and one of a session that something names (namedBy) stays, which
-// `kept` hears of. Returns whether it removed any.
+// `kept` hears of. Returns whether it removed any. Only with `transcripts` does it read those, for the
+// numbered folders.
 function dropTemp(
   ledger: Ledger,
   home: string,
   id: number,
+  transcripts: boolean,
   kept: (reason: string) => void = () => {},
 ): boolean {
   const work = join(home, 'work')
@@ -246,7 +249,10 @@ function dropTemp(
     // None of a task not collected, so the transcripts of one that runs are not read.
     {
       config,
-      ids: collectedAt === null ? [] : [...new Set(ledger.attempts(id).map((a) => a.sessionId))],
+      ids:
+        !transcripts || collectedAt === null
+          ? []
+          : [...new Set(ledger.attempts(id).map((a) => a.sessionId))],
     },
   )
 }
@@ -288,12 +294,16 @@ const tempStays = (error: unknown): string =>
 // Removes the temp folders that tasks gc collected before still have (dropTemp): gc left them before
 // it removed them, could not remove them, kept them as something named their session, or was cut off
 // before it did. Only `nod gc` does: the tick would take all that had piled up by itself, minutes
-// after a nod that does this comes in.
+// after a nod that does this comes in. Not the numbered ones, which only their transcripts name: it
+// would read the transcripts of every task gc collected, GBs, each time, and a session's look at the
+// results runs it. `nod gc <task>` removes those of the task.
+// ponytail: a numbered folder gc kept as named, could not remove or was cut off from stays until the
+// task is named; record in the ledger which tasks have some left if that bites.
 export function dropTemps(ledger: Ledger, home: string): Pick<GcReport, 'removed' | 'skipped'> {
   const report: Pick<GcReport, 'removed' | 'skipped'> = { removed: [], skipped: [] }
   for (const { id } of ledger.list()) {
     try {
-      if (dropTemp(ledger, home, id)) report.removed.push(id)
+      if (dropTemp(ledger, home, id, false)) report.removed.push(id)
     } catch (error) {
       report.skipped.push({ id, reason: tempStays(error) })
     }
