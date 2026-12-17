@@ -143,7 +143,8 @@ function ran(stdout: string, exitCode = 0) {
 }
 
 type Host = {
-  session?: string
+  // null 이면 엔진이 세션 ID 를 주지 못한다.
+  session?: string | null
   dbExit?: number
   env?: Record<string, string>
   check?: string
@@ -186,7 +187,10 @@ function fakeHost(on: On, host: Host = {}) {
   }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // 이 세션의 ID: nod open 이 --session-id 로 넘겨 장부의 sessions.session_key 에도 있는 값.
-  on('session.id', () => ({ value: host.session ?? 'key-lead' }))
+  on('session.id', () => {
+    if (host.session === null) throw new Error('no session id')
+    return { value: host.session ?? 'key-lead' }
+  })
   // 사람의 입력창 대신: 쓰던 글은 draft, 채운 것은 fills 에 남긴다.
   on('prompt.read', () => ({ value: { text: host.draft ?? '', cursor: 0 } }))
   on('prompt.fill', (_, e) => {
@@ -706,13 +710,14 @@ test('세션 줄: 오케스트레이터와 보조(이름 순)에 켜짐·꺼짐�
   expect(sessionRows(null, [], alive)).toEqual({ orchestrator: null, relays: [] })
 })
 
-test('도는 작업이 있거나 이 오케스트레이터 줄이 꺼짐일 때만 짧은 간격으로 읽는다', () => {
+test('도는 작업이 있거나, 막 떴는데 이 오케스트레이터 줄이 꺼짐일 때만 짧은 간격으로 읽는다', () => {
   const lead = (isLive: boolean) => ({ name: 'lead', isLive, helpers: [] })
-  expect(readsOften(null)).toBe(false)
-  expect(readsOften({ running: 0, orchestrator: null })).toBe(false)
-  expect(readsOften({ running: 0, orchestrator: lead(true) })).toBe(false)
-  expect(readsOften({ running: 0, orchestrator: lead(false) })).toBe(true)
-  expect(readsOften({ running: 2, orchestrator: lead(true) })).toBe(true)
+  expect(readsOften(null, true)).toBe(false)
+  expect(readsOften({ running: 0, orchestrator: null }, true)).toBe(false)
+  expect(readsOften({ running: 0, orchestrator: lead(true) }, true)).toBe(false)
+  expect(readsOften({ running: 0, orchestrator: lead(false) }, true)).toBe(true)
+  expect(readsOften({ running: 0, orchestrator: lead(false) }, false)).toBe(false)
+  expect(readsOften({ running: 2, orchestrator: lead(true) }, false)).toBe(true)
 })
 
 test('이 오케스트레이터 줄이 꺼짐이면 도는 작업이 없어도 10초마다 읽고, 켜지면 2분마다로 돌아간다', async ($, on) => {
@@ -733,6 +738,53 @@ test('이 오케스트레이터 줄이 꺼짐이면 도는 작업이 없어도 1
   expect(calls.ledgers).toHaveLength(3)
   await clock.advance(10_000)
   expect(calls.ledgers).toHaveLength(4)
+})
+
+test('이 오케스트레이터 줄이 뜬 뒤 2분이 지나도록 꺼짐이면 다시 2분마다 읽는다', async ($, on) => {
+  const quiet = { ...SESSIONS_DB, running: 0 }
+  const { calls, clock } = fakeHost(on, {
+    db: { ...quiet, orchestrator: { ...quiet.orchestrator, socket: null } },
+  })
+  await $.session.start(START)
+  await clock.settle()
+  // 0초와 10초마다 110초까지: 12번.
+  await clock.advance(110_000)
+  expect(calls.ledgers).toHaveLength(12)
+  // 120초부터는 막 뜬 때가 아니다: 마지막 읽기(110초)에서 2분 뒤인 230초에 읽는다.
+  await clock.advance(110_000)
+  expect(calls.ledgers).toHaveLength(12)
+  await clock.advance(10_000)
+  expect(calls.ledgers).toHaveLength(13)
+})
+
+test('이 오케스트레이터 줄이 꺼짐이라 10초마다 읽는 동안은 20초가 지나면 읽은 시각이 호박색이 된다', async ($, on) => {
+  const quiet = { ...SESSIONS_DB, running: 0 }
+  const { clock, state } = fakeHost(on, {
+    db: { ...quiet, orchestrator: { ...quiet.orchestrator, socket: null } },
+  })
+  await $.session.start(START)
+  await clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await atColor(ui)).toBe('subtle')
+  // 다음 읽기들이 끝나지 않는다. 쉴 때의 간격(2분)이면 4분까지는 새 값으로 보였다.
+  state.isHeld = true
+  await clock.advance(30_000)
+  expect(await atColor(ui)).toBe('warning')
+  state.release()
+  await clock.settle()
+  await ui.unmount()
+})
+
+test('엔진이 세션 ID 를 주지 못하면 오케스트레이터 줄만 빼고 나머지를 보인다', async ($, on) => {
+  const { calls } = fakeHost(on, { session: null, db: SESSIONS_DB })
+  await $.session.start(START)
+  await $.command.run(RUN)
+  expect(calls.sqls.at(-1)).toContain("o.session_key = ''")
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = await textsOf(ui)
+  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
+  expect(texts).toContain('p15 web-app')
+  await ui.unmount()
 })
 
 test('장부를 읽는 SQL 에 이 세션의 ID 를 SQL 문자열로 넣는다', async ($, on) => {
@@ -813,7 +865,7 @@ test('세션 패널은 오케스트레이터도 릴레이도 없으면 그리지
   await ui.unmount()
 })
 
-test('가장 좁은 창에서도 세션 줄은 이름만 잘리고 켜짐 점·역할·작업 칸은 줄지 않으며, 보조 줄은 「보조」 칸을 뺀다', async ($, on) => {
+test('가장 좁은 창에서도 세션 줄은 이름만 잘리고 켜짐 점·역할·작업 칸은 줄지 않으며, 오케스트레이터와 보조 줄은 역할 칸을 뺀다', async ($, on) => {
   fakeHost(on, { db: SESSIONS_DB })
   await $.session.start(START)
   await $.command.run(RUN)
@@ -829,7 +881,7 @@ test('가장 좁은 창에서도 세션 줄은 이름만 잘리고 켜짐 점·�
   const shrinks = (b: { children: unknown[] } | undefined) =>
     ((b?.children ?? []) as { props: Record<string, unknown> }[]).map((c) => c.props.flexShrink)
   for (const [name, text] of [
-    ['lead', '●lead오케스트레이터'],
+    ['lead', '●lead'],
     ['notes', '●notes◆1◐2'],
     ['mail-relay', '○mail-relay릴레이 꺼짐'],
   ] as const) {

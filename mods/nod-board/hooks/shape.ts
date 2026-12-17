@@ -33,11 +33,15 @@ export function pidOf(socket: string): string | null {
 export const isLive = (alive: ReadonlySet<string>, socket: string | null): boolean =>
   socket !== null && alive.has(pidOf(socket) ?? '')
 
-// 쉴 때의 긴 간격 대신 작업이 돌 때의 짧은 간격으로 읽을지: 도는 작업이 있거나, 이 오케스트레이터 줄이
-// 꺼짐일 때. 보드는 nod 의 시작 훅이 이 세션의 소켓을 장부에 적기 전에 처음 읽을 수 있어, 그대로 두면
-// 제가 도는 세션을 다음 읽기(2분 뒤)까지 꺼짐으로 보인다.
-export const readsOften = (snapshot: Pick<Snapshot, 'running' | 'orchestrator'> | null): boolean =>
-  (snapshot?.running ?? 0) > 0 || snapshot?.orchestrator?.isLive === false
+// 쉴 때의 긴 간격 대신 작업이 돌 때의 짧은 간격으로 읽을지: 도는 작업이 있거나, 보드가 막 떴고
+// (isStarting) 이 오케스트레이터 줄이 꺼짐일 때. 보드는 nod 의 시작 훅이 이 세션의 소켓을 장부에 적기
+// 전에 처음 읽을 수 있어, 그대로 두면 제가 도는 세션을 다음 읽기(2분 뒤)까지 꺼짐으로 보인다. 막 뜬
+// 때로 한정해, 켜짐 판정이 늘 거짓인 곳(훅이 돌지 않아 소켓이 없는 세션 등)에서 줄곧 자주 읽지 않는다.
+export const readsOften = (
+  snapshot: Pick<Snapshot, 'running' | 'orchestrator'> | null,
+  isStarting: boolean,
+): boolean =>
+  (snapshot?.running ?? 0) > 0 || (isStarting && snapshot?.orchestrator?.isLive === false)
 
 // 장부가 준 세션 한 줄: 이름과 수신 소켓(없으면 null).
 export type SessionRead = { name: string; socket: string | null }

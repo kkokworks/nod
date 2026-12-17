@@ -35,9 +35,10 @@ const TODOS_SHOWN = 8
 // 할 일 줄에 p<프로젝트> 칸을 두는 가장 좁은 창 폭. 더 좁으면 그 칸을 빼 제목 자리를 지킨다
 // (폭 24 에서 마감 지남 제목은 p 칸이 있으면 2칸, 없으면 6칸).
 const PROJECT_MIN_W = 40
-// 보조 줄에 「보조」 칸을 두는 가장 좁은 창 폭. 더 좁으면 들여쓰기로만 보조임을 보인다(폭 24 에서
-// 작업 상태 넷을 가진 보조 줄은 「보조」 칸이 있으면 줄지 않는 칸만 패널 안쪽 20칸을 넘었다).
-const HELPER_LABEL_MIN_W = 40
+// 오케스트레이터와 보조 줄에 역할 칸을 두는 가장 좁은 창 폭. 더 좁으면 들여쓰기로만 보조임을 보인다
+// (폭 24 에서 작업 상태 넷을 가진 보조 줄은 「보조」 칸이 있으면 줄지 않는 칸만 패널 안쪽 20칸을 넘었고,
+// 오케스트레이터 줄은 「오케스트레이터」 칸 때문에 이름에 3칸만 남았다). 릴레이의 칸은 늘 둔다.
+const ROLE_MIN_W = 40
 
 const EMPTY: Board = { snapshot: null, error: null }
 // ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 작업에 startedAt·question, 스냅숏에
@@ -109,9 +110,9 @@ const SQL = `select json_object(
     'helpers', json((select json_group_array(json_object('name', h.name, 'socket', h.socket,
       -- 그 보조 몫의 끝나지 않은 작업(nod 의 noProjectWork): nod hand 로 넘긴 것은 넘긴 이름이
       -- 그 보조이고 넘길 때 이 오케스트레이터의 일이던 것, 넘긴 적 없는 것은 그 보조의 이름인 세션이
-      -- 넣은 것. 프로젝트 줄의 작업처럼 할 일이 있는 것만(회고는 빠짐), 오류는 할 일이 열린 것만.
-      -- ponytail: nod hand 가 오케스트레이터를 적기 전(v44 전)에 넘긴 프로젝트 작업의 할 일이 뒤에
-      -- 프로젝트를 떠난 것은 nod 가 넣은 세션으로 오케스트레이터를 정하지만 여기서는 세지 않는다.
+      -- 넣은 것. 넘길 때 오케스트레이터가 적히지 않은 것(프로젝트 작업으로 넘긴 뒤 할 일이 프로젝트를
+      -- 떠남)은 넣은 세션의 이름의 최신 세션으로 오케스트레이터를 정한다(nod 의 workOf). 프로젝트 줄의
+      -- 작업처럼 할 일이 있는 것만(회고는 빠짐), 오류는 할 일이 열린 것만.
       'tasks', json((select json_group_array(k.status) from tasks k
                      join todos d on d.id = k.todo_id
                      left join task_hands th on th.task_id = k.id
@@ -121,7 +122,16 @@ const SQL = `select json_object(
                        and (k.status != 'error' or d.status in ('inbox', 'next', 'waiting'))
                        and case when th.task_id is null
                                 then r.role in ('orchestrator', 'helper') and r.name = h.name
-                                else th.helper = h.name and th.orchestrator = o.name end))))
+                                else th.helper = h.name
+                                     and coalesce(th.orchestrator,
+                                       (select case a.role when 'orchestrator' then a.name
+                                               else (select x.orchestrator from orchestrator_helpers x
+                                                     where x.session_id = a.id) end
+                                        from sessions a
+                                        where r.role in ('orchestrator', 'helper')
+                                          and a.id = (select max(n.id) from sessions n
+                                                      where n.name = r.name and n.role != 'project')))
+                                         = o.name end))))
       from (select s.name, s.socket from sessions s
             join orchestrator_helpers oh on oh.session_id = s.id
             where oh.orchestrator = o.name and s.role = 'helper'
@@ -213,7 +223,8 @@ async function load($: EngineInterface): Promise<Snapshot> {
       '/usr/bin/sqlite3',
       '-readonly',
       await ledgerPath($),
-      withSession(SQL, await $.session.id()),
+      // 엔진이 세션 ID 를 주지 못하면 장부의 어느 행과도 맞지 않는 빈 값으로 읽어, 오케스트레이터 줄만 빠진다.
+      withSession(SQL, await $.session.id().catch(() => '')),
     ]),
     run($, [NOD, 'todo', 'check', '--json']),
     run($, ['/bin/date', '+%H:%M']),
@@ -296,6 +307,9 @@ async function refresh($: EngineInterface): Promise<void> {
 
 // 마지막으로 읽기 시작한 때. 쉴 때의 간격을 이것으로 잰다.
 let tried = 0
+// 보드가 뜬 때(session.start). 그 뒤 IDLE_MS 동안은 막 뜬 것으로 본다(readsOften).
+let startedAt = 0
+const isStarting = (now: number) => now - startedAt < IDLE_MS
 
 async function reload($: EngineInterface): Promise<void> {
   tried = await $.clock.now()
@@ -308,7 +322,7 @@ async function tick($: EngineInterface): Promise<void> {
   // 읽기가 걸려 값이 바뀌지 않아도 창을 다시 그려, 읽은 지 오래된 것을 호박색으로 보이게 한다.
   $.ui.invalidate('ui.render')
   const [{ snapshot }, now] = await Promise.all([read($, board), $.clock.now()])
-  if (!readsOften(snapshot) && now - tried < IDLE_MS - BUSY_MS / 2) return
+  if (!readsOften(snapshot, isStarting(now)) && now - tried < IDLE_MS - BUSY_MS / 2) return
   await reload($)
 }
 
@@ -316,6 +330,7 @@ export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'nod-board', description: 'nod 장부 창을 열고 새로 읽는다' })
     void $.ui.open({ id: PANE, title: 'nod' })
+    startedAt = await $.clock.now()
     void reload($)
     $.clock.every(BUSY_MS, () => void tick($))
 
@@ -361,7 +376,8 @@ export const register: Register = (on) => {
       .sort((a, b) => statusOf(a.status).order - statusOf(b.status).order)
     const isFlowing = s.running > 0
     // 읽기가 실패해 지난 값이 남았거나, 마지막으로 읽은 지 지금 간격의 두 배가 지났으면 오래된 값이다.
-    const isStale = error !== null || now - s.readAt > 2 * (isFlowing ? BUSY_MS : IDLE_MS)
+    const interval = readsOften(s, isStarting(now)) ? BUSY_MS : IDLE_MS
+    const isStale = error !== null || now - s.readAt > 2 * interval
     // 결정 카드를 누르면 채팅 입력창에 답의 머리말을 채운다. 사람이 쓰던 글은 두고 끝에 붙이고
     // (append), 쓰던 글이 있으면 줄을 바꿔 그 글에 붙지 않게 한다.
     const answer = async (id: number) => {
@@ -426,7 +442,8 @@ export const register: Register = (on) => {
           {count}
         </Text>
       ))
-    const helperRole = W >= HELPER_LABEL_MIN_W ? '보조' : ''
+    const helperRole = W >= ROLE_MIN_W ? '보조' : ''
+    const leadRole = W >= ROLE_MIN_W ? '오케스트레이터' : ''
     // 세션 한 줄: 켜짐·꺼짐, 이름, 역할(빈 글이면 칸째 뺌), 그 세션 몫의 작업 글리프. 좁은 창에서는 이름만 잘린다. 꺼진
     // 세션은 흐리게, 꺼지면 사람이 다시 열어야 하는 것(isLoud: 릴레이)은 호박색으로 「꺼짐」 을 붙인다.
     const sessionLine = (
@@ -681,7 +698,7 @@ export const register: Register = (on) => {
           <Text bold>세션</Text>
           {offRelays > 0 && <Text color="warning"> 릴레이 꺼짐 {offRelays}</Text>}
         </Text>
-        {s.orchestrator !== null && sessionLine(s.orchestrator, '오케스트레이터')}
+        {s.orchestrator !== null && sessionLine(s.orchestrator, leadRole)}
         {s.orchestrator?.helpers.map((helper) => (
           <Box paddingLeft={2}>{sessionLine(helper, helperRole, helper.tasks)}</Box>
         ))}

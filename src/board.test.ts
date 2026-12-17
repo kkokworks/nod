@@ -300,3 +300,25 @@ test("the board's SQL shows an older session of an orchestrator its name's helpe
   expect(todos.helpers('lead').map((h) => [h.session.name, h.unfinished])).toEqual([['boss', 1]])
   expect(todos.namedSessions('orchestrator').map((s) => s.name)).toEqual(['lead'])
 })
+
+test("the board's SQL counts a project's task handed to a helper of the project, whose todo left the project once that helper went to the orchestrator that added it, as nod does", () => {
+  const home = tmp.make('nod-board-')
+  const ledger = new Ledger(home)
+  const todos = new Todos(ledger)
+  todos.addSession({ role: 'orchestrator', name: 'lead' }, 'key-lead', '/w')
+  const p = todos.addProject({ title: 'Site', outcome: null }, 'human')
+  todos.addSession({ role: 'helper', name: 'x', project: p.id }, 'key-x', '/w')
+  // Handed as a project's task: nod hand writes no orchestrator for it.
+  const id = todos.delegateNew({ ...brief('do it'), rootSession: 'key-lead' }, p.id, 'human')
+  todos.handTask(id, 'x')
+  todos.claimSession({ role: 'helper', name: 'x', orchestrator: 'lead' }, 'key-x', '/w')
+  todos.set(ledger.get(id).todoId ?? 0, { projectId: null }, 'human')
+
+  const db = new Database(join(home, 'nod.db'), { readonly: true })
+  const board: Board = JSON.parse(String(db.query(SQL).values({ ':me': 'key-lead' })[0]?.[0]))
+  db.close()
+
+  expect(todos.noProjectWork(ledger.get(id))).toEqual({ orchestrator: 'lead', helper: 'x' })
+  expect(todos.helpers('lead').map((h) => [h.session.name, h.unfinished])).toEqual([['x', 1]])
+  expect(board.orchestrator?.helpers).toEqual([{ name: 'x', socket: null, tasks: ['queued'] }])
+})
