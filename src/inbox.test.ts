@@ -1261,7 +1261,7 @@ test("a Claude session that sets a project's work going hears, once per project 
   // Work in no project no orchestrator added: one line for all of it, to a shell too. An
   // orchestrator's own is heard by it, so nothing is said of it, wherever it is set going.
   const unheard = (ids: string) =>
-    `nod: no session hears of the decisions and ends of ${ids}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them`
+    `nod: no session hears of the decisions and ends of ${ids}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them`
   const shells = task('From a shell', null)
   expect(unheardWork(ledger, C, [loose])).toEqual([unheard(`n${loose}`)])
   expect(unheardWork(ledger, null, [loose, mine, shells, loose])).toEqual([
@@ -1506,7 +1506,7 @@ test('with two orchestrators running, work in no project a shell adds goes to ne
   }
   const fromShell = add(null, 'From a shell')
   expect(fromShell.err).toBe(
-    `nod: no session hears of the decisions and ends of n${fromShell.id}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them\n`,
+    `nod: no session hears of the decisions and ends of n${fromShell.id}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them\n`,
   )
   const fromNorth = add(A, 'From north')
   expect(fromNorth.err).not.toContain('no session hears')
@@ -2024,7 +2024,7 @@ test('work in no project that no orchestrator added goes to none, though the ses
   expect(where()).toEqual([])
   expect(ledger.unsentNotices()).toEqual([])
   expect(unheardWork(ledger, A, [loose])).toEqual([
-    `nod: no session hears of the decisions and ends of n${loose}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them`,
+    `nod: no session hears of the decisions and ends of n${loose}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them`,
   ])
 
   // A relay that added p2's work before relays could: p2's session is none, and the relay hears none.
@@ -2495,6 +2495,15 @@ test.each(COPIES)(
     expect(adopted).toMatchObject({ role: 'helper', name: 'notes', cwd: '/work/three' })
     expect(todos.helps(adopted?.id ?? 0)).toBe('north')
     expect(todos.helperNamed('notes', 'north')?.sessionKey).toBe('key-n2')
+    // An orchestrator gone on as a copy, then made north's helper, goes on so again: its older
+    // session, an orchestrator still, is of the helper's place.
+    todos.addSession({ role: 'orchestrator', name: 'mail' }, 'key-m', '/work/four')
+    await start('key-m2', copy(['key-m'], 'key-m2'))
+    todos.claimSession({ role: 'helper', name: 'mail', orchestrator: 'north' }, 'key-m2', '/w')
+    await start('key-m3', copy(['key-m', 'key-m2'], 'key-m3'))
+    const again = todos.session('key-m3')
+    expect(again).toMatchObject({ role: 'helper', name: 'mail', cwd: '/work/four' })
+    expect(todos.helps(again?.id ?? 0)).toBe('north')
   },
 )
 

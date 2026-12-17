@@ -582,7 +582,7 @@ test('moving a todo out of its project says so when no session hears its going t
     return unsaid(r.err)
   }
   expect(await move(going.todo, '')).toBe(
-    `nod: no session hears of the decisions and ends of n${going.id}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them\n`,
+    `nod: no session hears of the decisions and ends of n${going.id}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them\n`,
   )
   expect(todos.projectOf(ledger.get(going.id))).toBeNull()
   expect(await move(north.todo, '')).toBe('')

@@ -277,8 +277,8 @@ const USAGE = `usage:
                                    session of an orchestrator becomes another orchestrator's
                                    helper so by its own name, its ID and conversation kept, and
                                    what it added in no project stays its own; not while a project
-                                   is in its charge (nod project set p<n> --orchestrator <name>
-                                   moves it first)
+                                   is in its charge, by that name or the one it leaves (nod
+                                   project set p<n> --orchestrator <name> moves it first)
   nod session set <name> --description <text>
                                    what the helper of that name is for from now on; an empty one
                                    clears it. nod open gives it to the helper's Claude from its
@@ -288,8 +288,9 @@ const USAGE = `usage:
   nod hand <task> [<helper>]       hand a task in a project to the project's helper of that name,
                                    or with none back to the project's session; a task in no
                                    project, of an orchestrator's work, to that orchestrator's
-                                   helper of that name, or with none back to the orchestrator:
-                                   what nod has not told of it yet, and all after, goes there
+                                   helper of that name, or with none back to the orchestrator,
+                                   whose work it stays though its helpers go: what nod has not
+                                   told of it yet, and all after, goes there
   nod tell <task> <message...>     send a follow-up into the task's session
   nod tell p<project> <message...> send a message into the project's session, as nod tells it of
                                    its tasks; kept until that session takes messages, or refused

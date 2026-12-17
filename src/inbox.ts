@@ -152,15 +152,19 @@ function adoptCopy(todos: Todos, session: string, transcript: string, socket: st
 // What a session nod knows hears for: `ref`, what nod names it by, and `opens`, what nod open opens
 // it by (a helper's: helperOpens); its project, none in a role of no project; whom it helps (its
 // project for a project's own session, Todos.helps); and whether it is the latest of those (of its
-// name, for a helper), which alone hears. Null for any other session.
+// name, for a helper), which alone hears. Null for any other session. A session of a name goes by
+// what the latest of the name is, so the older sessions of an orchestrator whose latest became a
+// helper are of that helper's place, as a copy's transcript holds them all (forkedFrom).
 function hearing(todos: Todos, sessionKey: string) {
   const session = todos.session(sessionKey)
   if (session === null) return null
   const place = todos.sessionPlace(sessionKey)
   const helps = todos.helps(session.id)
-  const helper = session.role === 'helper' && helps !== null
+  const stands = session.role === 'project' ? session : (todos.latestNamed(session.name) ?? session)
+  const standsHelps = stands.id === session.id ? helps : todos.helps(stands.id)
+  const helper = stands.role === 'helper' && standsHelps !== null
   const ref = helper ? clean(session.name) : place === null ? session.name : `p${place.project.id}`
-  const opens = helper ? helperOpens(session.name, helps) : ref
+  const opens = helper ? helperOpens(session.name, standsHelps) : ref
   const latest = place?.latest ?? todos.latestNamed(session.name)?.id === session.id
   return { session, projectId: place?.project.id ?? null, helps, ref, opens, latest }
 }
@@ -309,7 +313,7 @@ export function unheardWork(
   const told: string[] = []
   if (loose.length > 0) {
     told.push(
-      `nod: no session hears of the decisions and ends of ${loose.map((id) => `n${id}`).join(', ')}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them`,
+      `nod: no session hears of the decisions and ends of ${loose.map((id) => `n${id}`).join(', ')}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them`,
     )
   }
   if (session === null) return told

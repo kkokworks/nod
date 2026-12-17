@@ -227,7 +227,7 @@ type Tables = {
   sessions: Omit<Session, 'id'> & { id: Generated<number> }
   projectSessions: { sessionId: number; projectId: number }
   projectOrchestrators: { projectId: number; orchestrator: string }
-  taskHands: { taskId: number; helper: string | null }
+  taskHands: { taskId: number; helper: string | null; orchestrator: string | null }
   helperDescriptions: { projectId: number; name: string; description: string }
   orchestratorHelpers: { sessionId: number; orchestrator: string }
   orchestratorHelperDescriptions: { orchestrator: string; name: string; description: string }
@@ -947,7 +947,9 @@ export class Todos {
   // and so is the latest, and one of a project, its own or as a helper, or an orchestrator's helper,
   // leaves it for the project or orchestrator `of` gives or none. Its id stays, so the latest of the
   // name, or of the project, may still be another. So the latest session of an orchestrator becomes
-  // another orchestrator's helper by the same name (nameRefusal), what it added staying its own.
+  // another orchestrator's helper by the same name (nameRefusal), what it added staying its own. A
+  // helper leaving its orchestrator leaves its work there (keepWork), as a project's helper leaves
+  // its tasks in the project.
   // ponytail: a session claiming a name or project another holds under a higher id does not stand
   // for it; renumbering it would take the notices sent to it along.
   claimSession(of: number | NamedSeat, sessionKey: string, cwd: string): Session {
@@ -955,11 +957,37 @@ export class Todos {
       if (typeof of !== 'number') this.checkName(of, sessionKey)
       const had = this.session(sessionKey)
       if (had === null) return this.addSession(of, sessionKey, cwd)
+      const left = had.role === 'helper' ? this.helps(had.id) : null
+      const stays = typeof of !== 'number' && of.name === had.name && seatHelps(of) === left
+      if (typeof left === 'string' && !stays) this.keepWork(had.name, left)
       const seat = this.seat(of)
       this.run(q.updateTable('sessions').set(seat).where('id', '=', had.id))
       this.placeSession(had.id, of)
       return { ...had, ...seat }
     })()
+  }
+
+  // Writes the orchestrator into each of its tasks in no project that the sessions of `name` added
+  // (task_hands.orchestrator), as the latest of that name leaves it: their orchestrator was that of
+  // the latest session of the name (noProjectWork), which helps it no more. Who they were handed to
+  // stays; a retrospective handed nowhere follows the task it looks back on, which gets it.
+  private keepWork(name: string, orchestrator: string): void {
+    const hands = new Map(
+      this.run(q.selectFrom('taskHands').select(['taskId', 'helper'])).map((h) => [h.taskId, h]),
+    )
+    for (const t of this.ledger.list()) {
+      const root = t.rootSession === null ? null : this.session(t.rootSession)
+      if (root?.name !== name || (t.retroId !== null && !hands.has(t.id))) continue
+      if (this.projectOf(t) !== null || this.noProjectWork(t)?.orchestrator !== orchestrator)
+        continue
+      const helper = hands.get(t.id)?.helper ?? null
+      this.run(
+        q
+          .insertInto('taskHands')
+          .values({ taskId: t.id, helper, orchestrator })
+          .onConflict((c) => c.column('taskId').doUpdateSet({ orchestrator })),
+      )
+    }
   }
 
   // Refuses the name of `want` when nameRefusal does, all read here. `sessionKey`: the session asking,
@@ -980,6 +1008,15 @@ export class Todos {
     const [latest] = rows
     const helps = seatHelps(want)
     const helped = typeof helps === 'string' ? this.latestNamed(helps) : null
+    // The orchestrator name the session asking stands for, which it would leave for another name.
+    const asking = sessionKey === '' ? null : this.session(sessionKey)
+    const leaves =
+      typeof helps === 'string' &&
+      asking?.role === 'orchestrator' &&
+      asking.name !== name &&
+      this.latestNamed(asking.name)?.id === asking.id
+        ? asking.name
+        : null
     const refusal = nameRefusal(
       { role: want.role, name, helps },
       {
@@ -990,6 +1027,10 @@ export class Todos {
         others: rows.filter((s) => s.sessionKey !== sessionKey).map(seatOf),
         namesProject: this.namesProject(name),
         inCharge: typeof helps === 'string' ? this.projectsInCharge(name).map((p) => p.id) : [],
+        leaving:
+          leaves === null
+            ? null
+            : { name: leaves, inCharge: this.projectsInCharge(leaves).map((p) => p.id) },
         orchestrator: helped?.role ?? null,
       },
     )
@@ -1257,7 +1298,7 @@ export class Todos {
   // itself. Null for work no orchestrator has: a shell's, a relay's, any other session's.
   noProjectWork(task: Task): Work | null {
     const hand = this.first(
-      q.selectFrom('taskHands').select('helper').where('taskId', '=', task.id),
+      q.selectFrom('taskHands').select(['helper', 'orchestrator']).where('taskId', '=', task.id),
     )
     if (hand === null && task.retroId !== null) {
       return this.noProjectWork(this.ledger.get(this.ledger.retro(task.retroId).ofTaskId))
@@ -1269,6 +1310,7 @@ export class Todos {
     return workOf(
       adder === null ? null : this.seatOf(adder),
       hand === null ? undefined : handed === null ? null : this.seatOf(handed),
+      hand?.orchestrator ?? null,
     )
   }
 
@@ -1283,10 +1325,13 @@ export class Todos {
 
   // Hands a task to a helper of that name, or back (null): in a project, to its helper or its own
   // session; in no project, to a helper of the orchestrator whose work it is (noProjectWork) or to
-  // that orchestrator. Its notices not sent yet, and all after, go there (listener).
+  // that orchestrator, which it stays the work of. Its notices not sent yet, and all after, go there
+  // (listener).
   handTask(taskId: number, helper: string | null): void {
     const task = this.ledger.get(taskId)
-    const helps = this.projectOf(task) ?? this.noProjectWork(task)?.orchestrator ?? null
+    const project = this.projectOf(task)
+    const orchestrator = project === null ? (this.noProjectWork(task)?.orchestrator ?? null) : null
+    const helps = project ?? orchestrator
     if (helps === null) {
       throw new Error(
         `n${taskId} is in no project, and no orchestrator or helper of one added it, so no session or helper takes it`,
@@ -1298,8 +1343,8 @@ export class Todos {
     this.run(
       q
         .insertInto('taskHands')
-        .values({ taskId, helper })
-        .onConflict((c) => c.column('taskId').doUpdateSet({ helper })),
+        .values({ taskId, helper, orchestrator })
+        .onConflict((c) => c.column('taskId').doUpdateSet({ helper, orchestrator })),
     )
   }
 
@@ -1436,8 +1481,10 @@ export class Todos {
   // --new, a long context) carries on with its tasks and decisions; the helpers' too, whose notices
   // it takes while they are off. For a helper, the project's tasks whose helper has its name
   // (helperOf), so a new session of the name carries on with them the same way; for an
-  // orchestrator's helper, so, the tasks in no project whose helper has its name (noProjectWork).
-  // Otherwise, a task the session added. rootSession keeps who added a task either way.
+  // orchestrator's helper, so, the tasks in no project whose helper has its name (noProjectWork),
+  // and none of a project. For an orchestrator, what it added, and what came back to it of its
+  // helpers' work: handed back, or left by a helper that went. Otherwise, a task the session added.
+  // rootSession keeps who added a task either way.
   isMine(session: string, task: Task): boolean {
     const project = this.projectOf(task)
     const place = this.sessionPlace(session)
@@ -1447,9 +1494,14 @@ export class Todos {
         place.session.role !== 'helper' || this.helperOf(task, project)?.name === place.session.name
       )
     }
-    const me = place === null && project === null ? this.session(session) : null
+    const me = place === null ? this.session(session) : null
     if (me?.role === 'helper' && typeof this.helps(me.id) === 'string') {
-      return this.noProjectWork(task)?.helper === me.name
+      return project === null && this.noProjectWork(task)?.helper === me.name
+    }
+    if (project === null && me?.role === 'orchestrator' && task.rootSession !== session) {
+      const root = task.rootSession === null ? null : this.session(task.rootSession)
+      const work = root !== null && root.role !== 'orchestrator' ? this.noProjectWork(task) : null
+      return work?.orchestrator === me.name && work.helper === null
     }
     return task.rootSession === session
   }
@@ -1674,11 +1726,13 @@ export const helpsText = (helps: number | string): string =>
 // the project, so an old one goes on after a retitle; `namesProject`: it reads as a project, which
 // nod open looks for first; `inCharge`: the projects in the charge of an orchestrator of the name;
 // `orchestrator`: for an orchestrator's helper, the role of the latest session of that
-// orchestrator's name. A name its seat already goes by stays usable, whatever project took that
-// title since. Another named role refuses it, and a helper of another project or orchestrator; but
-// an orchestrator's latest session may become another orchestrator's helper by its name, its older
-// sessions staying as they were, once no project is in its charge, so its talk with a project does
-// not go to a helper.
+// orchestrator's name; `leaving`: for an orchestrator's helper, the orchestrator name the session
+// asking stands for (the latest of it) and would leave for another name, with the projects in its
+// charge. A name its seat already goes by stays usable, whatever project took that title since,
+// or whatever became of its orchestrator. Another named role refuses it, and a helper of another
+// project or orchestrator; but an orchestrator's latest session may become another orchestrator's
+// helper by its name, its older sessions staying as they were. Not while a project is in its charge,
+// by that name or the one it leaves, so its talk with a project does not go to a helper.
 export function nameRefusal(
   want: Seat,
   seen: {
@@ -1686,20 +1740,27 @@ export function nameRefusal(
     others: Seat[]
     namesProject: boolean
     inCharge: number[]
+    leaving?: { name: string; inCharge: number[] } | null
     orchestrator: SessionRole | null
   },
 ): string | null {
   const { name, helps } = want
+  const charged = (who: string, projects: number[], to: string): string => {
+    const ps = projects.map((p) => `p${p}`)
+    return `${who} is the orchestrator in charge of ${ps.join(', ')}; put ${to} in charge of each first: nod project set ${ps[0]} --orchestrator ${to}`
+  }
+  if (typeof helps === 'string' && seen.leaving && seen.leaving.inCharge.length > 0) {
+    return charged(seen.leaving.name, seen.leaving.inCharge, helps)
+  }
+  if (seen.latest?.role === want.role && seen.latest.helps === helps) return null
   if (typeof helps === 'string') {
     if (seen.orchestrator !== 'orchestrator') return `no orchestrator session is named ${helps}`
     if (helps === name) return `${name} cannot help itself; give the helper another name`
   }
-  if (seen.latest?.role === want.role && seen.latest.helps === helps) return null
   if (seen.namesProject)
     return `${name} names a project, which nod open opens first; give another name`
   if (typeof helps === 'string' && seen.inCharge.length > 0) {
-    const ps = seen.inCharge.map((p) => `p${p}`)
-    return `${name} is the orchestrator in charge of ${ps.join(', ')}; put ${helps} in charge of each first: nod project set ${ps[0]} --orchestrator ${helps}`
+    return charged(name, seen.inCharge, helps)
   }
   const becomes =
     typeof helps === 'string' && seen.latest?.asking === true && seen.latest.role === 'orchestrator'
@@ -1715,16 +1776,22 @@ export function nameRefusal(
 // Whose work a task in no project is (Todos.noProjectWork), from the latest sessions of the name of
 // the session that added it (`adder`; null when that was no orchestrator nor helper) and of the name
 // nod hand last handed it to (`handed`: undefined when it never was, null when handed back to the
-// orchestrator): the orchestrator's the adder is or helps, and as its helper the one handed it
+// orchestrator), and the orchestrator written for it (`kept`: by nod hand, or as a helper left it):
+// that orchestrator's, else the one the adder is or helps; and as its helper the one handed it
 // while that helps the orchestrator still, else the adder when it is that helper, else none. Null
 // for work of no orchestrator, so no session hears of it (Todos.listener).
-export function workOf(adder: Seat | null, handed: Seat | null | undefined): Work | null {
+export function workOf(
+  adder: Seat | null,
+  handed: Seat | null | undefined,
+  kept: string | null = null,
+): Work | null {
   const orchestrator =
-    adder?.role === 'orchestrator'
+    kept ??
+    (adder?.role === 'orchestrator'
       ? adder.name
       : adder?.role === 'helper' && typeof adder.helps === 'string'
         ? adder.helps
-        : null
+        : null)
   if (orchestrator === null) return null
   const helper = handed === undefined ? adder : handed
   const helps = helper?.role === 'helper' && helper.helps === orchestrator

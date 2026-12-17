@@ -436,7 +436,7 @@ test("in a session nod open opened, add hands over its project's work only, show
   expect(fromShell.err).toBe('')
   const looseShell = add(null, 'loose from the shell')
   expect(looseShell.err).toBe(
-    `nod: no session hears of the decisions and ends of n${added(looseShell)}, in no project and handed over by no orchestrator; nod, nod ls and the web screen show them\n`,
+    `nod: no session hears of the decisions and ends of n${added(looseShell)}, in no project and handed over by no orchestrator or helper of one; nod, nod ls and the web screen show them\n`,
   )
   expect(projectOf(added(looseShell))).toBeNull()
 
@@ -1084,6 +1084,27 @@ test("nod session claim <name> --role helper --orchestrator makes an orchestrato
   failed(
     nod(null, 'tell', 'notes', 'hi'),
     "notes is the orchestrator lead's helper, which nod tell does not reach",
+  )
+  // nod add there takes work in no project alone, as the orchestrator's does: after a task that
+  // never starts here, so no worker runs.
+  const never = ledger.add({
+    brief: 'never starts',
+    repo: null,
+    branch: null,
+    checkCmd: null,
+    model: null,
+    after: [],
+    issue: null,
+  })
+  const added = nod(NOTES, 'add', 'file the receipts', '--after', String(never))
+  expect(added).toMatchObject({ code: 0, err: '' })
+  expect(todos.noProjectWork(ledger.get(Number(added.out.trim())))).toEqual({
+    orchestrator: 'lead',
+    helper: 'notes',
+  })
+  failed(
+    nod(NOTES, 'add', 'ship it', '--after', String(never), '--project', `p${p.id}`),
+    "this session is the helper notes, which hands over no project's work",
   )
 }, 30_000)
 

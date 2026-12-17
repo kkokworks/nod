@@ -493,7 +493,7 @@ export function toldHelper(
   const orchestrator = latest?.role === 'helper' ? todos.helps(latest.id) : null
   if (typeof orchestrator === 'string') {
     throw new Error(
-      `${name} is the orchestrator ${orchestrator}'s helper, which ${command} does not reach: ${command} takes n<n>, t<n>, r<n>, p<n> or a project's helper's name`,
+      `${clean(name)} is the orchestrator ${clean(orchestrator)}'s helper, which ${command} does not reach: ${command} takes n<n>, t<n>, r<n>, p<n> or a project's helper's name`,
     )
   }
   if (helps === null) {
