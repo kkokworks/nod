@@ -238,7 +238,7 @@ export function auditLines(a: Audit, days: number): string[] {
       }),
     ],
     [
-      `messages in the outbox over ${span(STALE_OUTBOX_SECS)}, neither sent nor dropped`,
+      `messages in the outbox ${span(STALE_OUTBOX_SECS)} or longer, neither sent nor dropped`,
       a.unsent.flatMap((x) => [
         `o${x.item} waiting ${span(x.waitSecs)}, to ${clean(x.place)}${clean(forWhom(x))}, added by ${who(x.actor)}`,
         `  for: ${clean(x.purpose)}`,

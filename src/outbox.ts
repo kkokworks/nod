@@ -1,10 +1,11 @@
 import type { Database } from 'bun:sqlite'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Compilable, Generated } from 'kysely'
 import { z } from 'zod'
 import { type Ledger, now, queryBuilder, runQuery } from './ledger'
 import type { SessionRole } from './todos'
+import { clean } from './view'
 
 // The outbox: what a session wants sent outside (a messenger post or reply), kept in the ledger
 // until the orchestrator, the one session that sends, has asked the person and sent it, or it is
@@ -132,7 +133,7 @@ export class Outbox {
       if (beside !== null) {
         const o = `o${beside.id}`
         throw new Error(
-          `${o} (${beside.status}) already goes to ${beside.place}${forWhom(beside)}: to follow it on purpose, add this with --after ${o}; to put this in its place, drop it first (nod outbox drop ${o})`,
+          `${o} (${beside.status}) already goes to ${clean(beside.place)}${clean(forWhom(beside))}: to follow it on purpose, add this with --after ${o}; to put this in its place, drop it first (nod outbox drop ${o})`,
         )
       }
       const at = now()
@@ -232,22 +233,36 @@ export function readGuards(home: string): string[] {
     .filter((l) => l.trim() !== '')
 }
 
+// Whole or not at all, so a hook reading it meanwhile sees the old guards or the new.
+// ponytail: no lock; two guard changes at once may lose one, which nod outbox guard then lists.
 export const writeGuards = (home: string, guards: readonly string[]): void => {
   const file = guardsFile(home)
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, guards.map((g) => `${g}\n`).join(''))
+  const next = `${file}.${process.pid}`
+  writeFileSync(next, guards.map((g) => `${g}\n`).join(''))
+  renameSync(next, file)
 }
 
 // A guard that starts with `mcp__` names MCP tools: a regular expression the whole tool name must
 // match (mcp__chat__post_message, mcp__chat__.*). Any other is one a Bash command is matched
-// against, anywhere in it, as grep matches a line. Null for one that is no regular expression.
+// against, anywhere in it, as grep matches a line. Null for one that is no regular expression,
+// alone too: wrapped, `mcp__a)|(.*` would be one, matching every tool.
 export function guardRegExp(guard: string): RegExp | null {
   try {
-    return guard.startsWith('mcp__') ? new RegExp(`^(?:${guard})$`) : new RegExp(guard)
+    const re = new RegExp(guard)
+    return guard.startsWith('mcp__') ? new RegExp(`^(?:${guard})$`) : re
   } catch {
     return null
   }
 }
+
+// What a guard may not match, as it would stop more than sends: a command of nothing (it matches
+// every command), nod's own way to put a message in the outbox, and nod's decide tool.
+const NOT_SENDS = [
+  { tool: 'Bash', input: { command: '' } },
+  { tool: 'Bash', input: { command: "nod outbox add --to x --by y --why 'z' body" } },
+  { tool: 'mcp__nod__decide', input: {} },
+]
 
 // The guard a call of tool `tool` with input `input` matches, as the PreToolUse hook gets them;
 // null for none. A guard that is no regular expression matches nothing.
@@ -278,6 +293,11 @@ export function guardsWith(guards: readonly string[], guard: string): string[] {
   if (guard.trim() === '') throw new Error('empty guard')
   if (/[\r\n]/.test(guard)) throw new Error('a guard takes one line')
   if (guardRegExp(guard) === null) throw new Error(`not a regular expression: ${guard}`)
+  if (NOT_SENDS.some((c) => guardMatch([guard], c.tool, c.input) !== null)) {
+    throw new Error(
+      `${guard} matches more than sends (any command, nod outbox add, or nod's decide tool): give what only a send has`,
+    )
+  }
   return guards.includes(guard) ? [...guards] : [...guards, guard]
 }
 
@@ -291,7 +311,7 @@ export function guardDeny(guard: string, role: SessionRole | null) {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way. Put it in nod's outbox instead: nod outbox add --to '<channel, thread or message link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox. A nod worker cannot reach the outbox: put the draft in your final report instead.`,
+      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread or message link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox. A nod worker cannot reach the outbox: put the draft in your final report instead.`,
     },
   }
 }

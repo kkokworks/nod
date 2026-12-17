@@ -387,7 +387,7 @@ test('nod audit shows the messages the outbox has held unsent a day or more, whe
   expect(auditLines(found, 1)).toEqual([
     `nod audit, the last 1 day (since ${SINCE})`,
     '',
-    'messages in the outbox over 1d0h, neither sent nor dropped:',
+    'messages in the outbox 1d0h or longer, neither sent nor dropped:',
     '  o1 waiting 1d0h, to https://chat.example.com/archives/C1/p1 for U1, U2, added by claude:aaaa1111',
     '    for: reply 1 [2J',
     '  o4 waiting 1d6h, to https://chat.example.com/archives/C1/p4, added by claude:aaaa1111',

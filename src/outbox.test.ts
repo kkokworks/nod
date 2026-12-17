@@ -188,18 +188,29 @@ test("the guard stops a matching call in every session but an orchestrator's, a 
     expect(why).toContain('"chat-script post"')
     expect(why).toContain('nod outbox add --to ')
     expect(why).toContain('Even if the person approved it in this session, it goes to the outbox')
+    expect(why).toContain('nor take the orchestrator role for it (nod session claim)')
     expect(why).toContain(role === null ? 'nod knows by no role' : `a ${role} session`)
   }
 })
 
-test('a guard is added once, on one line, and only as a regular expression', () => {
+test('a guard is added once, on one line, only as a regular expression, and never one that stops more than sends', () => {
   expect(guardsWith([], 'chat-script post')).toEqual(['chat-script post'])
-  expect(guardsWith(['a'], 'a')).toEqual(['a'])
-  expect(guardsWith(['a'], 'mcp__chat__post.*')).toEqual(['a', 'mcp__chat__post.*'])
+  expect(guardsWith(['chat-script'], 'chat-script')).toEqual(['chat-script'])
+  expect(guardsWith(['chat-script'], 'mcp__chat__post.*')).toEqual([
+    'chat-script',
+    'mcp__chat__post.*',
+  ])
   expect(() => guardsWith([], ' ')).toThrow('empty guard')
   expect(() => guardsWith([], 'a\nb')).toThrow('one line')
   expect(() => guardsWith([], 'post(')).toThrow('not a regular expression: post(')
   expect(() => guardsWith([], 'mcp__chat__(')).toThrow('not a regular expression')
+  // Unbalanced alone, though wrapped it would read as one matching every tool.
+  expect(() => guardsWith([], 'mcp__a)|(.*')).toThrow('not a regular expression')
+  expect(guardMatch(['mcp__a)|(.*'], 'mcp__chat__read', {})).toBeNull()
+  // Any command, nod's own way into the outbox, or nod's decide tool.
+  for (const broad of ['.*', 'x*', '|', '^', 'outbox add', 'nod', 'mcp__.*', 'mcp__nod__.*']) {
+    expect(() => guardsWith([], broad)).toThrow('matches more than sends')
+  }
 })
 
 // The environment of a shell, or of a Claude session `session`, or of a worker, for home `home`:
@@ -356,6 +367,10 @@ test('nod outbox takes a message from any session with where it came from, refus
   expect(
     nod(null, ['outbox', 'sent', 'o1', `${THREAD}#1`], { more: { NOD_TASK: '7' } }).err,
   ).toContain('only the orchestrator sends')
+  // NOD_ACTOR makes no Claude session a shell.
+  expect(
+    nod(PROJECT, ['outbox', 'sent', 'o1', `${THREAD}#1`], { more: { NOD_ACTOR: 'x' } }).err,
+  ).toContain('only the orchestrator sends')
   const sent = nod(ORCHESTRATOR, ['outbox', 'sent', 'o1', `${THREAD}#1`])
   expect(sent.out).toContain(`  sent by claude:f3a1c2d4 `)
   expect(sent.out).toContain(`: ${THREAD}#1\n`)
@@ -363,7 +378,9 @@ test('nod outbox takes a message from any session with where it came from, refus
     '  dropped by human ',
   )
   expect(nod(null, ['outbox', 'drop', 'o2']).err).toContain('o2 is dropped already')
-  expect(nod(null, ['outbox', 'sent', '2']).code).toBe(1)
+  expect(nod(null, ['outbox', 'sent', '2', `${THREAD}#2`]).err).toContain(
+    'not a message in the outbox: 2 (write o<n>)',
+  )
   expect(nod(null, ['outbox']).out).toBe('nothing waits in the outbox\n')
   const json = nod(null, ['outbox', '--all', '--json'])
     .out.trim()
@@ -393,6 +410,7 @@ test('nod outbox guard keeps a pattern a line in nod home; a Claude session only
     'a worker cannot change the outbox guard',
   )
   expect(nod(null, ['outbox', 'guard', 'add', 'post(']).err).toContain('not a regular expression')
+  expect(nod(PROJECT, ['outbox', 'guard', 'add', '.*']).err).toContain('matches more than sends')
   expect(nod(null, ['outbox', 'guard', 'rm', 'nope']).err).toContain('no outbox guard nope')
   expect(nod(null, ['outbox', 'guard', 'rm', 'chat-script post']).out).toBe(
     'mcp__chat__post.*  (MCP tools)\n',

@@ -246,7 +246,7 @@ const REF_NAMES = {
   r: 'retrospective',
   n: 'task',
   d: 'decision',
-  o: 'outbox message',
+  o: 'message in the outbox',
 } as const
 
 // `t12` for a todo, `p3` for a project, `r2` for a retrospective, `n5` for a task, `d7` for a

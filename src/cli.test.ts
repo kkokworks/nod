@@ -2033,7 +2033,7 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
   expect(text).toContain(`  d${open.d} question n${open.taskId} open 0m: Go on?\n`)
   expect(text).toContain(`  n${open.taskId} cancelled by human: question task\n`)
   expect(text).toEndWith(
-    `messages in the outbox over 1d0h, neither sent nor dropped:\n  o${stale.id} waiting 1d1h, to https://chat.example.com/archives/C1/p1 for U1, U2, added by claude:aaaa1111\n    for: answer the question in the thread\n`,
+    `messages in the outbox 1d0h or longer, neither sent nor dropped:\n  o${stale.id} waiting 1d1h, to https://chat.example.com/archives/C1/p1 for U1, U2, added by claude:aaaa1111\n    for: answer the question in the thread\n`,
   )
   const json = JSON.parse(out('--json'))
   expect(Object.keys(json)).toEqual([

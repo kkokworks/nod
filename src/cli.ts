@@ -377,8 +377,10 @@ const USAGE = `usage:
                                    such a call in every session but an orchestrator's (a project's,
                                    a helper's, a relay's, a worker's, one nod does not know), with
                                    how to put it in the outbox instead. With none, it stops
-                                   nothing. A Claude session can add one but not take one away; a
-                                   worker can do neither
+                                   nothing. One that matches any command (it matches empty
+                                   text), nod outbox add or nod's decide tool is refused. A Claude
+                                   session can add one but not take one away; a worker can do
+                                   neither
   nod ls [--all] [--mine] [--plain | --json]
                                    tasks not yet collected by gc (--all: every task; --mine: only
                                    this Claude session's: those it added, or, in a session nod
@@ -1121,9 +1123,10 @@ async function outboxCommand([sub, ...args]: string[]): Promise<void> {
       return
     }
     // Only the orchestrator sends, so a session that is not one, a worker too, marks nothing sent.
-    const session = sessionFromEnv()
-    const role = session === null ? null : (new Todos(ledger).session(session)?.role ?? null)
-    if (process.env.NOD_TASK !== undefined || (session !== null && role !== 'orchestrator')) {
+    // By CLAUDECODE, as nod outbox guard rm goes: NOD_ACTOR makes no Claude session a shell here.
+    const session = process.env.CLAUDE_CODE_SESSION_ID
+    const role = session ? (new Todos(ledger).session(session)?.role ?? null) : null
+    if (process.env.NOD_TASK !== undefined || (process.env.CLAUDECODE && role !== 'orchestrator')) {
       throw new Error(
         'only the orchestrator sends, so only its session, or you from a shell, marks a message sent',
       )
