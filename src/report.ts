@@ -136,16 +136,21 @@ export function parseTells(text: string): { tells: Tell[] } | { error: string } 
 // The `Decided: <what> — <why>` lines of a report: what its worker chose itself instead of asking
 // (WORKER_PROMPT in worker.ts), which nod audit shows. Not `NOD:` lines: nod acts on none of them,
 // and a pull request's text keeps them. A list's mark may come before one, and ticks or emphasis
-// around it as around a `NOD:` line; one in code the text keeps whole is a quote of the form, not
-// a choice.
+// around it as around a `NOD:` line, or bold closing before its colon. Not a choice: one in code the
+// text keeps whole, or opening with `Decided:` in ticks of its own, which quote the form, and one
+// that says there was none.
 export function decidedLines(report: string): string[] {
   const lines = report.split('\n')
   const code = keptCode(lines)
   return lines.flatMap((line, i) => {
-    const item = line.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '')
-    const said = code[i] ? null : marked(item, /^([`*]*)Decided:/, 'Decided:')
+    const item = line
+      .trim()
+      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+      .replace(/^(\*+)Decided\1:/, 'Decided:')
+    const quoted = /^`+Decided:`/.test(item)
+    const said = code[i] || quoted ? null : marked(item, /^([`*]*)Decided:/, 'Decided:')
     const what = said?.slice('Decided:'.length).trim()
-    return what === undefined || what === '' ? [] : [what]
+    return what === undefined || /^\(?(none|nothing|n\/a)?\)?\.?$/i.test(what) ? [] : [what]
   })
 }
 

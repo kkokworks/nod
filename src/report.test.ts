@@ -118,6 +118,13 @@ it('a report says what its worker decided itself in Decided: lines, not in code,
     '`Decided: in ticks`',
     '1. Decided: numbered',
     '2) *Decided:* numbered **again**',
+    '- **Decided**: bold closing before the colon',
+    '`Decided:` lines quote the form',
+    'Decided: none',
+    'Decided: (none)',
+    '- Decided: Nothing.',
+    'Decided: n/a',
+    'Decided: none of the three ways worked, so the fourth',
     '```',
     'Decided: <what you chose> — <why>',
     '```',
@@ -133,6 +140,8 @@ it('a report says what its worker decided itself in Decided: lines, not in code,
     'in ticks',
     'numbered',
     'numbered **again**',
+    'bold closing before the colon',
+    'none of the three ways worked, so the fourth',
   ])
   // nod reads the rest of the report as before, and a pull request's text keeps the lines.
   expect(parseReport(report)).toEqual({ status: 'done', text: 'shipped' })
@@ -148,6 +157,8 @@ it('a report says what its worker decided itself in Decided: lines, not in code,
   expect(decidedLines(`-${' '.repeat(100_000)}x`)).toEqual([])
   expect(decidedLines(`${'1'.repeat(100_000)}x`)).toEqual([])
   expect(decidedLines(`${'*'.repeat(100_000)}Decided: x`)).toEqual(['x'])
+  expect(decidedLines(`${'*'.repeat(100_000)}Decided${'*'.repeat(99_999)}: x`)).toEqual([])
+  expect(decidedLines(`${'`'.repeat(100_000)}x`)).toEqual([])
 })
 
 it('a decision shows a long report from its start, then where all of it is and its report line', () => {

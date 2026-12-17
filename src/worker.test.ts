@@ -1651,6 +1651,7 @@ it('a repo worker is told to have a subagent review its branch from where it sta
     .split('\n')
     .find((l) => l.startsWith('Decided:'))
   expect(example).toBe('Decided: <what you chose> — <why>')
+  expect(every).toContain('keeping "Decided:" in English (no line if you made none):')
   expect(decidedLines(example ?? '')).toEqual(['<what you chose> — <why>'])
   expect(parseReport(example ?? '')).toBeNull()
   expect(every).toContain('NOD: tell n<task> <message, on one line>')

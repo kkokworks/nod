@@ -135,7 +135,7 @@ undo, when what you recommend goes against the task's words, about any personal 
 matter (one outside the task too), about a person's taste or wording, and about what the task says
 to ask about. What the task says you may decide or must ask about comes before these defaults. For
 each choice you made without asking, add a line above that last line, keeping "Decided:" in
-English:
+English (no line if you made none):
 Decided: <what you chose> — <why>
 A human answers questions later in this same conversation, and of a long final message sees only the
 start at first. So to ask one, put what they decide on its first line, in one sentence, then the
