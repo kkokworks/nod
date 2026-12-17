@@ -10,6 +10,15 @@ export type TaskRow = {
 
 export type HelperRow = { name: string; isLive: boolean }
 
+// 오케스트레이터의 보조. tasks 는 그 보조 몫의 끝나지 않은 작업(프로젝트 없는 일)의 상태.
+export type OrchestratorHelperRow = HelperRow & { tasks: string[] }
+
+// 이 보드를 띄운 오케스트레이터 세션과 그 보조(이름 순).
+export type OrchestratorRow = { name: string; isLive: boolean; helpers: OrchestratorHelperRow[] }
+
+// 릴레이: 이름마다 최신 세션 하나.
+export type RelayRow = { name: string; isLive: boolean }
+
 export type ProjectRow = {
   id: number
   title: string
@@ -42,6 +51,10 @@ export type Snapshot = {
   decisions: number
   overdue: DueRow[]
   projects: ProjectRow[]
+  // 이 보드를 띄운 세션이 장부에서 오케스트레이터일 때 그 세션, 아니면 null.
+  orchestrator: OrchestratorRow | null
+  // 꺼진 것부터, 같은 쪽은 이름 순.
+  relays: RelayRow[]
   recent: RecentRow[]
 }
 
