@@ -1072,9 +1072,15 @@ test('each default plugin splits its pane, the new one on the right; a line of a
 test('nod splits the pane a session shows in by its plugin’s split command; else it says why', () => {
   const home = '/nod-home'
   const file = join(home, 'screens.json')
-  const splits: ScreenPlugin = { name: 'a', env: 'A_PANE', command: ['a'], split: ['a', '{}'] }
+  const splits: ScreenPlugin = {
+    name: 'a',
+    env: 'A_PANE',
+    command: ['a'],
+    split: ['a', '{}', '--run={command}'],
+  }
   const none: ScreenPlugin = { name: 'b', env: 'B_PANE', command: ['b'], split: [] }
-  const plugins = [splits, none, { name: 'c', env: 'C_PANE', command: ['c'] }]
+  const blind: ScreenPlugin = { name: 'd', env: 'D_PANE', command: ['d'], split: ['d', '{}'] }
+  const plugins = [splits, none, { name: 'c', env: 'C_PANE', command: ['c'] }, blind]
   const at = (plugin: string) => ({ plugin, value: 'p1', env: { X: 'y' } })
   expect(splitTarget(home, plugins, at('a'))).toEqual(at('a'))
   expect(splitTarget(home, plugins, null)).toBe('nod recorded no screen of it')
@@ -1089,6 +1095,10 @@ test('nod splits the pane a session shows in by its plugin’s split command; el
       `the screen plugin ${name} has no split command: add one to ${file} (README)`,
     )
   }
+  // A split whose new pane would not run the line.
+  expect(splitTarget(home, plugins, at('d'))).toBe(
+    `the screen plugin d's split command has no {command}, where the new pane's line goes: add it in ${file} (README)`,
+  )
 })
 
 test('the line a split pane runs is nod’s words by this nod, in the folder, with the PATH, home and account; each word whole in sh', () => {

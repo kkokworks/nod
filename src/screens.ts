@@ -217,7 +217,8 @@ function pluginAt(plugins: ScreenPlugin[], at: At): ScreenPlugin {
 
 // A command's words with the pane's value in place of each `{}` inside them, and each of `named` in
 // place of its mark (`{text}`, `{command}`), a mark not given left as it is; in one pass, so a mark
-// inside what goes in is none, nor one of an object's own (`{constructor}`). A function, so a `// inside what goes in is none. A function, so a `$&` or `$$` in it is no replacement pattern.`
+// inside what goes in is none, nor one of an object's own (`{constructor}`). A function, so a `// inside what goes in is none, nor one of an object's own (`{constructor}`). A function, so a `// inside what goes in is none. A function, so a `$&` or `$$` in it is no replacement pattern.`
+// or `$` in it is no replacement pattern.`
 // or `$` in it is no replacement pattern.
 const filled = (words: string[], value: string, named: Record<string, string> = {}): string[] =>
   words.map((word) =>
@@ -318,12 +319,12 @@ export async function typeInto(
 }
 
 // How long a split command may take: Orca waits up to 30 s for the new pane before it says the pane
-// may still open (its code).
-const SPLIT_TIMEOUT_MS = 60_000
+// may still open, and its CLI up to 60 s for an answer (its code), which comes first.
+const SPLIT_TIMEOUT_MS = 90_000
 
 // The pane to split for `screen`, where a session shows, by `plugins`; else why not: nod has no
 // screen of it, none of the plugins' variables was set there, its plugin is not set now, or that has
-// no split command.
+// no split command, or one with no `{command}`, whose new pane would not run the line.
 export function splitTarget(
   home: string,
   plugins: ScreenPlugin[],
@@ -338,6 +339,9 @@ export function splitTarget(
   if (plugin === undefined) return `the screen plugin ${screen.plugin} it shows by is not set now`
   if ((plugin.split ?? []).length === 0) {
     return `the screen plugin ${plugin.name} has no split command: add one to ${file} (README)`
+  }
+  if (!plugin.split?.some((word) => word.includes('{command}'))) {
+    return `the screen plugin ${plugin.name}'s split command has no {command}, where the new pane's line goes: add it in ${file} (README)`
   }
   return screen
 }
@@ -443,7 +447,7 @@ export async function openHelpersBeside(
       await splitPane(plugins, target, openLine(nod, args, cwd, home, env))
     } catch (error) {
       console.error(
-        `nod: the helper ${clean(name)} opens in no pane beside this one (${message(error)}): nod open ${helperOpens(name, orchestrator)} in another terminal opens it`,
+        `nod: the helper ${clean(name)} opens in no pane beside this one (${message(error)}): unless a pane of it opened, nod open ${helperOpens(name, orchestrator)} in another terminal opens it`,
       )
     }
   }

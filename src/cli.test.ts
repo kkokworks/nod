@@ -2868,7 +2868,7 @@ test('nod open <orchestrator> opens its helpers no Claude Code runs in panes spl
   todos.setSocket('key-docs', socket('docs'))
   const lead = `${here} | --resume key-lead --name lead --append-system-prompt\n`
   const notesOpens =
-    "nod open 'notes' --role helper --orchestrator 'lead' in another terminal opens it"
+    "unless a pane of it opened, nod open 'notes' --role helper --orchestrator 'lead' in another terminal opens it"
 
   // notes in a pane split from this one, docs not again, then the orchestrator here.
   expect(nod('pane 1', 'open', 'lead')).toEqual({ code: 0, out: lead, err: '' })
@@ -2969,7 +2969,7 @@ test('nod open <orchestrator> opens its helpers no Claude Code runs in panes spl
   // An orchestrator's pane nod cannot split: what opens the helper elsewhere.
   todos.setSocket('key-lead', socket('lead-2'), undefined, JSON.stringify({ looked: ['A_PANE'] }))
   refused(
-    `could not split the pane of the orchestrator lead (none of the screen plugins' variables (A_PANE) was set where it shows: add its terminal's plugin to ${join(home, 'screens.json')} (README)): nod open 'notes' --role helper --orchestrator 'lead' in another terminal opens the helper`,
+    `could not split the pane of the orchestrator lead (none of the screen plugins' variables (A_PANE) was set where it shows: add its terminal's plugin to ${join(home, 'screens.json')} (README)): unless a pane of it opened, nod open 'notes' --role helper --orchestrator 'lead' in another terminal opens the helper`,
     'notes',
     '--split',
   )

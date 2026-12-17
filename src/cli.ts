@@ -285,7 +285,7 @@ const USAGE = `usage:
                                    go together. nod project <project> shows the helpers of the
                                    orchestrator in charge under it, with their descriptions
   nod open <name> --role helper --orchestrator <name> --split [--new] [--description <text>]
-  nod open <name> --split          the same, in a pane split from the one the orchestrator runs in,
+  nod open <name> --split [--new]  the same, in a pane split from the one the orchestrator runs in,
                                    as nod recorded it, and nod ends: from the orchestrator's
                                    session, a helper it adds shows in its tab. Refused while no
                                    Claude Code runs the orchestrator or one runs the helper
@@ -1797,7 +1797,7 @@ async function open(args: string[]): Promise<void> {
       await openBeside(home, beside.orchestrator, beside.args, process.cwd(), nod)
     } catch (error) {
       throw new Error(
-        `could not split the pane of the orchestrator ${clean(lead)} (${message(error)}): nod open ${beside.opens} in another terminal opens the helper`,
+        `could not split the pane of the orchestrator ${clean(lead)} (${message(error)}): unless a pane of it opened, nod open ${beside.opens} in another terminal opens the helper`,
       )
     }
     console.log(
@@ -1818,7 +1818,12 @@ async function open(args: string[]): Promise<void> {
   )
   if (orchestrator !== undefined) {
     const gone = (helper: Session) => helperGone(config, helper, orchestrator)
-    await openHelpersBeside(home, todos, orchestrator, cwd, nod, gone)
+    // Nothing of its helpers keeps the orchestrator from opening: a transcript nod cannot read, say.
+    await openHelpersBeside(home, todos, orchestrator, cwd, nod, gone).catch((error) =>
+      console.error(
+        `nod: could not open the helpers of ${clean(orchestrator)} beside this one: ${message(error)}`,
+      ),
+    )
   }
   warnSetupDrift(config)
   const env = { ...process.env }
