@@ -2314,12 +2314,43 @@ const copyOf = (copied: string[], self: string): string =>
     .map((row) => JSON.stringify(row))
     .join('\n')
 
-test('rowSessions reads the ID each row of a transcript says, not one a message quotes, nor a row cut off', () => {
+// The same as a copy whose rows all say `self`, each copied one with the ID it had in forkedFrom, and
+// its own quotes a row.
+const forkOf = (copied: string[], self: string): string =>
+  [
+    ...copied.map((id, i) => ({
+      type: 'user',
+      sessionId: self,
+      forkedFrom: { sessionId: id, messageUuid: `m${i}` },
+      message: { role: 'user', content: 'hi' },
+    })),
+    {
+      type: 'user',
+      sessionId: self,
+      message: { role: 'user', content: `"forkedFrom":{"sessionId":"${C}"}` },
+    },
+  ]
+    .map((row) => JSON.stringify(row))
+    .join('\n')
+
+const COPIES = [
+  ['rows keeping their IDs', copyOf],
+  ['rows saying forkedFrom', forkOf],
+] as const
+
+test('rowSessions reads the ID each row of a transcript says and the one its forkedFrom says, not one a message quotes, nor a row cut off', () => {
   expect([...rowSessions(`${copyOf([A, A, B], D)}\n{"type":"user","sessionId":"${C}"`)]).toEqual([
     A,
     B,
     D,
   ])
+  expect([...rowSessions(forkOf([A, A, B], D))]).toEqual([A, D, B])
+  const rows = [
+    { type: 'user', sessionId: D, forkedFrom: null },
+    { type: 'user', sessionId: D, forkedFrom: C },
+    { type: 'user', sessionId: D, data: { forkedFrom: { sessionId: C } } },
+  ]
+  expect([...rowSessions(rows.map((row) => JSON.stringify(row)).join('\n'))]).toEqual([D])
   expect([...rowSessions('')]).toEqual([])
 })
 
@@ -2348,108 +2379,122 @@ test('forkedFrom takes the latest session of the one place a copy holds sessions
   expect(from([A, older], [B, { ...p1, place: 'north' }])).toBeNull()
 })
 
-test('a session nod open opened that Claude Code goes on in under a new ID as a copy takes its place as it starts, in the folder it was opened in, a copy of the copy too, and hears what waited', async () => {
-  const { home, ledger, todos, p, task, sent, send } = setup()
-  const start = async (session: string, socket: string, transcript?: string) => {
-    const transcript_path = transcript === undefined ? undefined : join(home, `${session}.jsonl`)
-    if (transcript_path !== undefined) writeFileSync(transcript_path, transcript ?? '')
-    await onInbox(
-      ledger,
-      { session_id: session, hook_event_name: 'SessionStart', transcript_path },
+test.each(COPIES)(
+  'a session nod open opened that Claude Code goes on in under a new ID as a copy takes its place as it starts, in the folder it was opened in, a copy of the copy too, and hears what waited (%s)',
+  async (_, copy) => {
+    const { home, ledger, todos, p, task, sent, send } = setup()
+    const start = async (session: string, socket: string, transcript?: string) => {
+      const transcript_path = transcript === undefined ? undefined : join(home, `${session}.jsonl`)
+      if (transcript_path !== undefined) writeFileSync(transcript_path, transcript ?? '')
+      await onInbox(
+        ledger,
+        { session_id: session, hook_event_name: 'SessionStart', transcript_path },
+        socket,
+        send,
+      )
+    }
+    // Claude Code names its socket after its pid: this process runs, as the one A ran in does.
+    const socket = join(tmp.make('nod-inbox-copy-'), `${process.pid}.sock`)
+    writeFileSync(socket, '')
+    todos.addSession(p.id, A, '/work/one')
+    await start(A, socket)
+    // An account switch: the same Claude Code goes on under B at the socket A had.
+    await start(B, socket, copy([A], B))
+    expect(todos.latestSession(p.id)).toMatchObject({
+      sessionKey: B,
+      role: 'project',
+      cwd: '/work/one',
       socket,
-      send,
-    )
-  }
-  // Claude Code names its socket after its pid: this process runs, as the one A ran in does.
-  const socket = join(tmp.make('nod-inbox-copy-'), `${process.pid}.sock`)
-  writeFileSync(socket, '')
-  todos.addSession(p.id, A, '/work/one')
-  await start(A, socket)
-  // An account switch: the same Claude Code goes on under B at the socket A had.
-  await start(B, socket, copyOf([A], B))
-  expect(todos.latestSession(p.id)).toMatchObject({
-    sessionKey: B,
-    role: 'project',
-    cwd: '/work/one',
-    socket,
-  })
-  expect(todos.session(A)?.socket).toBeNull()
-  ledger.succeed(task('Ship it'))
-  await sendNotices(ledger, send)
-  expect(sent.map((s) => [s.socket, s.session_id])).toEqual([[socket, B]])
+    })
+    expect(todos.session(A)?.socket).toBeNull()
+    ledger.succeed(task('Ship it'))
+    await sendNotices(ledger, send)
+    expect(sent.map((s) => [s.socket, s.session_id])).toEqual([[socket, B]])
 
-  // It ends; what comes waits, and the copy of the copy, started anew, takes the place from B.
-  await onInbox(ledger, { session_id: B, hook_event_name: 'SessionEnd' }, socket, send)
-  ledger.succeed(task('Ship it again'))
-  await sendNotices(ledger, send)
-  expect(sent).toHaveLength(1)
-  await start(D, '/socks/d', copyOf([A, B], D))
-  expect(todos.latestSession(p.id)).toMatchObject({ sessionKey: D, cwd: '/work/one' })
-  expect(sent.map((s) => [s.socket, s.session_id])).toEqual([
-    [socket, B],
-    ['/socks/d', D],
-  ])
-})
+    // It ends; what comes waits, and the copy of the copy, started anew, takes the place from B.
+    await onInbox(ledger, { session_id: B, hook_event_name: 'SessionEnd' }, socket, send)
+    ledger.succeed(task('Ship it again'))
+    await sendNotices(ledger, send)
+    expect(sent).toHaveLength(1)
+    await start(D, '/socks/d', copy([A, B], D))
+    expect(todos.latestSession(p.id)).toMatchObject({ sessionKey: D, cwd: '/work/one' })
+    expect(sent.map((s) => [s.socket, s.session_id])).toEqual([
+      [socket, B],
+      ['/socks/d', D],
+    ])
+  },
+)
 
-test('a copy of a helper or of a role of no project takes that place, its name and project with it', async () => {
-  const { home, ledger, todos, p, send } = setup()
-  const start = async (session: string, transcript: string) => {
-    const transcript_path = join(home, `${session}.jsonl`)
-    writeFileSync(transcript_path, transcript)
-    await onInbox(
-      ledger,
-      { session_id: session, hook_event_name: 'SessionStart', transcript_path },
-      undefined,
-      send,
-    )
-  }
-  todos.claimSession({ role: 'helper', name: 'review', project: p.id }, A, '/work/one')
-  await start(B, copyOf([A], B))
-  expect(todos.session(B)).toMatchObject({ role: 'helper', name: 'review', cwd: '/work/one' })
-  expect(todos.sessionPlace(B)).toMatchObject({ project: { id: p.id }, latest: true })
-  todos.addSession({ role: 'orchestrator', name: 'north' }, C, '/work/two')
-  await start(D, copyOf([C], D))
-  expect(todos.session(D)).toMatchObject({ role: 'orchestrator', name: 'north', cwd: '/work/two' })
-  expect(todos.latestNamed('north')?.sessionKey).toBe(D)
-})
+test.each(COPIES)(
+  'a copy of a helper or of a role of no project takes that place, its name and project with it (%s)',
+  async (_, copy) => {
+    const { home, ledger, todos, p, send } = setup()
+    const start = async (session: string, transcript: string) => {
+      const transcript_path = join(home, `${session}.jsonl`)
+      writeFileSync(transcript_path, transcript)
+      await onInbox(
+        ledger,
+        { session_id: session, hook_event_name: 'SessionStart', transcript_path },
+        undefined,
+        send,
+      )
+    }
+    todos.claimSession({ role: 'helper', name: 'review', project: p.id }, A, '/work/one')
+    await start(B, copy([A], B))
+    expect(todos.session(B)).toMatchObject({ role: 'helper', name: 'review', cwd: '/work/one' })
+    expect(todos.sessionPlace(B)).toMatchObject({ project: { id: p.id }, latest: true })
+    todos.addSession({ role: 'orchestrator', name: 'north' }, C, '/work/two')
+    await start(D, copy([C], D))
+    expect(todos.session(D)).toMatchObject({
+      role: 'orchestrator',
+      name: 'north',
+      cwd: '/work/two',
+    })
+    expect(todos.latestNamed('north')?.sessionKey).toBe(D)
+  },
+)
 
-test('a starting session takes no place while the session it copied runs on in another Claude Code, when its transcript holds sessions of two places or of a place a newer one holds, nor before it is written', async () => {
-  const { home, ledger, todos, p, q, send } = setup()
-  const E = 'eeee5555-0000-4000-8000-00000000000e'
-  const start = async (session: string, socket: string, transcript: string | null) => {
-    const transcript_path = join(home, `${session}.jsonl`)
-    if (transcript !== null) writeFileSync(transcript_path, transcript)
-    await onInbox(
-      ledger,
-      { session_id: session, hook_event_name: 'SessionStart', transcript_path },
-      socket,
-      send,
-    )
-    return todos.session(session)
-  }
-  // A person forked p1's session to run both: its socket is there.
-  const running = join(tmp.make('nod-inbox-forked-'), 'a.sock')
-  writeFileSync(running, '')
-  todos.addSession(p.id, A, '/work/one')
-  todos.setSocket(A, running)
-  expect(await start(B, '/socks/b', copyOf([A], B))).toBeNull()
-  expect(todos.latestSession(p.id)).toMatchObject({ sessionKey: A, socket: running })
-  // Once that one ended, the copy takes the place as it starts again.
-  rmSync(running)
-  expect(await start(B, '/socks/b', copyOf([A], B))).toMatchObject({ role: 'project' })
-  expect(todos.latestSession(p.id)).toMatchObject({ sessionKey: B, socket: '/socks/b' })
+test.each(COPIES)(
+  'a starting session takes no place while the session it copied runs on in another Claude Code, when its transcript holds sessions of two places or of a place a newer one holds, nor before it is written (%s)',
+  async (_, copy) => {
+    const { home, ledger, todos, p, q, send } = setup()
+    const E = 'eeee5555-0000-4000-8000-00000000000e'
+    const start = async (session: string, socket: string, transcript: string | null) => {
+      const transcript_path = join(home, `${session}.jsonl`)
+      if (transcript !== null) writeFileSync(transcript_path, transcript)
+      await onInbox(
+        ledger,
+        { session_id: session, hook_event_name: 'SessionStart', transcript_path },
+        socket,
+        send,
+      )
+      return todos.session(session)
+    }
+    // A person forked p1's session to run both (claude --resume --fork-session in another terminal):
+    // its socket is there.
+    const running = join(tmp.make('nod-inbox-forked-'), 'a.sock')
+    writeFileSync(running, '')
+    todos.addSession(p.id, A, '/work/one')
+    todos.setSocket(A, running)
+    expect(await start(B, '/socks/b', copy([A], B))).toBeNull()
+    expect(todos.latestSession(p.id)).toMatchObject({ sessionKey: A, socket: running })
+    // Once that one ended, the copy takes the place as it starts again.
+    rmSync(running)
+    expect(await start(B, '/socks/b', copy([A], B))).toMatchObject({ role: 'project' })
+    expect(todos.latestSession(p.id)).toMatchObject({ sessionKey: B, socket: '/socks/b' })
 
-  // Rows of p2's session and of an orchestrator; those of the orchestrator alone give its place.
-  todos.addSession(q.id, C, '/work/two')
-  todos.addSession({ role: 'orchestrator', name: 'north' }, D, '/work/three')
-  expect(await start(E, '/socks/e', copyOf([C, D], E))).toBeNull()
-  expect(await start('key-w', '/socks/w', copyOf([D], 'key-w'))).toMatchObject({ name: 'north' })
+    // Rows of p2's session and of an orchestrator; those of the orchestrator alone give its place.
+    todos.addSession(q.id, C, '/work/two')
+    todos.addSession({ role: 'orchestrator', name: 'north' }, D, '/work/three')
+    expect(await start(E, '/socks/e', copy([C, D], E))).toBeNull()
+    expect(await start('key-w', '/socks/w', copy([D], 'key-w'))).toMatchObject({ name: 'north' })
 
-  // A newer session of p2 holds its place.
-  todos.addSession(q.id, 'key-q2', '/work/two')
-  expect(await start('key-x', '/socks/x', copyOf([C], 'key-x'))).toBeNull()
-  // A /clear, whose transcript holds its own rows alone, and one Claude Code has not written yet.
-  expect(await start('key-y', '/socks/y', copyOf([], 'key-y'))).toBeNull()
-  expect(await start('key-z', '/socks/z', null)).toBeNull()
-  expect(todos.latestSession(q.id)?.sessionKey).toBe('key-q2')
-})
+    // A newer session of p2 holds its place.
+    todos.addSession(q.id, 'key-q2', '/work/two')
+    expect(await start('key-x', '/socks/x', copy([C], 'key-x'))).toBeNull()
+    // A /clear, whose transcript holds its own rows alone, and one Claude Code has not written yet.
+    expect(await start('key-y', '/socks/y', copy([], 'key-y'))).toBeNull()
+    expect(await start('key-z', '/socks/z', null)).toBeNull()
+    expect(todos.latestSession(q.id)?.sessionKey).toBe('key-q2')
+  },
+)

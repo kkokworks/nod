@@ -81,17 +81,19 @@ export async function onInbox(
   await sendNotices(ledger, send)
 }
 
-// The sessions whose rows the transcript `text` (JSONL) holds, by the ID each row says. A
-// conversation Claude Code goes on in under a new ID, as an account switch does (its title then ends
-// in «(Branch)», «(Branch 2)», …), starts its transcript with the rows of the one it went on from,
-// each keeping the ID it had, those that one copied too.
+// The sessions whose rows the transcript `text` (JSONL) holds, by the ID each row says and the one
+// its forkedFrom says. A conversation Claude Code goes on in under a new ID, as an account switch
+// does (its title then ends in «(Branch)», «(Branch 2)», …), starts its transcript with the rows of
+// the one it went on from, those that one copied too: each keeps the ID it had, or says the new one
+// with the one it had in forkedFrom.sessionId.
 export function rowSessions(text: string): Set<string> {
   const ids = new Set<string>()
   for (const line of text.split('\n')) {
-    // Only a row's own key: inside a message's text the quotes are escaped.
+    // Only a row's own keys: inside a message's text the quotes are escaped.
     if (!line.includes('"sessionId":"')) continue
-    const { sessionId } = Object(jsonOrNull(line)) as { sessionId?: unknown }
-    if (typeof sessionId === 'string') ids.add(sessionId)
+    const row = Object(jsonOrNull(line)) as { sessionId?: unknown; forkedFrom?: unknown }
+    const from = (Object(row.forkedFrom) as { sessionId?: unknown }).sessionId
+    for (const id of [from, row.sessionId]) if (typeof id === 'string') ids.add(id)
   }
   return ids
 }
