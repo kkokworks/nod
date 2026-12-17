@@ -44,7 +44,8 @@ const WAITED_MS = 24 * 3_600_000
 export const InboxEvent = z.object({
   session_id: z.string(),
   hook_event_name: z.string(),
-  transcript_path: z.string().optional(),
+  // A value nod cannot read leaves it out, as the rest still says where the session takes messages.
+  transcript_path: z.string().optional().catch(undefined),
 })
 
 // The hooks nod open gives a session (openSettings in settings.ts): as it starts, where it takes

@@ -10,6 +10,7 @@ import { decide, noticeAnswered, WENT_ON } from './decisions'
 import {
   type Copied,
   forkedFrom,
+  InboxEvent,
   notSentLine,
   onCommand,
   onInbox,
@@ -2286,6 +2287,14 @@ test('rowSessions reads the ID each row of a transcript says, not one a message 
   expect([...rowSessions('')]).toEqual([])
 })
 
+test('a SessionStart hook whose transcript_path nod cannot read still says where the session takes messages', () => {
+  const event = { session_id: A, hook_event_name: 'SessionStart' }
+  expect(InboxEvent.parse({ ...event, transcript_path: null })).toEqual(event)
+  expect(InboxEvent.parse({ ...event, transcript_path: '/t.jsonl' }).transcript_path).toBe(
+    '/t.jsonl',
+  )
+})
+
 test('forkedFrom takes the latest session of the one place a copy holds sessions of, unless it runs on in another Claude Code', () => {
   const from = (...known: [string, Copied][]) => forkedFrom(new Map(known))
   const p1: Copied = { place: 'p1', latest: true, runs: false }
@@ -2315,30 +2324,33 @@ test('a session nod open opened that Claude Code goes on in under a new ID as a 
       send,
     )
   }
+  // Claude Code names its socket after its pid: this process runs, as the one A ran in does.
+  const socket = join(tmp.make('nod-inbox-copy-'), `${process.pid}.sock`)
+  writeFileSync(socket, '')
   todos.addSession(p.id, A, '/work/one')
-  await start(A, '/socks/a')
+  await start(A, socket)
   // An account switch: the same Claude Code goes on under B at the socket A had.
-  await start(B, '/socks/a', copyOf([A], B))
+  await start(B, socket, copyOf([A], B))
   expect(todos.latestSession(p.id)).toMatchObject({
     sessionKey: B,
     role: 'project',
     cwd: '/work/one',
-    socket: '/socks/a',
+    socket,
   })
   expect(todos.session(A)?.socket).toBeNull()
   ledger.succeed(task('Ship it'))
   await sendNotices(ledger, send)
-  expect(sent.map((s) => [s.socket, s.session_id])).toEqual([['/socks/a', B]])
+  expect(sent.map((s) => [s.socket, s.session_id])).toEqual([[socket, B]])
 
   // It ends; what comes waits, and the copy of the copy, started anew, takes the place from B.
-  await onInbox(ledger, { session_id: B, hook_event_name: 'SessionEnd' }, '/socks/a', send)
+  await onInbox(ledger, { session_id: B, hook_event_name: 'SessionEnd' }, socket, send)
   ledger.succeed(task('Ship it again'))
   await sendNotices(ledger, send)
   expect(sent).toHaveLength(1)
   await start(D, '/socks/d', copyOf([A, B], D))
   expect(todos.latestSession(p.id)).toMatchObject({ sessionKey: D, cwd: '/work/one' })
   expect(sent.map((s) => [s.socket, s.session_id])).toEqual([
-    ['/socks/a', B],
+    [socket, B],
     ['/socks/d', D],
   ])
 })
