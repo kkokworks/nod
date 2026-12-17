@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
@@ -398,4 +398,7 @@ test('nod outbox guard keeps a pattern a line in nod home; a Claude session only
     'mcp__chat__post.*  (MCP tools)\n',
   )
   expect(readFileSync(guardsFile(home), 'utf8')).toBe('mcp__chat__post.*\n')
+  // A file edited by hand with CRLF lines and blank ones reads the same.
+  writeFileSync(guardsFile(home), 'chat-script post\r\n\r\nmcp__chat__post.*\r\n')
+  expect(readGuards(home)).toEqual(['chat-script post', 'mcp__chat__post.*'])
 }, 30_000)
