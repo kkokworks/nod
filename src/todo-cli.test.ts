@@ -243,7 +243,7 @@ test('a session of no project hears how to pick a project, an orchestrator how f
   expect(roleLine('orchestrator', 'north')).not.toContain('hands over no task')
 })
 
-test('an orchestrator tells only a project it has or none has, and no other session is held to it', () => {
+test('an orchestrator, and its helper, tell only a project it has or none has, and no other session is held to it', () => {
   const todos = new Todos(new Ledger(tmp.make('nod-tell-')))
   const release = todos.addProject({ title: 'Release', outcome: null }, 'human')
   const free = todos.addProject({ title: 'Free', outcome: null }, 'human')
@@ -263,8 +263,18 @@ test('an orchestrator tells only a project it has or none has, and no other sess
   for (const session of ['north-1', 'north-2', ...others]) checkTell(todos, session, release.id)
   for (const session of ['north-1', 'south', ...others]) checkTell(todos, session, free.id)
 
+  // An orchestrator's helper tells as its orchestrator does; a project's helper is held to nothing.
+  todos.addSession({ role: 'helper', name: 'notes', orchestrator: 'south' }, 'notes', '/w')
+  todos.addSession({ role: 'helper', name: 'review', project: free.id }, 'review', '/w')
+  expect(() => checkTell(todos, 'notes', release.id)).toThrow(
+    `this session is the helper notes of the orchestrator south, and p${release.id} Release is the orchestrator north's`,
+  )
+  checkTell(todos, 'notes', free.id)
+  checkTell(todos, 'review', release.id)
+
   todos.setProject(release.id, { orchestrator: null }, 'human')
   checkTell(todos, 'south', release.id)
+  checkTell(todos, 'notes', release.id)
 })
 
 test('nod tell takes a helper by its name, or as nod open takes it when the name reads as a task, which stays a task', () => {
@@ -780,7 +790,7 @@ test("nod open <name> --role helper --project opens a project's helper beside it
   ]
 
   expect(() => open('review', false, here, 'helper')).toThrow(
-    "a helper is a project's: nod open review --role helper --project <project>",
+    "a helper is a project's or an orchestrator's: nod open review --role helper --project <project>, or --orchestrator <name>",
   )
   expect(() => open('review', false, here, 'relay', `p${p.id}`)).toThrow(
     '--project names the project of a helper',

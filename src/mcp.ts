@@ -341,14 +341,16 @@ export function mcpServer(o: {
   return { handle, close }
 }
 
-// Whether the session may show a decision of `task`: its work (Todos.isMine); for an orchestrator
-// also that of the projects in its charge, and of the tasks in no project a session of its name added.
+// Whether the session may show a decision of `task`: its work (Todos.isMine), an orchestrator's
+// helper's too; for an orchestrator also that of the projects in its charge, and of the tasks in no
+// project that are its name's work, its helpers' included (Todos.noProjectWork), as a project's
+// session shows its helpers'.
 function mayShow(todos: Todos, me: Session, task: Task): boolean {
   if (todos.isMine(me.sessionKey, task)) return true
   if (me.role !== 'orchestrator') return false
   const project = todos.projectOf(task)
   if (project !== null) return todos.orchestratorOf(project) === me.name
-  return todos.listener(null, task)?.name === me.name
+  return todos.noProjectWork(task)?.orchestrator === me.name
 }
 
 // What the dialog says, all from the ledger: the task and its title, the decision and its kind,

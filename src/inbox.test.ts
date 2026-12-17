@@ -2102,9 +2102,43 @@ test("nod hand moves a task to a helper, its notices not sent yet with it, and b
   expect(() => todos.handTask(going, 'nobody')).toThrow('p1 has no helper named nobody')
   const loose = task('Loose', null)
   expect(() => todos.handTask(loose, 'review')).toThrow(
-    `n${loose} is in no project, so no project's session or helper takes it`,
+    `n${loose} is in no project, and no orchestrator or helper of one added it, so no session or helper takes it`,
   )
   expect(todos.helperOf(ledger.get(going), p.id)).toBeNull()
+})
+
+test("an orchestrator's helper hears of the work in no project it added or was handed while it takes messages, its orchestrator while it does not, and nothing waits unheard", async () => {
+  const { home, ledger, todos, turn, sent, send } = setup()
+  todos.addSession({ role: 'orchestrator', name: 'lead' }, A, '/work/one')
+  todos.addSession({ role: 'helper', name: 'notes', orchestrator: 'lead' }, C, '/work/two')
+  const [lead, notes] = [join(home, 'a.sock'), join(home, 'c.sock')]
+  todos.setSocket(A, lead)
+  writeFileSync(lead, '')
+  const where = (): string[][] => sent.splice(0).map((s) => [s.socket, s.message.content])
+  const by = (text: string, root: string): number =>
+    todos.delegateNew({ ...brief(text), rootSession: root }, null, 'human')
+
+  // Off, its orchestrator hears of what it added, and no warning says nobody does.
+  const mine = by('Mine', C)
+  expect(unheardWork(ledger, C, [mine])).toEqual([])
+  ledger.ask(mine, turn(mine, 'needs_decision', 'q'), 'question', 'Which way?')
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[lead, expect.stringContaining(`decision d1 question (task n${mine}`)]])
+  // On, it hears; the orchestrator's own work stays the orchestrator's until handed.
+  todos.setSocket(C, notes)
+  writeFileSync(notes, '')
+  const theirs = by('Theirs', A)
+  ledger.succeed(mine)
+  ledger.succeed(theirs)
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([
+    [notes, expect.stringContaining(`task n${mine} t${mine} succeeded`)],
+    [lead, expect.stringContaining(`task n${theirs} t${theirs} succeeded`)],
+  ])
+  todos.handTask(theirs, 'notes')
+  ledger.error(theirs, 'boom')
+  await sendNotices(ledger, send)
+  expect(where()).toEqual([[notes, expect.stringContaining(`task n${theirs} t${theirs} error`)]])
 })
 
 test('a helper hears nothing-from-nod warnings only when it cannot hear, and none of its own work it set going while it hears', async () => {
@@ -2426,7 +2460,7 @@ test.each(COPIES)(
 )
 
 test.each(COPIES)(
-  'a copy of a helper or of a role of no project takes that place, its name and project with it (%s)',
+  "a copy of a helper, a project's or an orchestrator's, or of a role of no project takes that place, its name and project or orchestrator with it (%s)",
   async (_, copy) => {
     const { home, ledger, todos, p, send } = setup()
     const start = async (session: string, transcript: string) => {
@@ -2451,6 +2485,16 @@ test.each(COPIES)(
       cwd: '/work/two',
     })
     expect(todos.latestNamed('north')?.sessionKey).toBe(D)
+    todos.addSession(
+      { role: 'helper', name: 'notes', orchestrator: 'north' },
+      'key-n',
+      '/work/three',
+    )
+    await start('key-n2', copy(['key-n'], 'key-n2'))
+    const adopted = todos.session('key-n2')
+    expect(adopted).toMatchObject({ role: 'helper', name: 'notes', cwd: '/work/three' })
+    expect(todos.helps(adopted?.id ?? 0)).toBe('north')
+    expect(todos.helperNamed('notes', 'north')?.sessionKey).toBe('key-n2')
   },
 )
 

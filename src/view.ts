@@ -17,12 +17,13 @@ export function taskLabel(t: Task): string {
   return ['task', `n${t.id}`, owner(t), t.issue ?? ''].filter((x) => x !== '').join(' ')
 }
 
-// What nod open takes to open a project's helper, as nod shows it: its name, role and project, as a
-// project titled so since goes first by the name alone; what would break a terminal kept out.
+// What nod open takes to open a helper, as nod shows it: its name, role and project (`helps` its id)
+// or orchestrator (`helps` its name), as a project titled so since goes first by the name alone;
+// what would break a terminal kept out.
 // ponytail: a name with such characters shows as one nod open does not find; such a name is made by
 // the person alone.
-export const helperOpens = (name: string, projectId: number): string =>
-  `${clean(quote(name))} --role helper --project p${projectId}`
+export const helperOpens = (name: string, helps: number | string): string =>
+  `${clean(quote(name))} --role helper ${typeof helps === 'number' ? `--project p${helps}` : `--orchestrator ${clean(quote(helps))}`}`
 
 // The command that goes back into a project's session: nod open for the project's latest, or a
 // helper's (helperOpens); else claude --resume in the folder it was opened in, where Claude Code

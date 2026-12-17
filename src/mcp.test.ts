@@ -319,6 +319,28 @@ test('refuses a worker, a sandbox, a session nod cannot tell or did not open, an
   await refused({ session: NORTH }, stray, "not this session's work")
 })
 
+test("an orchestrator's helper shows the decisions of its own work alone; its orchestrator shows them too, as a project's session shows its helpers'", async () => {
+  const { ledger, todos, p, asking, client } = setup()
+  const NOTES = 'eeee5555-0000-4000-8000-00000000000e'
+  todos.addSession({ role: 'helper', name: 'notes', orchestrator: 'north' }, NOTES, '/w')
+  const its = await asking('land', 'Push?', null, NOTES)
+  const norths = await asking('land', 'Push?', null, NORTH)
+  const handed = await asking('land', 'Push?', null, NORTH)
+  const charge = await asking('land', 'Push?', p.id)
+  todos.handTask(ledger.decision(handed).taskId, 'notes')
+  // The person presses Esc, which leaves each open for the next.
+  const said = async (session: string, ref: number) =>
+    (await (await client({ session, person: () => ({ action: 'cancel' }) })).call(`d${ref}`)).text
+  const shown = 'the person closed the dialog'
+  // Its own work, added or handed; not the orchestrator's own, nor a project's in its charge.
+  expect(await said(NOTES, its)).toContain(shown)
+  expect(await said(NOTES, handed)).toContain(shown)
+  expect(await said(NOTES, norths)).toContain("not this session's work")
+  expect(await said(NOTES, charge)).toContain("not this session's work")
+  // The orchestrator shows its helper's as its own, and the project's in its charge.
+  for (const d of [its, norths, handed, charge]) expect(await said(NORTH, d)).toContain(shown)
+})
+
 test('shows no dialog where the person could not read all of it, nor in a Claude Code without dialogs, but names the task page', async () => {
   const { asking, client } = setup()
   const short = await asking('land', 'Push again?')

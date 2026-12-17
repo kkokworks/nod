@@ -25,6 +25,7 @@ import {
   type ProjectHelper,
   parseRef,
   type Session,
+  seatHelps,
   sessionTitle,
   TODO_STATUSES,
   type Todo,
@@ -193,13 +194,23 @@ const ROLE_DUTIES: Record<OpenRole, string> = {
 }
 export const roleLine = (role: OpenRole, name: string): string =>
   `the ${role} ${name}: ${ROLE_DUTIES[role]}`
-// What Claude in a helper session hears of it, as it opens or claims it: then what it is for
-// (describeHelper), when anything is, with what would break a terminal kept out, as nod session
-// claim prints it. Not said to be the person's: any session that runs nod may set it.
+// What Claude in a helper session hears of it, as it opens or claims it, a project's helper or an
+// orchestrator's (`of` its name): then what it is for (describeHelper), when anything is, with what
+// would break a terminal kept out, as nod session claim prints it. Not said to be the person's: any
+// session that runs nod may set it.
 const HELPER_DUTIES =
   "nod add here puts work in that project, and nod tells this session of the project's tasks it adds or is handed (nod hand) while it takes messages; the project's own session hears of the rest, and of these while this one is off."
-export const helperLine = (p: Project, name: string, description: string | null): string => {
-  const line = `the helper ${name} of project p${p.id} ${p.title}: ${HELPER_DUTIES}`
+const ORCHESTRATOR_HELPER_DUTIES =
+  "it belongs to no project; nod add here takes work in no project alone, as the orchestrator's does, and nod tells this session of the tasks in no project it adds or is handed (nod hand) while it takes messages; the orchestrator hears of the rest, and of these while this one is off. A project's work goes to that project's session (nod tell p<n>), of a project in the orchestrator's charge or in no orchestrator's."
+export const helperLine = (
+  of: Project | string,
+  name: string,
+  description: string | null,
+): string => {
+  const line =
+    typeof of === 'string'
+      ? `the helper ${name} of the orchestrator ${of}: ${ORCHESTRATOR_HELPER_DUTIES}`
+      : `the helper ${name} of project p${of.id} ${of.title}: ${HELPER_DUTIES}`
   if (description === null) return line
   const said = description.split('\n').map(clean).join('\n')
   return `${line} The work this helper takes on, and what it keeps to: ${said}`
@@ -208,40 +219,50 @@ export const helperLine = (p: Project, name: string, description: string | null)
 export const projectSessionLine = (p: Project): string =>
   `for project p${p.id} ${p.title}: nod add here puts work in that project, and the project's tasks and decisions are this session's.`
 
-// The session of `name` that `role` and `project` give, as nod open and nod session claim take
-// them: `project` names a helper's project, which it needs, and no other role takes. Null for no
-// role. `how`: the command, for the way to give them.
+// The session of `name` that `role` and `project` or `orchestrator` give, as nod open and nod
+// session claim take them: a helper needs the project or the orchestrator it helps, one of the two,
+// and no other role takes either. Null for no role. `how`: the command, for the way to give them.
 export function namedSeat(
   todos: Todos,
   how: string,
   name: string,
   role: NamedRole | undefined,
   project: string | undefined,
+  orchestrator?: string,
 ): NamedSeat | null {
+  const ways = (n: string): string =>
+    `${how} ${n} --role helper --project <project>, or --orchestrator <name>`
+  if (project !== undefined && orchestrator !== undefined) {
+    throw new Error(
+      `--project and --orchestrator do not go together, as a helper helps one: ${ways(name)}`,
+    )
+  }
   if (role === 'helper') {
+    if (orchestrator !== undefined) return { role, name, orchestrator }
     if (project === undefined) {
-      throw new Error(`a helper is a project's: ${how} ${name} --role helper --project <project>`)
+      throw new Error(`a helper is a project's or an orchestrator's: ${ways(name)}`)
     }
     return { role, name, project: todos.findProject(project).id }
   }
-  if (project !== undefined) {
+  if (project !== undefined || orchestrator !== undefined) {
     throw new Error(
-      `--project names the project of a helper: ${how} <name> --role helper --project <project>`,
+      `--project names the project of a helper, --orchestrator the orchestrator of one: ${ways('<name>')}`,
     )
   }
   return role === undefined ? null : { role, name }
 }
 
-// All nod open tells apart by what it opens: a session of no project with `role`, a project's
-// helper, or by its name when no project goes by `ref`, else a project. `of`: how nod names it,
-// `owner`: whose a new session is, `name`: the session's, `line`: what Claude in it hears, read once
-// nod open has kept a helper's description, `opens`: what nod open takes to open it again,
-// `latest`: the one that stands for it.
+// All nod open tells apart by what it opens: a session of no project with `role`, a helper of a
+// project or an orchestrator, or by its name when no project goes by `ref`, else a project. `of`:
+// how nod names it, `owner`: whose a new session is, `name`: the session's, `line`: what Claude in
+// it hears, read once nod open has kept a helper's description, `opens`: what nod open takes to
+// open it again, `latest`: the one that stands for it.
 function opening(
   todos: Todos,
   ref: string,
   role: NamedRole | undefined,
   project: string | undefined,
+  orchestrator: string | undefined,
 ) {
   const named = (r: OpenRole, latest: Session | null) => ({
     of: ref,
@@ -251,32 +272,41 @@ function opening(
     line: () => `nod open opened this session as ${roleLine(r, ref)}`,
     latest,
   })
-  const helping = (p: Project, latest: Session | null) => ({
-    of: clean(ref),
-    opens: helperOpens(ref, p.id),
-    owner: { role: 'helper' as const, name: ref, project: p.id },
-    name: helperTitle(p, ref),
-    line: () =>
-      `nod open opened this session as ${helperLine(p, ref, todos.helperDescription(p.id, ref))}`,
-    latest,
-  })
-  const seat = namedSeat(todos, 'nod open', ref, role, project)
+  // A project's helper, by its project, or an orchestrator's, by the orchestrator's name.
+  const helping = (of: Project | string, latest: Session | null) => {
+    const helps = typeof of === 'string' ? of : of.id
+    const owner: NamedSeat =
+      typeof helps === 'string'
+        ? { role: 'helper', name: ref, orchestrator: helps }
+        : { role: 'helper', name: ref, project: helps }
+    return {
+      of: clean(ref),
+      opens: helperOpens(ref, helps),
+      owner,
+      name: helperTitle(of, ref),
+      line: () =>
+        `nod open opened this session as ${helperLine(of, ref, todos.helperDescription(helps, ref))}`,
+      latest,
+    }
+  }
+  const seat = namedSeat(todos, 'nod open', ref, role, project, orchestrator)
   if (seat !== null) {
-    todos.checkName(ref, seat.role, '', 'project' in seat ? seat.project : null)
+    todos.checkName(seat)
     const latest = todos.latestNamed(ref)
-    return 'project' in seat
-      ? helping(todos.project(seat.project), latest)
-      : named(seat.role, latest)
+    if ('project' in seat) return helping(todos.project(seat.project), latest)
+    if ('orchestrator' in seat) return helping(seat.orchestrator, latest)
+    return named(seat.role, latest)
   }
   if (!todos.namesProject(ref)) {
     const latest = todos.latestNamed(ref)
     if (latest === null) {
       throw new Error(
-        `no project or session named ${ref}; nod open ${ref} --role <${OPEN_ROLES.join('|')}> opens its first session, nod open ${ref} --role helper --project <project> a project's helper`,
+        `no project or session named ${ref}; nod open ${ref} --role <${OPEN_ROLES.join('|')}> opens its first session, nod open ${ref} --role helper --project <project> a project's helper, --orchestrator <name> an orchestrator's`,
       )
     }
-    const place = todos.sessionPlace(latest.sessionKey)
-    if (latest.role === 'helper' && place !== null) return helping(place.project, latest)
+    const helps = latest.role === 'helper' ? todos.helps(latest.id) : null
+    if (typeof helps === 'number') return helping(todos.project(helps), latest)
+    if (typeof helps === 'string') return helping(helps, latest)
     return named(oneOf('session role', latest.role, OPEN_ROLES), latest)
   }
   const p = todos.findProject(ref)
@@ -299,7 +329,8 @@ const SAID = /"type":"(user|assistant)"/
 // (isMine). A session of no project opens by its name the same way (opening), the latest of the
 // name standing for it; its work is what it added. So does a project's helper, `project` naming the
 // project of a new one; its work is the project's tasks it added or was handed, and the project's
-// latest session stays the one it was. The account in `config` may keep no conversation
+// latest session stays the one it was; and an orchestrator's, `orchestrator` naming it, whose work
+// is the tasks in no project it added or was handed. The account in `config` may keep no conversation
 // of the latest: none of a session closed before its first message, and none of one kept in another
 // account's folder, as accounts need not share their projects/ folder. Claude Code (2.1.310) then
 // opens it with neither `--resume` (no conversation found) nor, once a transcript file of it is
@@ -319,9 +350,10 @@ export function openSession(
   role?: NamedRole,
   project?: string,
   description?: string | null,
+  orchestrator?: string,
 ): { argv: string[]; cwd: string } {
-  const { of, opens, owner, name, line, latest } = opening(todos, ref, role, project)
-  const helps = typeof owner === 'object' && 'project' in owner ? owner.project : null
+  const { of, opens, owner, name, line, latest } = opening(todos, ref, role, project, orchestrator)
+  const helps = typeof owner === 'object' && owner.role === 'helper' ? seatHelps(owner) : null
   if (description !== undefined && helps === null) throw new Error(DESCRIBES)
   // The session's name is for the person; Claude in it learns its project or role from this line
   // alone, a helper what it is for too. Claude Code keeps a conversation's first system prompt on
@@ -375,8 +407,9 @@ export function openSession(
 
 // The project `nod add` puts its work in, by the Claude session it runs in (`session`). One nod
 // open opened for a project, or as its helper, hands over its project's work only: the work goes in that project, and
-// work of another is refused with where it goes instead. One in a role of no project hands over no
-// project's work, refused the same way; an orchestrator's work in no project stays in none, and a
+// work of another is refused with where it goes instead. One in a role of no project, or an
+// orchestrator's helper, hands over no project's work, refused the same way; an orchestrator's work
+// in no project, and its helper's, stays in none, and a
 // relay's is refused, as no session would hear of it (relays hear of no task). Any other Claude
 // session puts a project's work where it is told, and hears how to keep projects apart; work in no
 // project it is refused, as no session would hear of it (Todos.listener). A shell, a script with
@@ -434,7 +467,7 @@ export const helperTells = (name: string, projectId: number): string =>
 // The project's helper `nod tell <helper> <message...>` names, and where its message starts (`at`):
 // `<name> --role helper --project <project>` as nod open takes it, the two in either order, or the
 // name alone, of the latest session of the name while that is a helper, when it reads as no task.
-// Null for a task.
+// Null for a task. An orchestrator's helper is refused: nod keeps no words for one.
 export function toldHelper(
   todos: Todos,
   [name = '', ...args]: string[],
@@ -457,6 +490,12 @@ export function toldHelper(
     }
   }
   if (namesTask(name)) return null
+  const orchestrator = latest?.role === 'helper' ? todos.helps(latest.id) : null
+  if (typeof orchestrator === 'string') {
+    throw new Error(
+      `${name} is the orchestrator ${orchestrator}'s helper, which ${command} does not reach: ${command} takes n<n>, t<n>, r<n>, p<n> or a project's helper's name`,
+    )
+  }
   if (helps === null) {
     throw new Error(
       `no task or helper named ${name}: ${command} takes n<n>, t<n>, r<n>, p<n> or a helper's name`,
@@ -465,18 +504,25 @@ export function toldHelper(
   return { name, projectId: helps.id, at: 1 }
 }
 
-// Refuses `nod tell p<n>`, or `nod tell <helper>` of the project, from an orchestrator session when
-// another orchestrator is in charge of the project, so a project's talk stays with one. Any session
-// of its name is in charge. A project with none takes any orchestrator's, and any other session and
-// a shell tell as they always did.
+// Refuses `nod tell p<n>`, or `nod tell <helper>` of the project, from an orchestrator session, or
+// an orchestrator's helper, when another orchestrator is in charge of the project, so a project's
+// talk stays with one. Any session of its name, and its helpers, are in charge. A project with none
+// takes any orchestrator's, and any other session and a shell tell as they always did.
 export function checkTell(todos: Todos, session: string | null, projectId: number): void {
   const mine = session === null ? null : todos.session(session)
+  const helps = mine?.role === 'helper' ? todos.helps(mine.id) : null
+  const as =
+    mine?.role === 'orchestrator'
+      ? { name: mine.name, is: `the orchestrator ${clean(mine.name)}` }
+      : typeof helps === 'string' && mine !== null
+        ? { name: helps, is: `the helper ${clean(mine.name)} of the orchestrator ${clean(helps)}` }
+        : null
   const owner = todos.orchestratorOf(projectId)
-  if (mine?.role !== 'orchestrator' || owner === null || owner === mine.name) return
+  if (as === null || owner === null || owner === as.name) return
   const p = todos.project(projectId)
   const charge = clean(owner)
   throw new Error(
-    `this session is the orchestrator ${clean(mine.name)}, and p${p.id} ${clean(p.title)} is the orchestrator ${charge}'s: what is for its session goes through ${charge}, or in as a todo (nod in <what...> --project p${p.id})`,
+    `this session is ${as.is}, and p${p.id} ${clean(p.title)} is the orchestrator ${charge}'s: what is for its session goes through ${charge}, or in as a todo (nod in <what...> --project p${p.id})`,
   )
 }
 
@@ -775,7 +821,10 @@ function setProject(todos: Todos, args: string[]): void {
 function showProject(todos: Todos, p: Project): void {
   console.log(projectLine(p))
   const orchestrator = todos.orchestratorOf(p.id)
-  if (orchestrator !== null) console.log(`  orchestrator ${clean(orchestrator)}`)
+  if (orchestrator !== null) {
+    console.log(`  orchestrator ${clean(orchestrator)}`)
+    for (const h of todos.helpers(orchestrator)) console.log(indent(helperText(h), 4))
+  }
   if (p.description !== null) {
     const lines = p.description.split('\n').map(clean).join('\n')
     console.log(`  description\n${indent(lines, 4)}`)
@@ -788,9 +837,9 @@ function showProject(todos: Todos, p: Project): void {
   printChanges(todos.projectChanges(p.id))
 }
 
-// A project's helper as nod project shows it: its name, on while a Claude Code runs it, busy or idle,
-// and off otherwise (sessionState), its unfinished tasks, then what it is for, or that nothing is
-// said.
+// A helper as nod project shows it, a project's or its orchestrator's: its name, on while a Claude
+// Code runs it, busy or idle, and off otherwise (sessionState), its unfinished tasks, then what it
+// is for, or that nothing is said.
 export function helperText(h: ProjectHelper): string {
   const tasks = `${h.unfinished} unfinished task${h.unfinished === 1 ? '' : 's'}`
   const head = `helper ${clean(h.session.name)} ${sessionState(h.session)} · ${tasks}`
@@ -804,17 +853,17 @@ export function helperText(h: ProjectHelper): string {
 // conversation hears it before it compacts is unmeasured (docs/design.md).
 export function describeHelper(todos: Todos, name: string, description: string | null): string {
   const latest = todos.latestNamed(name)
-  const place = latest?.role === 'helper' ? todos.sessionPlace(latest.sessionKey) : null
-  if (place === null) throw new Error(`no helper is named ${name}; ${DESCRIBES}`)
-  todos.describeHelper(place.project.id, name, description)
-  const shown = todos.helpers(place.project.id).find((h) => h.session.name === name)
-  const what = todos.helperDescription(place.project.id, name) === null ? 'no description' : 'this'
-  const heard = `nod open ${helperOpens(name, place.project.id)} gives its Claude ${what} from its next open on (a resumed conversation may keep what it first heard until it compacts; --new opens one that has it); a session of it running now goes on with what it was told`
+  const helps = latest?.role === 'helper' ? todos.helps(latest.id) : null
+  if (helps === null) throw new Error(`no helper is named ${name}; ${DESCRIBES}`)
+  todos.describeHelper(helps, name, description)
+  const shown = todos.helpers(helps).find((h) => h.session.name === name)
+  const what = todos.helperDescription(helps, name) === null ? 'no description' : 'this'
+  const heard = `nod open ${helperOpens(name, helps)} gives its Claude ${what} from its next open on (a resumed conversation may keep what it first heard until it compacts; --new opens one that has it); a session of it running now goes on with what it was told`
   return shown === undefined ? heard : `${helperText(shown)}\n${heard}`
 }
 // Why --description is refused but for a helper.
 export const DESCRIBES =
-  'only a helper has a description: nod open <name> --role helper --project <project> --description <text>'
+  "only a helper has a description: nod open <name> --role helper --project <project> --description <text>, or --orchestrator <name> for an orchestrator's"
 
 // `nod today [<day>] [--days <n>]`: what each day holds for certain, then what was picked for it.
 // Days after the first show only when they hold something.
