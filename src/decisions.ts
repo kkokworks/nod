@@ -15,6 +15,8 @@ import { Todos } from './todos'
 // things, and close where those end; every decision closes once the task does.
 export const ASKED: readonly DecisionReason[] = ['question', 'check_failed', 'interrupted']
 export const WENT_ON = '(it went on without an answer)'
+// The answeredBy of a decision nod closed itself (closeDecisions).
+export const NOD = 'nod'
 // How much of what a worker said or would run a decision's question takes, at most.
 export const QUESTION_LIMIT = 2000
 
@@ -82,7 +84,8 @@ export function goesOn(ledger: Ledger, taskId: number, closed: Decision[]): void
 
 // Closes the task's open decisions that `which` picks with `why`, so nobody waits on one nothing
 // acts on any more. In one transaction, so one a person answers at the same time is left to them.
-// Leaves the task's status to the caller. Returns them, to announce once the change is in.
+// Leaves the task's status to the caller. Returns them, to announce once the change is in. nod
+// closes them, whoever's act it follows (a tell, a drop, a cancel), so `nod` is their answeredBy.
 export function closeDecisions(
   ledger: Ledger,
   taskId: number,
@@ -92,7 +95,7 @@ export function closeDecisions(
   return ledger.db
     .transaction(() => {
       const open = ledger.decisions(taskId).filter((d) => d.answer === null && which(d))
-      for (const d of open) ledger.dismiss(d.id, why)
+      for (const d of open) ledger.dismiss(d.id, why, NOD)
       return open
     })
     .immediate()

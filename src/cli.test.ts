@@ -1707,7 +1707,7 @@ test('nod watch and nod trigger, gone, say what does their work now', () => {
 test('a task is n<n> and a decision d<n>, and each still takes its bare number', () => {
   const home = tmp.make('nod-letters-')
   const ledger = new Ledger(home)
-  const env = { ...process.env, NOD_HOME: home }
+  const env = { ...process.env, NOD_HOME: home, NOD_ACTOR: 'human' }
   const nod = (...args: string[]): string => {
     const r = Bun.spawnSync(['bun', cli, ...args], { env })
     if (r.exitCode !== 0) throw new Error(r.stderr.toString())
@@ -1757,12 +1757,72 @@ test('a task is n<n> and a decision d<n>, and each still takes its bare number',
   // A task by n<n> or its bare number, and `#<n>` in search, as nod wrote it before.
   const shown = nod('show', `n${id}`)
   expect(shown).toStartWith(`n${id}   `)
-  expect(shown).toContain(`decision d${lettered} question — closed: warm`)
+  expect(shown).toContain(`decision d${lettered} question — closed by human: warm`)
   expect(nod('show', String(id))).toBe(shown)
   expect(nod('search', `n${id}`)).toBe(shown)
   expect(nod('search', `#${id}`)).toBe(shown)
 
   // About 10 nod commands, each a bun process: under a second alone, longer on a loaded machine.
+}, 20_000)
+
+test('nod audit prints what to look over of the decisions and tasks of the last days, --json the same as JSON, and refuses a period of no whole days', () => {
+  const home = tmp.make('nod-audit-')
+  const ledger = new Ledger(home)
+  const { NOD_TASK: _, NOD_ACTOR: __, ...env } = process.env
+  const nod = (...args: string[]) =>
+    Bun.spawnSync(['bun', cli, 'audit', ...args], { env: { ...env, NOD_HOME: home } })
+  const out = (...args: string[]): string => {
+    const r = nod(...args)
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString())
+    return r.stdout.toString()
+  }
+  expect(out()).toBe('nothing to look at in the last 1 day\n')
+  const asked = (reason: 'permission' | 'question', question: string) => {
+    const taskId = ledger.add({
+      brief: `${reason} task`,
+      repo: null,
+      branch: null,
+      checkCmd: null,
+      model: null,
+      after: [],
+      issue: null,
+    })
+    const attemptId = ledger.startAttempt({
+      taskId,
+      kind: 'start',
+      decisionId: null,
+      sessionId: `s${taskId}`,
+      prompt: 'p',
+    })
+    return { taskId, d: ledger.ask(taskId, attemptId, reason, question) }
+  }
+  const allowed = asked('permission', 'Allow git push?')
+  ledger.answer(allowed.d, 'yes', 'claude:aaaa1111')
+  const decided = asked('question', 'Which branch?')
+  ledger.answer(decided.d, 'main', 'claude:aaaa1111')
+  const open = asked('question', 'Go on?')
+  ledger.cancel(open.taskId, 'cancelled by human')
+
+  const text = out('--days', '2')
+  expect(text).toStartWith('nod audit, the last 2 days (since ')
+  expect(text).toContain(
+    `  d${allowed.d} permission n${allowed.taskId} by claude:aaaa1111: yes\n    Allow git push?\n`,
+  )
+  expect(text).toContain(
+    `  d${decided.d} question n${decided.taskId} by claude:aaaa1111\n    asked: Which branch?\n    answer: main\n`,
+  )
+  expect(text).toContain(`  d${open.d} question n${open.taskId} open 0m: Go on?\n`)
+  expect(text).toContain(`  n${open.taskId} cancelled by human: question task\n`)
+  const json = JSON.parse(out('--json'))
+  expect(Object.keys(json)).toEqual(['since', 'personsByAgent', 'agentAnswers', 'waited', 'ended'])
+  expect(json.personsByAgent.map((x: { decision: number }) => x.decision)).toEqual([allowed.d])
+  expect(json.agentAnswers.map((x: { decision: number }) => x.decision)).toEqual([decided.d])
+  expect(json.waited).toMatchObject([{ decision: open.d, open: true }])
+  expect(json.ended).toMatchObject([{ task: open.taskId, how: 'cancelled' }])
+  for (const days of ['0', '-1', '1.5', 'x']) {
+    const r = nod('--days', days)
+    expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringContaining('--days')])
+  }
 }, 20_000)
 
 test('nod cancel ends a task as whoever runs it, with the reason given, and refuses one that ended', () => {

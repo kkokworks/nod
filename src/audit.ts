@@ -1,0 +1,185 @@
+import { type Decision, type Task, YES_OR_NO } from './ledger'
+import { firstLine } from './view'
+
+// `nod audit`: what a person looks over the next morning of the decisions answered or closed
+// without them, instead of being asked each. Pure: the ledger's rows and now in, groups out; cli.ts
+// reads the ledger and prints.
+
+// A decision that waited longer than this is worth a look.
+export const LONG_WAIT_SECS = 2 * 60 * 60
+
+// A Claude session or a nod worker (actorFromEnv's `claude`, `claude:<session>`, `worker:<n>`),
+// not a person (`human`, NOD_ACTOR's value such as `human:ui`) nor nod itself.
+export const byAgent = (by: string | null): boolean =>
+  by !== null && /^(claude|worker)(:|$)/.test(by)
+
+export type Answered = {
+  decision: number
+  task: number
+  reason: Decision['reason']
+  question: string
+  answer: string
+  by: string
+}
+export type Waited = {
+  decision: number
+  task: number
+  reason: Decision['reason']
+  question: string
+  // Until answered, or until now for one open.
+  waitSecs: number
+  open: boolean
+  by: string | null
+}
+export type Ended = {
+  task: number
+  title: string
+  at: string
+  // `dropped`: a decision on it was, by `by` (null: before nod kept who). `cancelled`: nod cancel,
+  // whose `note` says by whom and why, or with a task it came after, which `note` names.
+  how: 'dropped' | 'cancelled'
+  by: string | null
+  note: string | null
+}
+export type Audit = {
+  since: string
+  // ① What only a person answers (YES_OR_NO) that a session or a worker answered.
+  personsByAgent: Answered[]
+  // ② The other decisions a session or a worker answered: what the root session decided itself.
+  agentAnswers: Answered[]
+  // ③ What workers decided themselves, with no decision: not yet. A later group goes here, and in
+  // auditLines between ② and ④.
+  // ④ What waited longer than LONG_WAIT_SECS for its answer, and every decision open now.
+  waited: Waited[]
+  // ⑤ The tasks dropped or cancelled since.
+  ended: Ended[]
+}
+
+// Where the period of the last `days` days starts.
+export const auditSince = (now: Date, days: number): string =>
+  new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString()
+
+const secs = (from: string, to: string): number =>
+  Math.floor((Date.parse(to) - Date.parse(from)) / 1000)
+
+// `decisions`: those open now and those answered since (Ledger.decisionsSince), or more; `tasks`:
+// any, of which the cancelled ones count.
+export function audit(
+  decisions: readonly Decision[],
+  tasks: readonly Task[],
+  now: Date,
+  days: number,
+): Audit {
+  const since = auditSince(now, days)
+  // ponytail: one nod dismissed has no answeredAt (a turn went on, the task ended), so nothing here
+  // tells when it closed: the period leaves it out, a person's answer on a task that ended with it.
+  const answered = decisions.filter(
+    (d): d is Decision & { answer: string; answeredAt: string } =>
+      d.answer !== null && d.answeredAt !== null && d.answeredAt >= since,
+  )
+  const byAgents = answered
+    .filter((d): d is typeof d & { answeredBy: string } => byAgent(d.answeredBy))
+    .map((d) => ({
+      decision: d.id,
+      task: d.taskId,
+      reason: d.reason,
+      question: firstLine(d.question),
+      answer: firstLine(d.answer),
+      by: d.answeredBy,
+    }))
+  const waited: Waited[] = [
+    ...answered
+      .filter((d) => secs(d.createdAt, d.answeredAt) > LONG_WAIT_SECS)
+      .map((d) => ({ d, waitSecs: secs(d.createdAt, d.answeredAt), open: false })),
+    ...decisions
+      .filter((d) => d.answer === null)
+      .map((d) => ({ d, waitSecs: Math.max(0, secs(d.createdAt, now.toISOString())), open: true })),
+  ]
+    .sort((a, b) => a.d.id - b.d.id)
+    .map(({ d, waitSecs, open }) => ({
+      decision: d.id,
+      task: d.taskId,
+      reason: d.reason,
+      question: firstLine(d.question),
+      waitSecs,
+      open,
+      by: d.answeredBy,
+    }))
+  const ended = tasks
+    .filter(
+      (t): t is Task & { finishedAt: string } =>
+        t.status === 'cancelled' && t.finishedAt !== null && t.finishedAt >= since,
+    )
+    .map((t) => {
+      const dropped = answered.findLast((d) => d.taskId === t.id && d.answer === '(dropped)')
+      return {
+        task: t.id,
+        title: firstLine(t.brief),
+        at: t.finishedAt,
+        how: dropped === undefined ? ('cancelled' as const) : ('dropped' as const),
+        by: dropped?.answeredBy ?? null,
+        note: t.error,
+      }
+    })
+  return {
+    since,
+    personsByAgent: byAgents.filter((x) => YES_OR_NO.includes(x.reason)),
+    agentAnswers: byAgents.filter((x) => !YES_OR_NO.includes(x.reason)),
+    waited,
+    ended,
+  }
+}
+
+// `2h05m`, `45m`, `3d4h`.
+export function span(s: number): string {
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m`
+  if (m < 24 * 60) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
+  return `${Math.floor(m / (24 * 60))}d${Math.floor((m % (24 * 60)) / 60)}h`
+}
+
+// What nod audit prints: each group that has anything, or one line that none does.
+export function auditLines(a: Audit, days: number): string[] {
+  const period = `the last ${days} day${days === 1 ? '' : 's'}`
+  // Each group's head and its lines, a decision or task's next lines indented under its first.
+  const groups: [string, string[]][] = [
+    [
+      'decisions only a person answers, answered by a session or a worker',
+      a.personsByAgent.flatMap((x) => [
+        `d${x.decision} ${x.reason} n${x.task} by ${x.by}: ${x.answer}`,
+        `  ${x.question}`,
+      ]),
+    ],
+    [
+      'decisions a session or a worker answered',
+      a.agentAnswers.flatMap((x) => [
+        `d${x.decision} ${x.reason} n${x.task} by ${x.by}`,
+        `  asked: ${x.question}`,
+        `  answer: ${x.answer}`,
+      ]),
+    ],
+    // ③ goes here.
+    [
+      `decisions that waited over ${span(LONG_WAIT_SECS)}, and those open`,
+      a.waited.map((x) => {
+        const wait = x.open
+          ? `open ${span(x.waitSecs)}`
+          : `answered after ${span(x.waitSecs)} by ${x.by ?? '?'}`
+        return `d${x.decision} ${x.reason} n${x.task} ${wait}: ${x.question}`
+      }),
+    ],
+    [
+      'tasks dropped or cancelled',
+      a.ended.map((x) => {
+        const how = x.how === 'dropped' ? `dropped by ${x.by ?? '?'}` : (x.note ?? 'cancelled')
+        return `n${x.task} ${how}: ${x.title}`
+      }),
+    ],
+  ]
+  const shown = groups.filter(([, lines]) => lines.length > 0)
+  if (shown.length === 0) return [`nothing to look at in ${period}`]
+  return [
+    `nod audit, ${period} (since ${a.since})`,
+    ...shown.flatMap(([head, lines]) => ['', `${head}:`, ...lines.map((l) => `  ${l}`)]),
+  ]
+}

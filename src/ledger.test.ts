@@ -26,7 +26,7 @@ test('reopening a ledger keeps its data and does not re-run migrations', () => {
   })
   const reopened = new Ledger(home)
   expect(reopened.get(id).brief).toBe('keep me')
-  expect(reopened.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(reopened.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
 })
 
 test('v18 leaves the tasks before it without a root session', () => {
@@ -40,7 +40,7 @@ test('v18 leaves the tasks before it without a root session', () => {
 
   const ledger = new Ledger(home)
   expect(ledger.get(1)).toMatchObject({ brief: 'x', rootSession: null })
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
 })
 
 test('v42 leaves the repo tasks of a v41 ledger starting where they always did, at no --from commit', () => {
@@ -53,7 +53,7 @@ test('v42 leaves the repo tasks of a v41 ledger starting where they always did, 
 
   const ledger = new Ledger(home)
   expect(ledger.get(1)).toMatchObject({ brief: 'x', branch: 'feat/x', fromCommit: null })
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
 })
 
 test('v23 gives a ledger of v22 project sessions, none yet, and leaves its projects as they were', () => {
@@ -93,7 +93,7 @@ test('v29 moves the project sessions of a v28 ledger to sessions under their ids
 
   const ledger = new Ledger(home)
   const todos = new Todos(ledger)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(ledger.db.query('pragma foreign_key_check').all()).toEqual([])
   expect(todos.latestSession(1)).toEqual({
     id: 9,
@@ -139,7 +139,7 @@ test('v30 leaves the description of a v29 ledger’s projects empty and all else
 
   const ledger = new Ledger(home)
   const todos = new Todos(ledger)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(todos.project(1)).toEqual({
     id: 1,
     title: 'Release',
@@ -165,7 +165,7 @@ test('v31 leaves a v30 ledger’s projects as they were, with no orchestrator, a
 
   const ledger = new Ledger(home)
   const todos = new Todos(ledger)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(ledger.db.query('select * from project_orchestrators').all()).toEqual([])
   expect(todos.project(1)).toEqual({
     id: 1,
@@ -239,7 +239,7 @@ test('v32 drops the triggers of a v31 ledger that had none, and keeps every othe
   before.close()
 
   const ledger = new Ledger(home)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   const after = shape(ledger)
   // and the tables v34 to v41 add, empty
   expect(after.tables).toEqual({
@@ -413,7 +413,7 @@ test('v33 drops the unused columns and table of a v32 ledger that held nothing i
   before.close()
 
   const ledger = new Ledger(home)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   // and the tables v34 to v41 add, empty
   expect(shape(ledger).tables).toEqual({
     ...tables,
@@ -455,7 +455,7 @@ test('v33 keeps what a v32 ledger held of a context or a task to go back to in e
     insert into unmatched_notice_sessions (notice_id, session_key) values (2, 'key-gone');`)
   const ledger = new Ledger(home)
   const todos = new Todos(ledger)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(ledger.db.query('pragma foreign_key_check').all()).toEqual([])
   expect(
     ledger.db
@@ -522,7 +522,7 @@ test('v35 keeps a v34 ledger’s sessions under their ids, with what refers to t
 
   const ledger = new Ledger(home)
   const todos = new Todos(ledger)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(ledger.db.query('pragma foreign_keys').get()).toEqual({ foreign_keys: 1 })
   expect(ledger.db.query('pragma foreign_key_check').all()).toEqual([])
   // v40 adds where each shows, which no hook has said of one yet.
@@ -567,7 +567,7 @@ test('a row a ledger edited by hand left pointing at no task does not stop the m
   old.close()
 
   const ledger = new Ledger(home)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(ledger.db.query('select "table", parent from pragma_foreign_key_check').all()).toEqual([
     { table: 'links', parent: 'tasks' },
   ])
@@ -726,8 +726,8 @@ test("a retrospective's task goes to the status its outcome has as it ends, and 
     const ended = ledger.get(retro)
     expect([ended.status, ended.error]).toEqual([want, null])
     // Whatever comes after: an answer, another question dropped, a turn, an error, another end.
-    ledger.answer(asked, 'the first')
-    ledger.drop(ledger.ask(retro, turn, 'question', 'Still there?'))
+    ledger.answer(asked, 'the first', 'human')
+    ledger.drop(ledger.ask(retro, turn, 'question', 'Still there?'), 'human')
     ledger.setRunning(retro, '/work/elsewhere')
     ledger.error(retro, 'late')
     ledger.succeed(retro)
@@ -1088,11 +1088,74 @@ test('a decision can be answered once, and answering puts the task back to runni
   const decisionId = ledger.ask(taskId, attemptId, 'question', 'ok?')
   expect(ledger.get(taskId).status).toBe('needs_decision')
 
-  ledger.answer(decisionId, 'yes')
+  ledger.answer(decisionId, 'yes', 'human')
   expect(ledger.get(taskId).status).toBe('running')
-  expect(() => ledger.answer(decisionId, 'again')).toThrow('already answered')
+  expect(() => ledger.answer(decisionId, 'again', 'human')).toThrow('already answered')
   expect(ledger.taskOfSession('s')).toBe(taskId)
   expect(ledger.taskOfSession('unknown')).toBeNull()
+})
+
+test('each way a decision closes keeps who closed it, and decisionsSince gives those open or answered since', () => {
+  const ledger = new Ledger(freshHome())
+  const turn = (): { taskId: number; attemptId: number } => {
+    const taskId = task(ledger)
+    const attemptId = ledger.startAttempt({
+      taskId,
+      kind: 'start',
+      decisionId: null,
+      sessionId: `s${taskId}`,
+      prompt: 't',
+    })
+    return { taskId, attemptId }
+  }
+  const ask = (): number => {
+    const { taskId, attemptId } = turn()
+    return ledger.ask(taskId, attemptId, 'question', 'ok?')
+  }
+  try {
+    setSystemTime(new Date('2026-12-16T08:00:00.000Z'))
+    const before = ask()
+    ledger.answer(before, 'yes', 'human')
+    setSystemTime(new Date('2026-12-16T10:00:00.000Z'))
+    const [answered, dropped, closed, dismissed, open] = [ask(), ask(), ask(), ask(), ask()]
+    ledger.answer(answered, 'main', 'claude:aaaa1111')
+    ledger.drop(dropped, 'worker:3')
+    ledger.closeAnswered(closed, 'no', 'succeeded', 'human:ui')
+    ledger.dismiss(dismissed, '(its turn ended)', 'nod')
+    expect(
+      [before, answered, dropped, closed, dismissed, open].map(
+        (d) => ledger.decision(d).answeredBy,
+      ),
+    ).toEqual(['human', 'claude:aaaa1111', 'worker:3', 'human:ui', 'nod', null])
+    // nod closed one with no time it was answered, so only what was open or answered since.
+    expect(ledger.decisionsSince('2026-12-16T09:00:00.000Z').map((d) => d.id)).toEqual([
+      answered,
+      dropped,
+      closed,
+      open,
+    ])
+  } finally {
+    setSystemTime()
+  }
+})
+
+test('v43 leaves the decisions a v42 ledger closed with no one who answered them', () => {
+  const home = freshHome()
+  const old = new Database(join(home, 'nod.db'), { create: true, strict: true })
+  for (const sql of MIGRATIONS.slice(0, 42)) old.exec(sql)
+  old.exec(`pragma user_version = 42;
+    insert into tasks (id, brief, created_at) values (1, 'x', 'at');
+    insert into attempts (id, task_id, kind, session_id, prompt, started_at)
+      values (1, 1, 'start', 's', 'p', 'at');
+    insert into decisions (id, task_id, attempt_id, reason, question, answer, created_at, answered_at)
+      values (1, 1, 1, 'question', 'q?', 'yes', 'at', 'at'), (2, 1, 1, 'question', 'q?', null, 'at', null)`)
+  old.close()
+
+  const ledger = new Ledger(home)
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
+  expect(ledger.decision(1)).toMatchObject({ answer: 'yes', answeredBy: null })
+  ledger.answer(2, 'no', 'human')
+  expect(ledger.decision(2)).toMatchObject({ answer: 'no', answeredBy: 'human' })
 })
 
 test('median decision wait uses answered decisions only', () => {
@@ -1192,7 +1255,7 @@ test('dropping a task cancels every task waiting on it, all the way down', () =>
   const b = task(ledger, { after: [a] })
   const c = task(ledger, { after: [b] })
   const unrelated = task(ledger)
-  ledger.drop(decisionId)
+  ledger.drop(decisionId, 'human')
   expect([a, b, c].map((id) => ledger.get(id).status)).toEqual([
     'cancelled',
     'cancelled',
@@ -1339,7 +1402,7 @@ test('v37 has the tasks a usage limit stopped before it wait as from when they e
   old.close()
 
   const ledger = new Ledger(home)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   // Nov 21 of the year it errored, not of the year the ledger opened.
   expect(ledger.limitWait(1)).toEqual({ resumeAt: '2099-11-21T10:01:00.000Z', resumed: 0 })
   for (const id of [2, 3, 4]) expect(ledger.limitWait(id)).toBeNull()
@@ -1357,7 +1420,7 @@ test("v38 keeps a v37 ledger's notices, each for no helper, and what waits still
   old.close()
 
   const ledger = new Ledger(home)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(ledger.notice(1)).toMatchObject({ note: 'sent one', sentAt: 'sent', helper: null })
   expect(ledger.unsentNotices()).toMatchObject([
     { id: 2, projectId: 1, note: 'waits', helper: null },
@@ -1374,7 +1437,7 @@ test("v39 keeps a v38 ledger's repos, with no command for nod to run", () => {
   old.close()
 
   const ledger = new Ledger(home)
-  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 42 })
+  expect(ledger.db.query('pragma user_version').get()).toEqual({ user_version: 43 })
   expect(ledger.repo('/r')).toEqual({
     path: '/r',
     land: 'pr',

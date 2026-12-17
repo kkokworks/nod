@@ -11,6 +11,7 @@ import {
   shutDiffPanel,
 } from './account'
 import { ALLOW, onPermissionRequest, PermissionEvent } from './allow'
+import { audit, auditLines, auditSince } from './audit'
 import { commitIn, configChanges, createdFrom, fromCommit } from './branch'
 import { localTime } from './days'
 import { finished, NO_PERSON } from './decisions'
@@ -135,6 +136,20 @@ const USAGE = `usage:
                                    --mine: only those of this Claude session's tasks)
   nod <decision> <answer...>       answer a decision; the worker gets it in its own session
   nod drop <decision>              end the task instead of answering
+  nod audit [--days <n>] [--json]  what to look over of the decisions of the last n days (1 by
+                                   default), by group: those only a person answers (permission,
+                                   trust, rule, land) that a Claude session or a worker answered;
+                                   the others a session or a worker answered, with the question's
+                                   and the answer's first lines; those that waited over 2 hours,
+                                   and every one open now, with how long; the tasks dropped or
+                                   cancelled. One line when there is none. Each decision records
+                                   who answered or closed it as a todo's change does: human,
+                                   claude:<session>, worker:<n>, $NOD_ACTOR (the web screen's
+                                   human:ui), or nod for one nod closed itself (a turn that went
+                                   on, a task that ended); a decision closed before nod kept it
+                                   has none, and one closed with no time it was answered (nod's
+                                   own, or an answer to a task that had ended) is in no period.
+                                   --json: the groups as one JSON object
   nod cancel <task> [--reason <text>]
                                    end a task that has not ended (queued, running, waiting on a
                                    decision, or in error with nod to resume it once a usage
@@ -294,7 +309,8 @@ const USAGE = `usage:
                                    helper or its project's latest session, by the project and how
                                    to reopen it, with the session that added it when that was
                                    another; else the session that added it (claude --resume
-                                   <session>)
+                                   <session>). Each decision line says who answered or closed
+                                   it, as nod audit names them
   nod search <ref>                 find by number: t<n>, n<n>, r<n>, p<n>, d<n>, or <n> for every
                                    kind
   nod stats                        tasks by status, turns and decisions, and the tokens the tasks
@@ -625,6 +641,18 @@ switch (command) {
   case 'search':
     await search(rest)
     break
+  case 'audit': {
+    const { values } = parseArgs({
+      args: rest,
+      options: { days: { type: 'string', default: '1' }, json: { type: 'boolean' } },
+    })
+    const days = Number(values.days)
+    if (!Number.isInteger(days) || days < 1) throw new Error('--days takes a whole number from 1')
+    const now = new Date()
+    const found = audit(ledger.decisionsSince(auditSince(now, days)), ledger.list(), now, days)
+    console.log(values.json ? JSON.stringify(found, null, 2) : auditLines(found, days).join('\n'))
+    break
+  }
   case 'drop': {
     const said = {
       dropped: 'dropped',
@@ -632,7 +660,7 @@ switch (command) {
       'landing stopped': 'stopped landing it; the task stays succeeded',
     }
     const id = parseRef(rest[0] ?? '', 'd', true)
-    console.log(said[await drop(ledger, home, terminals, id, answerer())])
+    console.log(said[await drop(ledger, home, terminals, id, actorFromEnv(), answerer())])
     break
   }
   case 'cancel': {
@@ -1643,11 +1671,12 @@ async function show(id: number): Promise<void> {
     console.log(`  ${state} from n${t.fromTask}: ${oneLine(t.text, 200)}`)
   }
   for (const d of ledger.decisions(id)) {
+    const by = d.answeredBy === null ? '' : ` by ${d.answeredBy}`
     const answered = d.answeredAt
-      ? `answered after ${secsBetween(d.createdAt, d.answeredAt)}s: ${d.answer}`
+      ? `answered after ${secsBetween(d.createdAt, d.answeredAt)}s${by}: ${d.answer}`
       : d.answer === null
         ? 'open'
-        : `closed: ${d.answer}`
+        : `closed${by}: ${d.answer}`
     console.log(`  decision d${d.id} ${d.reason} — ${answered}`)
   }
   for (const n of ledger.allowed(id)) {

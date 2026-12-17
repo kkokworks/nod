@@ -214,7 +214,7 @@ gc 가 도중에 끝나면(Ctrl-C, tick 이 죽음 등) 지우지 못한 작업�
 결정 대기 시간(결정이 생겨서 사람이 답할 때까지)이 가장 중요한 지표입니다.
 여러 에이전트를 돌리면 병목은 사람의 판단으로 옮겨 가기 때문입니다.
 어느 차례도 기다리지 않던 결정, 곧 nod 가 스스로 닫은 결정(워커가 답 없이 이어 감, 차례가 끊김 등)과 끝난 작업에 남은 결정을 사람이 닫은 것은 `answered_at` 을 비워 두고 이 지표에서 뺍니다.
-`nod show` 에는 `closed: <답>` 으로 보입니다.
+`nod show` 에는 `closed by <닫은 쪽>: <답>`(v43 전에 닫혀 닫은 쪽이 없으면 `closed: <답>`)으로 보입니다.
 이 구분 전에 nod 가 닫아 `answered_at` 이 채워진 결정은 그대로 지표에 남습니다.
 대화형 세션은 비용을 알려 주지 않아서 비용을 기록하지 않습니다.
 `claude -p` 시절의 비용 칸(`attempts.cost_usd`)은 장부 v33 에서 지웠습니다(「쓰지 않는 칸·옵션·상태 값 지우기」).
@@ -3782,6 +3782,20 @@ Claude Code 2.1.332 는 넓은 창의 새 세션마다 오른쪽 diff 패널(«N
 - **`derivedFrom` 을 쓰지 않은 까닭.** 워커 훅은 기록의 마지막 `derived-from` 줄로 바로 앞 세션 하나를 찾습니다(`taskOf`). 여기서는 복사된 줄의 ID 를 모두 봅니다. «(Branch)» 가 자리를 받지 못한 채(이 기능 전, 또는 훅이 놓침) «(Branch 2)» 로 이어지면 마지막 줄은 장부에 없는 «(Branch)» 를 가리키지만, 복사된 줄에는 처음 세션이 있어 그 자리를 찾습니다.
 - **시험 (`src/inbox.test.ts`).** `rowSessions`(인용된 ID·잘린 줄은 빼고), `forkedFrom`(없음, 하나, 복사본의 복사본, 더 새 세션이 가진 자리, 다른 Claude Code 가 돌림, 두 자리). `onInbox` 로 프로젝트 세션의 복사본이 같은 소켓(이 시험 프로세스의 pid 로 이름 지은 실제 파일이라 앞 세션이 «도는» 것으로 보임)에서 자리를 받고 알림을 받는지, 그 복사본의 복사본이 기다리던 알림을 받는지, 보조·오케스트레이터의 자리, 이어받지 않는 때마다 받지 않는지와 그 조건을 풀면 받는지. 훅 입력의 `transcript_path` 가 문자열이 아니어도 나머지(소켓 적기)는 읽히는지.
 - **재지 못한 것.** SessionStart 훅이 도는 순간 새 기록에 복사된 줄이 이미 있는지, 그 훅에 `CLAUDE_CODE_MESSAGING_SOCKET` 이 있는지는 재지 않았습니다. 기록이 아직 없으면 지금처럼 아무것도 하지 않고, 훅에 소켓이 없으면 앞 세션의 소켓이 같은 프로세스의 것이어도 «다른 Claude Code 가 돌림» 으로 보아 이어받지 않습니다. 두 경우 모두 `nod session claim` 이 전처럼 남은 길입니다.
+
+## 결정에 답한 쪽과 nod audit (2026-12-17)
+
+루트 세션이 사람 대신 답하는 결정이 늘면, 사람은 결정을 하나씩 받는 대신 다음 날 기록을 훑어봅니다. 그러려면 결정마다 누가 답했는지 남아야 하는데, decisions 표에는 그 칸이 없었고 `answer()` 는 답한 쪽(`actor`)을 규칙 결정에만 적었습니다.
+
+- **실측(한 PC 의 장부 한 달, 읽기만).** 결정 427건: question 198, permission 104, interrupted 60, stuck 28, rule 19, trust 17, check_failed 1. question 198건을 답 글로 나누면 사람의 답을 옮긴 것 81, 답한 세션이 스스로 정한 것 86, 가리지 못함 20, drop 11 이었습니다. 답 글만으로는 다섯에 하나를 가리지 못하므로 답한 쪽을 장부에 적습니다.
+- **장부 (v43).** decisions 에 `answered_by`(null 허용)를 더합니다. 옛 행은 null(모름)로 둡니다. 결정을 닫는 길은 모두 `Ledger.close` 를 지나고(`answer`·`drop`·`closeAnswered`·`dismiss`), 네 함수 모두 닫는 쪽을 필수 인자로 받아 빠뜨린 호출은 타입 검사가 잡습니다.
+- **값.** 할 일 이력과 같은 `actorFromEnv` 의 값입니다: `human`, `claude:<세션 앞 8자>`, `worker:<n>`, `NOD_ACTOR` 의 값(웹 화면 `human:ui`). `nod <결정>`·`nod drop` 은 `actorFromEnv()`, decide 도구(`src/mcp.ts`)는 사람이 창에서 고른 것이라 `human`, 웹 화면은 `human:ui` 를 넘깁니다. `nod drop` 은 전에 답한 쪽을 넘기지 않았고, 이제 `answer` 처럼 받습니다. 신뢰·규칙 결정에 yes 가 아닌 답은 drop 이 되며 답한 쪽을 그대로 넘깁니다.
+- **nod 가 닫은 것은 `nod`.** `closeDecisions`(`src/decisions.ts`)가 닫는 것은 모두 `nod` 입니다: 답 없이 이어 감(새 차례, 새 질문), 차례가 끝남·끊김, 작업이 drop·cancel·성공으로 끝나며 함께 닫힘, 착지를 멈추며 함께 닫힘, 워커 칸에서 직접 허락·거절하거나 친 글. 칸에서 답한 것은 누가 쳤는지 nod 가 모르므로 사람으로 적지 않고, 답 글(`(allowed in the terminal)`, 친 글)이 그 사실을 말합니다. 질문이 열린 채 보낸 `nod tell` 도 그 질문을 `nod` 로 닫습니다. 세션이 `nod d<n>` 대신 tell 로 답하면 audit 의 ②에 오르지 않는 것이 남은 틈입니다.
+- **`nod audit [--days N] [--json]`.** 그 기간(기본 1일)에 답했거나 지금 열린 결정 가운데 ① 사람 몫(`YES_OR_NO`: permission·trust·rule·land)을 `claude`·`claude:`·`worker:` 가 답한 것, ② 그 밖의 결정을 그쪽이 답한 것(작업, 질문과 답의 첫 줄, 답한 쪽), ④ 두 시간 넘게 기다린 결정과 지금 열린 결정(기다린 시간), ⑤ 그 기간에 cancelled 로 끝난 작업(drop 이면 drop 한 쪽, cancel 이면 작업의 오류 `cancelled by …`)을 보입니다. ②는 question 만이 아니라 check_failed·interrupted·stuck 도 넣습니다. 루트 세션이 사람 대신 정한 것이라는 점이 같기 때문입니다. ③ 워커가 결정 없이 스스로 정한 것은 이번에 만들지 않고, `Audit` 타입과 `auditLines` 의 ②와 ④ 사이에 자리만 둡니다. 묶음이 모두 비면 한 줄입니다. `--json` 은 같은 묶음을 JSON 하나로 냅니다(`since`, `personsByAgent`, `agentAnswers`, `waited`, `ended`).
+- **순수 함수.** 고르는 판단은 `audit(decisions, tasks, now, days)`, 글로 옮기는 것은 `auditLines`(`src/audit.ts`)이고, 장부 읽기(`Ledger.decisionsSince`, `Ledger.list`)와 출력만 `src/cli.ts` 에 둡니다. 기간은 `answered_at` 과 작업의 `finished_at` 으로 고릅니다.
+- **기간에 들지 않는 것.** `dismiss` 로 닫힌 결정에는 답한 때(`answered_at`)가 없습니다. nod 가 닫은 것과, 사람이나 세션이 끝난 작업의 결정에 답한 것입니다. 닫힌 때를 따로 적지 않았으므로 이것들은 어느 기간에도 들지 않습니다. 끝난 작업에 한 답은 아무것도 움직이지 않아 그대로 둡니다(`ponytail`).
+- **남은 것: 사람이 세션 창에서 `!` 로 친 `nod d<n> yes`.** 그 명령은 그 Claude 세션의 환경(`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`)으로 돌 수 있어 `claude:<세션>` 으로 적힐 수 있습니다. 고치지 않았습니다. 사람의 승인은 decide 도구로 받는 것이 정한 방향입니다. 가릴 길로 보이는 것은 대화 기록입니다. Claude Code 는 사람이 `!` 로 친 명령을 `type: user` 줄의 `<bash-input>…</bash-input>` 으로 남기고(nod 도 그 줄을 차례로 세지 않음, `src/transcript.ts`), 모델의 Bash 호출은 assistant 줄의 tool_use 로 남깁니다. 그래서 `nod d<n>` 이 `CLAUDE_CODE_SESSION_ID` 의 기록에서 자기 명령을 찾아 그것이 `<bash-input>` 줄이면 `human` 으로 적을 수 있습니다. 명령이 도는 동안 그 줄이 이미 기록에 쓰였는지, `!` 명령에 그 환경 변수가 실제로 있는지는 재지 않았습니다(짐작).
+- **시험.** `src/audit.test.ts`: 묶음마다 고르는 것과 빼는 것(기간의 시작 바로 그때와 1ms 전, 정확히 두 시간과 1초 더, nod 가 닫은 것, 옛 행), 출력 줄, 모두 빈 때, 기다린 시간의 글. `src/ledger.test.ts`: 네 닫기 함수가 닫은 쪽을 적는지, `decisionsSince`, v42 장부의 결정이 null 로 남는지. `src/inbox.test.ts`: 셸·세션·워커의 `nod <결정>`·`nod drop`, 웹 화면, 끝난 작업, 착지, 신뢰 거절, 함께 닫힌 결정(`nod`). `src/mcp.test.ts`: decide 도구가 `human`. `src/cli.test.ts`: `nod audit` 의 글·`--json`·잘못된 `--days`, `nod show` 의 `by`.
 
 ## 할 일 (G1, 2026-10-20)
 

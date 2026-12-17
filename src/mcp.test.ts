@@ -195,7 +195,7 @@ test("the person's Accept is yes and Decline no, in a dialog nod words from its 
     // A control character shows as a space, so none hides part of what it asks.
     `nod d${d1} land · task n1 t1 A-1 [8m : Ship it land\n\nThe push was refused.\nPush  again? [2K\n\nAccept says yes. Decline says no, which stops landing the task; its work stands. Esc leaves it open.`,
   ])
-  expect(ledger.decision(d1).answer).toBe('yes')
+  expect(ledger.decision(d1)).toMatchObject({ answer: 'yes', answeredBy: 'human' })
   const no = await client({ person: () => ({ action: 'decline' }) })
   expect((await no.call(String(d2))).text).toBe(
     `d${d2} land: the person answered no, which stops landing the task; its work stands`,
@@ -221,7 +221,7 @@ test('an answer within a second of showing is not used, nor one to a decision an
   // Answered on the web UI while the dialog showed.
   const busy = await client({
     person: () => {
-      ledger.closeAnswered(d, 'no', 'succeeded')
+      ledger.closeAnswered(d, 'no', 'succeeded', 'human')
       return { action: 'accept' }
     },
   })

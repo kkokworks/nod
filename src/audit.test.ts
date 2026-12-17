@@ -1,0 +1,235 @@
+import { expect, test } from 'bun:test'
+import { audit, auditLines, byAgent, span } from './audit'
+import type { Decision, DecisionReason, Task } from './ledger'
+
+const NOW = new Date('2026-12-17T09:00:00.000Z')
+// The period of one day before NOW starts here.
+const SINCE = '2026-12-16T09:00:00.000Z'
+const at = (hoursBeforeNow: number): string =>
+  new Date(NOW.getTime() - hoursBeforeNow * 3_600_000).toISOString()
+
+let ids = 0
+// A decision asked `asked` hours before now and answered `answered` hours before now, if at all.
+const decision = (
+  taskId: number,
+  reason: DecisionReason,
+  asked: number,
+  answered: number | null,
+  answeredBy: string | null,
+  answer: string | null = answered === null ? null : 'yes',
+  question = `${reason}?\nmore`,
+): Decision => ({
+  id: ++ids,
+  taskId,
+  attemptId: 1,
+  reason,
+  question,
+  answer,
+  createdAt: at(asked),
+  answeredAt: answered === null ? null : at(answered),
+  answeredBy,
+})
+const task = (id: number, over: Partial<Task>): Task => ({
+  id,
+  brief: `Task ${id}\nwith more`,
+  repo: null,
+  branch: null,
+  fromCommit: null,
+  checkCmd: null,
+  model: null,
+  issue: null,
+  retroId: null,
+  todoId: null,
+  rootSession: null,
+  workspace: null,
+  collectedAt: null,
+  head: null,
+  account: null,
+  status: 'running',
+  error: null,
+  createdAt: at(48),
+  finishedAt: null,
+  ...over,
+})
+
+test('a Claude session or a nod worker answers as an agent; a person, the web screen and nod do not', () => {
+  expect(['claude', 'claude:aaaa1111', 'worker:3'].map(byAgent)).toEqual([true, true, true])
+  expect(['human', 'human:ui', 'nod', 'claudette', 'workers', null].map(byAgent)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ])
+})
+
+test('nod audit picks, from the decisions answered in the period or open now, what a person looks over', () => {
+  ids = 0
+  const permissionByClaude = decision(1, 'permission', 1, 0.9, 'claude:aaaa1111')
+  const trustByWorker = decision(2, 'trust', 3, 2.5, 'worker:3')
+  const landByPerson = decision(3, 'land', 1, 0.5, 'human')
+  const landLongByUi = decision(3, 'land', 6, 3, 'human:ui', 'not now')
+  const questionByClaude = decision(4, 'question', 2, 1, 'claude:bbbb2222', 'main\nbecause')
+  const checkByClaude = decision(4, 'check_failed', 2, 1.5, 'claude', 'go on')
+  // Answered before the period.
+  const yesterday = decision(5, 'question', 30, 26, 'claude:aaaa1111')
+  const open = decision(6, 'question', 0.5, null, null)
+  const openLong = decision(6, 'permission', 50, null, null)
+  // nod closed it as its turn went on: no time it was answered.
+  const dismissed = decision(6, 'question', 3, null, 'nod', '(it went on without an answer)')
+  // Closed before nod kept who did.
+  const unknown = decision(7, 'question', 5, 2, null)
+  // Exactly two hours, then a second more.
+  const twoHours = decision(8, 'permission', 4, 2, 'human')
+  const overTwoHours = {
+    ...decision(8, 'permission', 4, 2, 'human'),
+    createdAt: '2026-12-17T04:59:59.000Z',
+  }
+  const droppedByClaude = decision(9, 'question', 4, 3.5, 'claude:aaaa1111', '(dropped)')
+  const droppedUnknown = decision(13, 'question', 4, 3, null, '(dropped)')
+  // Answered right as the period starts, and a moment before.
+  const atStart = decision(14, 'question', 25, 24, 'claude:aaaa1111')
+  const beforeStart = {
+    ...decision(14, 'question', 25, 24, 'claude:aaaa1111'),
+    answeredAt: '2026-12-16T08:59:59.999Z',
+  }
+  const decisions = [
+    permissionByClaude,
+    trustByWorker,
+    landByPerson,
+    landLongByUi,
+    questionByClaude,
+    checkByClaude,
+    yesterday,
+    open,
+    openLong,
+    dismissed,
+    unknown,
+    twoHours,
+    overTwoHours,
+    droppedByClaude,
+    droppedUnknown,
+    atStart,
+    beforeStart,
+  ]
+  const tasks = [
+    task(9, { status: 'cancelled', finishedAt: at(3.5) }),
+    task(10, { status: 'cancelled', finishedAt: at(1), error: 'cancelled by human: not needed' }),
+    task(11, { status: 'cancelled', finishedAt: at(30), error: 'cancelled by human' }),
+    task(12, { status: 'succeeded', finishedAt: at(1) }),
+    task(13, { status: 'cancelled', finishedAt: at(3) }),
+    task(15, {
+      status: 'cancelled',
+      finishedAt: at(2),
+      error: 'task n10 it waits for was cancelled',
+    }),
+  ]
+
+  const found = audit(decisions, tasks, NOW, 1)
+  expect(found.since).toBe(SINCE)
+  expect(found.personsByAgent).toEqual([
+    {
+      decision: permissionByClaude.id,
+      task: 1,
+      reason: 'permission',
+      question: 'permission?',
+      answer: 'yes',
+      by: 'claude:aaaa1111',
+    },
+    {
+      decision: trustByWorker.id,
+      task: 2,
+      reason: 'trust',
+      question: 'trust?',
+      answer: 'yes',
+      by: 'worker:3',
+    },
+  ])
+  expect(found.agentAnswers.map((x) => [x.decision, x.task, x.reason, x.answer, x.by])).toEqual([
+    [questionByClaude.id, 4, 'question', 'main', 'claude:bbbb2222'],
+    [checkByClaude.id, 4, 'check_failed', 'go on', 'claude'],
+    [droppedByClaude.id, 9, 'question', '(dropped)', 'claude:aaaa1111'],
+    [atStart.id, 14, 'question', 'yes', 'claude:aaaa1111'],
+  ])
+  expect(found.waited.map((x) => [x.decision, x.waitSecs, x.open, x.by])).toEqual([
+    [landLongByUi.id, 3 * 3600, false, 'human:ui'],
+    [open.id, 30 * 60, true, null],
+    [openLong.id, 50 * 3600, true, null],
+    [unknown.id, 3 * 3600, false, null],
+    [overTwoHours.id, 2 * 3600 + 1, false, 'human'],
+  ])
+  expect(found.ended).toEqual([
+    { task: 9, title: 'Task 9', at: at(3.5), how: 'dropped', by: 'claude:aaaa1111', note: null },
+    {
+      task: 10,
+      title: 'Task 10',
+      at: at(1),
+      how: 'cancelled',
+      by: null,
+      note: 'cancelled by human: not needed',
+    },
+    { task: 13, title: 'Task 13', at: at(3), how: 'dropped', by: null, note: null },
+    {
+      task: 15,
+      title: 'Task 15',
+      at: at(2),
+      how: 'cancelled',
+      by: null,
+      note: 'task n10 it waits for was cancelled',
+    },
+  ])
+
+  // Two days take in what one day leaves out, before the period.
+  const two = audit(decisions, tasks, NOW, 2)
+  expect(two.agentAnswers.map((x) => x.decision)).toContain(yesterday.id)
+  expect(two.agentAnswers.map((x) => x.decision)).toContain(beforeStart.id)
+  expect(two.ended.map((x) => x.task)).toEqual([9, 10, 11, 13, 15])
+})
+
+test('nod audit prints each group that has anything, the question and the answer each on a line of their own, or one line for none', () => {
+  ids = 0
+  const tasks = [
+    task(5, { status: 'cancelled', finishedAt: at(1), error: 'cancelled by claude:aaaa1111' }),
+  ]
+  const found = audit(
+    [
+      decision(1, 'permission', 1, 0.5, 'worker:2', 'yes', 'Allow git push?\nthe rest'),
+      decision(2, 'question', 1, 0.5, 'claude:aaaa1111', 'main\nwhy', 'Which branch?'),
+      decision(3, 'question', 3.5, null, null, null, 'Go on?'),
+      decision(4, 'land', 5, 2, null, 'yes', 'Push again?'),
+      decision(6, 'question', 2, 1, null, '(dropped)'),
+    ],
+    [...tasks, task(6, { status: 'cancelled', finishedAt: at(1) })],
+    NOW,
+    1,
+  )
+  expect(auditLines(found, 1)).toEqual([
+    `nod audit, the last 1 day (since ${SINCE})`,
+    '',
+    'decisions only a person answers, answered by a session or a worker:',
+    '  d1 permission n1 by worker:2: yes',
+    '    Allow git push?',
+    '',
+    'decisions a session or a worker answered:',
+    '  d2 question n2 by claude:aaaa1111',
+    '    asked: Which branch?',
+    '    answer: main',
+    '',
+    'decisions that waited over 2h00m, and those open:',
+    '  d3 question n3 open 3h30m: Go on?',
+    '  d4 land n4 answered after 3h00m by ?: Push again?',
+    '',
+    'tasks dropped or cancelled:',
+    '  n5 cancelled by claude:aaaa1111: Task 5',
+    '  n6 dropped by ?: Task 6',
+  ])
+  expect(auditLines(audit([], [], NOW, 1), 1)).toEqual(['nothing to look at in the last 1 day'])
+  expect(auditLines(audit([], [], NOW, 7), 7)).toEqual(['nothing to look at in the last 7 days'])
+})
+
+test('a wait reads in minutes, hours and minutes, or days and hours', () => {
+  expect(
+    [0, 59, 60 * 59 + 59, 3600, 2 * 3600 + 5 * 60, 86_399, 86_400, 3 * 86_400 + 4 * 3600].map(span),
+  ).toEqual(['0m', '0m', '59m', '1h00m', '2h05m', '23h59m', '1d0h', '3d4h'])
+})

@@ -260,6 +260,10 @@ export type Decision = {
   // When a person's answer reached a turn waiting on it; null while open, and for one closed while
   // no turn waited on it (dismiss).
   answeredAt: string | null
+  // Who answered or closed it, as actorFromEnv names one (`human`, `claude:<session>`,
+  // `worker:<n>`, NOD_ACTOR's value), or `nod` for one nod closed itself; null while open, and for
+  // one closed before v43.
+  answeredBy: string | null
 }
 
 // What a project's session hears (inbox.ts): a task's end (a status in FINISHED, with the worker's
@@ -894,6 +898,8 @@ export const MIGRATIONS = [
   `,
   // v42: the commit a repo task's branch starts at, from nod add --from; null for the others.
   `alter table tasks add column from_commit text`,
+  // v43: who answered or closed each decision (nod audit); null for those closed before, unknown.
+  `alter table decisions add column answered_by text`,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
@@ -2088,13 +2094,14 @@ export class Ledger {
     })()
   }
 
-  answer(decisionId: number, answer: string): void {
-    this.close(decisionId, answer, 'running', now())
+  // `by`, here and below: who answers or closes it (Decision's answeredBy).
+  answer(decisionId: number, answer: string, by: string): void {
+    this.close(decisionId, answer, 'running', now(), by)
   }
 
   // The human ends the task instead of answering, so nothing counts it a success.
-  drop(decisionId: number): void {
-    this.close(decisionId, '(dropped)', 'cancelled', now())
+  drop(decisionId: number, by: string): void {
+    this.close(decisionId, '(dropped)', 'cancelled', now(), by)
   }
 
   // The person ends the task with no decision to drop (nod cancel); `why`, who did and why, is its
@@ -2105,15 +2112,15 @@ export class Ledger {
 
   // The person answers or drops a decision on landing the task (land.ts), which leaves it `status`:
   // succeeded, since its work stands either way.
-  closeAnswered(decisionId: number, answer: string, status: TaskStatus): void {
-    this.close(decisionId, answer, status, now())
+  closeAnswered(decisionId: number, answer: string, status: TaskStatus, by: string): void {
+    this.close(decisionId, answer, status, now(), by)
   }
 
   // Closes a decision no turn waits on: one nod closes as its worker goes on without it, or one a
   // person answers or drops on a task that ended. No answer reaches a turn, so it has no answeredAt
   // and the wait for answers (stats) leaves it out; the task stays as it is.
-  dismiss(decisionId: number, answer: string): void {
-    this.close(decisionId, answer, null, null)
+  dismiss(decisionId: number, answer: string, by: string): void {
+    this.close(decisionId, answer, null, null, by)
   }
 
   private close(
@@ -2121,11 +2128,17 @@ export class Ledger {
     answer: string,
     next: TaskStatus | null,
     answeredAt: string | null,
+    answeredBy: string,
   ): void {
     this.db.transaction(() => {
       const decision = this.decision(decisionId)
       if (decision.answer !== null) throw new Error(`decision d${decisionId} is already answered`)
-      this.run(q.updateTable('decisions').set({ answer, answeredAt }).where('id', '=', decisionId))
+      this.run(
+        q
+          .updateTable('decisions')
+          .set({ answer, answeredAt, answeredBy })
+          .where('id', '=', decisionId),
+      )
       if (next !== null) this.setStatus(decision.taskId, next, null)
     })()
   }
@@ -2144,6 +2157,17 @@ export class Ledger {
 
   openDecisions(): Decision[] {
     return this.run(q.selectFrom('decisions').selectAll().where('answer', 'is', null).orderBy('id'))
+  }
+
+  // The decisions open now or answered since `since`, which nod audit picks from (audit.ts).
+  decisionsSince(since: string): Decision[] {
+    return this.run(
+      q
+        .selectFrom('decisions')
+        .selectAll()
+        .where((eb) => eb.or([eb('answer', 'is', null), eb('answeredAt', '>=', since)]))
+        .orderBy('id'),
+    )
   }
 
   // The trust decisions a person answered or dropped, the latest answer first, with their task's repo
