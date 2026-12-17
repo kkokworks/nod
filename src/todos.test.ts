@@ -613,7 +613,7 @@ test("nameRefusal lets the latest session of an orchestrator become another orch
   // A new name, or a name only a project's session has, is free.
   expect(nameRefusal(helper, { ...seen, latest: null, others: [] })).toBeNull()
   // Nor does another name leave a project in charge of none: the name it leaves is held to it too.
-  const leaving = { name: 'north', inCharge: [4] }
+  const leaving = { name: 'north', inCharge: [4], helpers: [] }
   expect(nameRefusal(helper, { ...seen, latest: null, others: [], leaving })).toBe(
     'north is the orchestrator in charge of p4; put lead in charge of each first: nod project set p4 --orchestrator lead',
   )
@@ -627,6 +627,21 @@ test("nameRefusal lets the latest session of an orchestrator become another orch
   ).toBeNull()
   // A helper's seat stays usable when its orchestrator is no orchestrator now (it became a helper).
   expect(nameRefusal(helper, { ...seen, latest, orchestrator: 'helper' })).toBeNull()
+  // An orchestrator with helpers leaves its name for no seat; nor helps itself under another name.
+  const helped = { ...leaving, inCharge: [], helpers: ['mail'] }
+  for (const want of [helper, seat('relay'), seat('helper', 2)]) {
+    expect(nameRefusal(want, { ...seen, latest: null, others: [], leaving: helped })).toBe(
+      "north has helpers mail, which would be left with no orchestrator; give each another first: nod session claim <helper> --role helper --orchestrator <name>, run in that helper's session",
+    )
+  }
+  expect(nameRefusal(seat('helper', 'north'), { ...seen, latest: null, others: [], leaving })).toBe(
+    'this session is the orchestrator north, which cannot help itself; give the helper another orchestrator',
+  )
+  // From a session that does not hold the name, that it is taken comes first, as handing the
+  // projects over would not help.
+  expect(
+    nameRefusal(helper, { ...seen, latest: { ...seen.latest, asking: false }, inCharge: [3] }),
+  ).toBe('the name notes is taken by role orchestrator')
 })
 
 test("workOf: an orchestrator's work in no project is its helper's that added it or was handed it while that helps it, else its own; no orchestrator, nobody's", () => {
@@ -745,7 +760,7 @@ test("an orchestrator's helper is heard of the work in no project it added or wa
   expect(ledger.db.query('select count(*) n from orchestrator_helpers').get()).toEqual({ n: 0 })
 })
 
-test("a helper leaving its orchestrator leaves its work there, handed or not, and the orchestrator has it as its own; a helper's seat outlives its orchestrator", () => {
+test('a helper leaving its orchestrator leaves its work there, handed or not, and the orchestrator has it as its own; an orchestrator with helpers keeps its name', () => {
   const { ledger, todos } = books()
   const [LEAD, NOTES, MAIL] = ['key-lead', 'key-notes', 'key-mail']
   const lead = todos.addSession({ role: 'orchestrator', name: 'lead' }, LEAD, '/w')
@@ -795,12 +810,40 @@ test("a helper leaving its orchestrator leaves its work there, handed or not, an
   expect(work(kept)).toEqual({ orchestrator: 'lead', helper: null })
   todos.handTask(kept.id, 'notes')
   expect(work(kept)).toEqual({ orchestrator: 'lead', helper: 'notes' })
+  // Under another name with the same orchestrator, what it adds goes with it.
+  const fresh = by(NOTES)
+  const rows = hands()
+  todos.claimSession(of('gtd'), NOTES, '/w')
+  expect(work(fresh)).toEqual({ orchestrator: 'lead', helper: 'gtd' })
+  expect(hands()).toEqual(rows)
 
-  // lead itself becomes another's helper: its helpers' seats still open as they are.
+  // lead may not leave its name while it has helpers, whatever it becomes.
   todos.addSession({ role: 'orchestrator', name: 'boss' }, 'key-boss', '/w')
-  todos.claimSession({ role: 'helper', name: 'lead', orchestrator: 'boss' }, LEAD, '/w')
-  expect(() => todos.checkName(of('notes'))).not.toThrow()
-  expect(() => todos.checkName(of('docs'))).toThrow('no orchestrator session is named lead')
+  const left = 'lead has helpers gtd, mail, which would be left with no orchestrator'
+  expect(() =>
+    todos.claimSession({ role: 'helper', name: 'lead', orchestrator: 'boss' }, LEAD, '/w'),
+  ).toThrow(left)
+  expect(() => todos.claimSession({ role: 'relay', name: 'lead' }, LEAD, '/w')).toThrow(left)
+  expect(() => todos.claimSession(p.id, LEAD, '/w')).toThrow(left)
+  expect(todos.session(LEAD)?.role).toBe('orchestrator')
+  // Nor be its own helper by another name.
+  expect(() =>
+    todos.claimSession({ role: 'helper', name: 'aide', orchestrator: 'lead' }, LEAD, '/w'),
+  ).toThrow('this session is the orchestrator lead, which cannot help itself')
+})
+
+test("an older session of a helper's name leaving takes nothing of the latest's work", () => {
+  const { ledger, todos } = books()
+  const lead = { role: 'orchestrator', name: 'lead' } as const
+  const notes = { role: 'helper', name: 'notes', orchestrator: 'lead' } as const
+  todos.addSession(lead, 'key-lead', '/w')
+  todos.addSession(notes, 'key-old', '/w')
+  todos.addSession(notes, 'key-new', '/w')
+  const t = ledger.get(todos.delegateNew({ ...task, rootSession: 'key-new' }, null, 'human'))
+  todos.claimSession({ role: 'relay', name: 'scratch' }, 'key-old', '/w')
+  expect(todos.noProjectWork(t)).toEqual({ orchestrator: 'lead', helper: 'notes' })
+  expect(todos.isMine('key-new', t)).toBe(true)
+  expect(ledger.db.query('select count(*) n from task_hands').get()).toEqual({ n: 0 })
 })
 
 test("an orchestrator's latest session becomes another orchestrator's helper by its name, what it added staying its own, once its projects went to another", () => {
@@ -857,6 +900,13 @@ test("an orchestrator's latest session becomes another orchestrator's helper by 
     'the name notes is taken by role helper',
   )
   expect(() => todos.checkName(helper)).not.toThrow()
+  // Made an orchestrator again by its name, what it added comes back with it, nothing written.
+  todos.claimSession(orchestrator('notes'), NOTES, '/w')
+  for (const t of [old, added]) {
+    expect(todos.noProjectWork(t)).toEqual({ orchestrator: 'notes', helper: null })
+    expect(todos.listener(null, t)?.sessionKey).toBe(NOTES)
+  }
+  expect(ledger.db.query('select count(*) n from task_hands').get()).toEqual({ n: 0 })
 })
 
 test("a project's helpers come by name, each by its latest session, with its description, which a new session of the name keeps, and its unfinished tasks", () => {

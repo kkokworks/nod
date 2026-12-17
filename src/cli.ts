@@ -278,7 +278,9 @@ const USAGE = `usage:
                                    helper so by its own name, its ID and conversation kept, and
                                    what it added in no project stays its own; not while a project
                                    is in its charge, by that name or the one it leaves (nod
-                                   project set p<n> --orchestrator <name> moves it first)
+                                   project set p<n> --orchestrator <name> moves it first). An
+                                   orchestrator with helpers leaves its name for no seat until
+                                   each helper is another's
   nod session set <name> --description <text>
                                    what the helper of that name is for from now on; an empty one
                                    clears it. nod open gives it to the helper's Claude from its
