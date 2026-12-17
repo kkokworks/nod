@@ -111,6 +111,9 @@ import { cutLine, firstLine, oneLine } from './view'
 // worker never needs to sleep for one; a report a hook of the person's holds back starts none, and is
 // asked about (restingTurns). The prompt says "agent": "subagent" is the repo worker's
 // review (SUBAGENT_REVIEW_PROMPT), which tests tell apart by that word.
+// What can be undone a worker decides itself and writes down in `Decided:` lines, which nod audit
+// shows (decidedLines in report.ts): two in five of a month's questions it could have decided so
+// (docs/design.md 「워커가 스스로 정하는 것」).
 const WORKER_PROMPT = `You are a nod worker. Do only the task you were given, inside the current directory.
 Shell commands run in a sandbox: writing outside this directory and network access to most hosts
 are blocked. Do not try to get around it.
@@ -123,6 +126,17 @@ Whenever you stop, end your final message with exactly one line in one of these 
 NOD: done | <one-line summary>      (finished, and you checked the result yourself)
 NOD: question | <your question>     (you need a human decision, a permission, or access you lack)
 NOD: failed | <reason>              (you cannot do the task)
+Do not ask about what can be undone: take the option you would recommend and go on. That covers
+choosing among ways that all work; work you find outside the task, which you leave undone and name
+in your report, doing only the task; finishing once the end the task names is reached and the
+checks pass; and anything else in this directory that can be undone. Still ask before writing
+outside this directory and your scratchpad (to another service too) or doing anything hard to
+undo, when what you recommend goes against the task's words, about any personal data or security
+matter (one outside the task too), about a person's taste or wording, and about what the task says
+to ask about. What the task says you may decide or must ask about comes before these defaults. For
+each choice you made without asking, add a line above that last line, keeping "Decided:" in
+English (no line if you made none):
+Decided: <what you chose> — <why>
 A human answers questions later in this same conversation, and of a long final message sees only the
 start at first. So to ask one, put what they decide on its first line, in one sentence, then the
 options and what each leads to, then the one you recommend and why, and background and evidence last.

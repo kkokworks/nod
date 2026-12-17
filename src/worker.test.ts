@@ -57,6 +57,7 @@ import {
 import { notify } from './notify'
 import { PROMPTED_OPTION, sessionName, socketsDir, workspaceOf } from './place'
 import { AT_ONCE, readAtOnce, spawn } from './proc'
+import { decidedLines, parseReport } from './report'
 import { askedAgain, REBUILT, reviewBrief, withoutRebuilt } from './review'
 import { retroBrief } from './rules'
 import { MAX_RUNS, runEdit, withRuns } from './runs'
@@ -1628,6 +1629,31 @@ it('a repo worker is told to have a subagent review its branch from where it sta
   expect(every).toContain(
     'to ask one, put what they decide on its first line, in one sentence, then the options and what each leads to, then the one you recommend and why, and background and evidence last. A question that only waits for background work needs none of this: If you stop while background work you started',
   )
+  // What can be undone it decides itself and writes down for nod audit (decidedLines), in a line
+  // no NOD: reading takes; what reaches outside, cannot be undone, or is the person's still goes to
+  // them, and the brief's own allowance comes first.
+  expect(every).toContain(
+    'Do not ask about what can be undone: take the option you would recommend and go on.',
+  )
+  expect(every).toContain(
+    'work you find outside the task, which you leave undone and name in your report, doing only the task;',
+  )
+  expect(every).toContain(
+    'finishing once the end the task names is reached and the checks pass; and anything else in this directory that can be undone.',
+  )
+  expect(every).toContain(
+    "Still ask before writing outside this directory and your scratchpad (to another service too) or doing anything hard to undo, when what you recommend goes against the task's words, about any personal data or security matter (one outside the task too), about a person's taste or wording, and about what the task says to ask about.",
+  )
+  expect(every).toContain(
+    'What the task says you may decide or must ask about comes before these defaults.',
+  )
+  const example = workerPrompt(ledger, null)
+    .split('\n')
+    .find((l) => l.startsWith('Decided:'))
+  expect(example).toBe('Decided: <what you chose> — <why>')
+  expect(every).toContain('keeping "Decided:" in English (no line if you made none):')
+  expect(decidedLines(example ?? '')).toEqual(['<what you chose> — <why>'])
+  expect(parseReport(example ?? '')).toBeNull()
   expect(every).toContain('NOD: tell n<task> <message, on one line>')
   // Not one made up from an issue key the brief names.
   expect(every).toContain(

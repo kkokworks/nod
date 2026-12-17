@@ -69,19 +69,25 @@ export const nodLines = (text: string, word: string): string[] =>
     .map(nodLine)
     .filter((l): l is string => l !== null && new RegExp(`^NOD:\\s*${word}\\b`, 'i').test(l))
 
-// A report line as `NOD:…`, or null for one that is not. The ticks or emphasis it opens with close
-// right after its `NOD:` (`**NOD:** tell …`) or at its end (`**NOD: tell …**`), and no more of
-// them goes than opened, so a message that ends in `*` or a tick keeps it. Counted, not matched by
-// a pattern that backtracks: a worker's line may be long.
+// A report line as `NOD:…`, or null for one that is not.
 function nodLine(raw: string): string | null {
+  return marked(raw, /^([`*]*)NOD:/i, 'NOD:')
+}
+
+// A line that opens with `head` (`pattern`, with the marks before it as its group), as
+// `<head><rest>`, or null for one that does not. The ticks or emphasis it opens with close right
+// after its head (`**NOD:** tell …`) or at its end (`**NOD: tell …**`), and no more of them goes
+// than opened, so a message that ends in `*` or a tick keeps it. Counted, not matched by a pattern
+// that backtracks: a worker's line may be long.
+function marked(raw: string, pattern: RegExp, head: string): string | null {
   const line = raw.trim()
-  const [opened, marks = ''] = /^([`*]*)NOD:/i.exec(line) ?? []
+  const [opened, marks = ''] = pattern.exec(line) ?? []
   if (opened === undefined) return null
   const rest = line.slice(opened.length)
-  if (marks !== '' && rest.startsWith(marks)) return `NOD:${rest.slice(marks.length)}`
+  if (marks !== '' && rest.startsWith(marks)) return `${head}${rest.slice(marks.length)}`
   let end = rest.length
   while (end > 0 && rest.length - end < marks.length && '`*'.includes(rest.charAt(end - 1))) end--
-  return `NOD:${rest.slice(0, end)}`
+  return `${head}${rest.slice(0, end)}`
 }
 
 // The `NOD: in {…}` lines of a report, or what is wrong with them, to send back to the worker.
@@ -125,6 +131,27 @@ export function parseTells(text: string): { tells: Tell[] } | { error: string } 
     tells.push({ to: Number(to), text: said.trim() })
   }
   return { tells }
+}
+
+// The `Decided: <what> — <why>` lines of a report: what its worker chose itself instead of asking
+// (WORKER_PROMPT in worker.ts), which nod audit shows. Not `NOD:` lines: nod acts on none of them,
+// and a pull request's text keeps them. A list's mark may come before one, and ticks or emphasis
+// around it as around a `NOD:` line, or bold closing before its colon. Not a choice: one in code the
+// text keeps whole, or opening with `Decided:` in ticks of its own, which quote the form, and one
+// that says there was none.
+export function decidedLines(report: string): string[] {
+  const lines = report.split('\n')
+  const code = keptCode(lines)
+  return lines.flatMap((line, i) => {
+    const item = line
+      .trim()
+      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+      .replace(/^(\*+)Decided\1:/, 'Decided:')
+    const quoted = /^`+Decided:`/.test(item)
+    const said = code[i] || quoted ? null : marked(item, /^([`*]*)Decided:/, 'Decided:')
+    const what = said?.slice('Decided:'.length).trim()
+    return what === undefined || /^\(?(none|nothing|n\/a)?\)?\.?$/i.test(what) ? [] : [what]
+  })
 }
 
 // The pull request's text a worker writes above its report line: the title, then the body. The

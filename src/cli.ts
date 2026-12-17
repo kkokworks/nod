@@ -145,14 +145,17 @@ const USAGE = `usage:
                                    answered; those the root session answers itself (question,
                                    check_failed, interrupted) that a session or a worker
                                    answered, with the question's and the answer's first lines;
-                                   those that waited over 2 hours, and every one open now, with
-                                   how long; the tasks dropped or cancelled. One line when there is none. Each decision records
-                                   who answered or closed it as a todo's change does: human,
-                                   claude:<session>, worker:<n>, $NOD_ACTOR (the web screen's
-                                   human:ui), or nod for one nod closed itself (a turn that went
-                                   on, a task that ended); a decision closed before nod kept it
-                                   has none, and one closed with no time it was answered (nod's
-                                   own, or an answer to a task that had ended) is in no period.
+                                   what workers decided themselves instead of asking (their
+                                   reports' Decided: lines, each once a task); those that waited
+                                   over 2 hours, and every one open now, with how long; the
+                                   tasks dropped or cancelled. One line when there is none.
+                                   Each decision records who answered or closed it as a todo's
+                                   change does: human, claude:<session>, worker:<n>, $NOD_ACTOR
+                                   (the web screen's human:ui), or nod for one nod closed itself
+                                   (a turn that went on, a task that ended); a decision closed
+                                   before nod kept it has none, and one closed with no time it
+                                   was answered (nod's own, or an answer to a task that had
+                                   ended) is in no period.
                                    --json: the groups as one JSON object
   nod cancel <task> [--reason <text>]
                                    end a task that has not ended (queued, running, waiting on a
@@ -670,7 +673,14 @@ switch (command) {
     }
     const days = Number(values.days)
     const now = new Date()
-    const found = audit(ledger.decisionsSince(auditSince(now, days)), ledger.list(), now, days)
+    const since = auditSince(now, days)
+    const found = audit(
+      ledger.decisionsSince(since),
+      ledger.list(),
+      ledger.reportsSince(since),
+      now,
+      days,
+    )
     console.log(values.json ? JSON.stringify(found, null, 2) : auditLines(found, days).join('\n'))
     break
   }

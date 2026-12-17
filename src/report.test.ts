@@ -1,5 +1,13 @@
 import { expect, it } from 'bun:test'
-import { parseCaptures, parseReport, parseRun, parseTells, prText, reportStart } from './report'
+import {
+  decidedLines,
+  parseCaptures,
+  parseReport,
+  parseRun,
+  parseTells,
+  prText,
+  reportStart,
+} from './report'
 
 it('the report line is read from the end, through Markdown emphasis', () => {
   expect(parseReport('NOD: question | old\nmore\n**NOD: Done** | `shipped`')).toEqual({
@@ -93,6 +101,64 @@ it('a report says what to tell other tasks in NOD: tell lines, which nod reads o
       error: expect.stringContaining(bad),
     })
   }
+})
+
+it('a report says what its worker decided itself in Decided: lines, not in code, which no NOD: reading takes', () => {
+  const report = [
+    'Done.',
+    'Decided: kept the old flag name — both work, and renaming it is a separate change',
+    '- Decided: skipped the flaky test outside the task — named in the report',
+    '* **Decided:** used a set\r',
+    '  + Decided:   left the docs as they are   ',
+    'Decided:',
+    'decided: lowercase is prose',
+    'I Decided: mid-line is prose',
+    'Decided:a set with no space',
+    '**Decided: bold all through — as NOD: lines are**',
+    '`Decided: in ticks`',
+    '1. Decided: numbered',
+    '2) *Decided:* numbered **again**',
+    '- **Decided**: bold closing before the colon',
+    '`Decided:` lines quote the form',
+    'Decided: none',
+    'Decided: (none)',
+    '- Decided: Nothing.',
+    'Decided: n/a',
+    'Decided: none of the three ways worked, so the fourth',
+    '```',
+    'Decided: <what you chose> — <why>',
+    '```',
+    'NOD: done | shipped',
+  ].join('\n')
+  expect(decidedLines(report)).toEqual([
+    'kept the old flag name — both work, and renaming it is a separate change',
+    'skipped the flaky test outside the task — named in the report',
+    'used a set',
+    'left the docs as they are',
+    'a set with no space',
+    'bold all through — as NOD: lines are',
+    'in ticks',
+    'numbered',
+    'numbered **again**',
+    'bold closing before the colon',
+    'none of the three ways worked, so the fourth',
+  ])
+  // nod reads the rest of the report as before, and a pull request's text keeps the lines.
+  expect(parseReport(report)).toEqual({ status: 'done', text: 'shipped' })
+  expect(parseCaptures(report)).toEqual({ captures: [] })
+  expect(parseTells(report)).toEqual({ tells: [] })
+  expect(prText(`# Title\n${report}`)?.body).toContain('Decided: kept the old flag name')
+  // A fence never closed, or one around the report line, quotes nothing: its lines are the report.
+  expect(decidedLines('```\nDecided: a\nNOD: done | ok')).toEqual(['a'])
+  expect(decidedLines('```\nDecided: a\nNOD: done | ok\n```')).toEqual(['a'])
+  expect(decidedLines('NOD: done | nothing decided')).toEqual([])
+  // A long line reads at once.
+  expect(decidedLines(`${' '.repeat(100_000)}x`)).toEqual([])
+  expect(decidedLines(`-${' '.repeat(100_000)}x`)).toEqual([])
+  expect(decidedLines(`${'1'.repeat(100_000)}x`)).toEqual([])
+  expect(decidedLines(`${'*'.repeat(100_000)}Decided: x`)).toEqual(['x'])
+  expect(decidedLines(`${'*'.repeat(100_000)}Decided${'*'.repeat(99_999)}: x`)).toEqual([])
+  expect(decidedLines(`${'`'.repeat(100_000)}x`)).toEqual([])
 })
 
 it('a decision shows a long report from its start, then where all of it is and its report line', () => {
