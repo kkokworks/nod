@@ -114,6 +114,10 @@ it('a report says what its worker decided itself in Decided: lines, not in code,
     'decided: lowercase is prose',
     'I Decided: mid-line is prose',
     'Decided:a set with no space',
+    '**Decided: bold all through — as NOD: lines are**',
+    '`Decided: in ticks`',
+    '1. Decided: numbered',
+    '2) *Decided:* numbered **again**',
     '```',
     'Decided: <what you chose> — <why>',
     '```',
@@ -125,6 +129,10 @@ it('a report says what its worker decided itself in Decided: lines, not in code,
     'used a set',
     'left the docs as they are',
     'a set with no space',
+    'bold all through — as NOD: lines are',
+    'in ticks',
+    'numbered',
+    'numbered **again**',
   ])
   // nod reads the rest of the report as before, and a pull request's text keeps the lines.
   expect(parseReport(report)).toEqual({ status: 'done', text: 'shipped' })
@@ -138,6 +146,8 @@ it('a report says what its worker decided itself in Decided: lines, not in code,
   // A long line reads at once.
   expect(decidedLines(`${' '.repeat(100_000)}x`)).toEqual([])
   expect(decidedLines(`-${' '.repeat(100_000)}x`)).toEqual([])
+  expect(decidedLines(`${'1'.repeat(100_000)}x`)).toEqual([])
+  expect(decidedLines(`${'*'.repeat(100_000)}Decided: x`)).toEqual(['x'])
 })
 
 it('a decision shows a long report from its start, then where all of it is and its report line', () => {

@@ -1642,7 +1642,7 @@ it('a repo worker is told to have a subagent review its branch from where it sta
     'finishing once the end the task names is reached and the checks pass; and anything else in this directory that can be undone.',
   )
   expect(every).toContain(
-    "Still ask before writing outside this directory or doing anything hard to undo, when what you recommend goes against the task's words, about any personal data or security matter (one outside the task too), about a person's taste or wording, and about what the task says to ask about.",
+    "Still ask before writing outside this directory and your scratchpad (to another service too) or doing anything hard to undo, when what you recommend goes against the task's words, about any personal data or security matter (one outside the task too), about a person's taste or wording, and about what the task says to ask about.",
   )
   expect(every).toContain(
     'What the task says you may decide or must ask about comes before these defaults.',
