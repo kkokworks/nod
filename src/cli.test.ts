@@ -17,6 +17,7 @@ import { projectFolder, tempFolder } from '../test/projects'
 import { git } from '../test/remote'
 import { tempDirs } from '../test/tmp'
 import { Ledger } from './ledger'
+import { Outbox } from './outbox'
 import { workspaceOf } from './place'
 import { DEFAULT_SCREENS } from './screens'
 import { BOARD, openMcp, openSettings } from './settings'
@@ -687,6 +688,16 @@ exit 3
   const warned = open(here, 'p1')
   expect(warned.code).toBe(3)
   expect(warned.err).toContain(`nod: the Claude account ${account} has nod's hooks or server`)
+  // Of an earlier nod, which gave no outbox guard: the same commands, one hook fewer.
+  writeFileSync(
+    join(account, 'settings.json'),
+    JSON.stringify({
+      hooks: { ...settings.hooks, PreToolUse: settings.hooks.PreToolUse.slice(0, 1) },
+    }),
+  )
+  expect(open(here, 'p1').err).toContain(
+    `nod: the Claude account ${account} has nod's hooks, but not all this nod gives (the outbox guard, say), so a session started again without nod open goes without them: nod setup claude prints them anew`,
+  )
   rmSync(join(account, 'settings.json'))
 
   // A session of no project opens by its name, the same way, once --role gave it one.
@@ -1984,6 +1995,29 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
   ledger.answer(decided.d, 'main', 'claude:aaaa1111')
   const open = asked('question', 'Go on?')
   ledger.cancel(open.taskId, 'cancelled by human')
+  // A message the outbox has held a day and more, and one added since, which waits no day yet.
+  const box = new Outbox(ledger)
+  const message = (place: string) =>
+    box.add(
+      {
+        place,
+        recipients: ['U2', 'U1'],
+        body: 'Done, see the link.',
+        requester: 'U1',
+        purpose: 'answer the question in the thread',
+        source: null,
+        afterId: null,
+        sessionKey: null,
+        projectId: null,
+      },
+      'claude:aaaa1111',
+    )
+  const stale = message('https://chat.example.com/archives/C1/p1')
+  ledger.db.run('update outbox set created_at = ? where id = ?', [
+    new Date(Date.now() - 25.5 * 3_600_000).toISOString(),
+    stale.id,
+  ])
+  message('https://chat.example.com/archives/C1/p2')
 
   const text = out('--days', '2')
   expect(text).toStartWith('nod audit, the last 2 days (since ')
@@ -1998,6 +2032,9 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
   )
   expect(text).toContain(`  d${open.d} question n${open.taskId} open 0m: Go on?\n`)
   expect(text).toContain(`  n${open.taskId} cancelled by human: question task\n`)
+  expect(text).toEndWith(
+    `messages in the outbox 1d0h or longer, neither sent nor dropped:\n  o${stale.id} waiting 1d1h, to https://chat.example.com/archives/C1/p1 for U1, U2, added by claude:aaaa1111\n    for: answer the question in the thread\n`,
+  )
   const json = JSON.parse(out('--json'))
   expect(Object.keys(json)).toEqual([
     'since',
@@ -2006,7 +2043,9 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
     'decided',
     'waited',
     'ended',
+    'unsent',
   ])
+  expect(json.unsent).toMatchObject([{ item: stale.id, recipients: ['U1', 'U2'] }])
   expect(json.decided).toMatchObject([
     { task: allowed.taskId, text: expect.stringMatching(/^pushed/) },
   ])

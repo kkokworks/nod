@@ -920,6 +920,29 @@ export const MIGRATIONS = [
     primary key (orchestrator, name)
   );
   `,
+  // v45: the outbox (outbox.ts): what a session wants sent outside, kept until the orchestrator
+  // sends it or it is dropped. `recipients`: a JSON array of the messenger's user IDs.
+  `
+  create table outbox (
+    id integer primary key,
+    place text not null,
+    recipients text not null,
+    body text not null,
+    requester text not null,
+    purpose text not null,
+    source text,
+    after_id integer references outbox(id),
+    session_key text,
+    project_id integer references projects(id),
+    actor text not null,
+    status text not null check (status in ('added', 'sent', 'dropped')),
+    sent_url text,
+    note text,
+    created_at text not null,
+    closed_at text,
+    closed_by text
+  );
+  `,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version

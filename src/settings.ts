@@ -29,11 +29,13 @@ export const CLI = join(import.meta.dirname, 'cli.ts')
 // dialog. Claude Code runs SessionStart hooks again once it has compacted the conversation, with
 // the matcher `compact` (2.1.310), for onCompact. `sockets`: the worker's socketsDir. `denyWrite`:
 // what its sandbox may not write although Claude Code opens it, a repo's shared git folder
-// (sharedGitDenies in branch.ts); a deny there wins over any allow.
+// (sharedGitDenies in branch.ts); a deny there wins over any allow. And the outbox guard, as every
+// session has it (guardHooks): a worker's MCP tools reach outside its sandbox.
 export function workerSettings(
   started: string | null,
   sockets: string,
   denyWrite: string[],
+  home = nodHome(),
 ): string {
   const touch = (file: string) => [
     { hooks: [{ type: 'command', command: `touch ${quote(file)}` }] },
@@ -62,6 +64,7 @@ export function workerSettings(
       PostToolUseFailure: [{ hooks: [{ type: 'command', command: hook('tool') }] }],
       StopFailure: [{ hooks: [{ type: 'command', command: hook('stop-failure') }] }],
       UserPromptSubmit: [{ hooks: [{ type: 'command', command: hook('prompt') }] }],
+      PreToolUse: guardHooks(home),
       SessionStart: [
         { matcher: 'compact', hooks: [{ type: 'command', command: hook('compact') }] },
         ...(started === null ? [] : touch(started)),
@@ -82,14 +85,32 @@ const hook = (event: string): string => `${quote(process.execPath)} ${quote(CLI)
 // Claude Code started again without nod open's environment runs the same hooks from the person's
 // settings (setupClaude), and Claude Code runs a hook it finds in both once only if its command is
 // the same (measured on 2.1.351). A home given relative is named whole: each session runs its hooks
-// in its own folder.
+// in its own folder. And, for every session, a relay's too, the outbox guard (guardHooks).
 export function openSettings(relays = false, home = nodHome()): string {
-  const run = (event: string): string => `NOD_HOME=${quote(resolve(home))} ${hook(event)}`
-  const inbox = [{ hooks: [{ type: 'command', command: run('inbox'), timeout: INBOX_HOOK_SECS }] }]
-  const ask = [{ matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: run('ask') }] }]
-  const asks = relays ? {} : { PreToolUse: ask }
-  return JSON.stringify({ hooks: { SessionStart: inbox, SessionEnd: inbox, ...asks } })
+  const inbox = [
+    { hooks: [{ type: 'command', command: homeHook(home, 'inbox'), timeout: INBOX_HOOK_SECS }] },
+  ]
+  const ask = [
+    { matcher: 'AskUserQuestion', hooks: [{ type: 'command', command: homeHook(home, 'ask') }] },
+  ]
+  const PreToolUse = [...(relays ? [] : ask), ...guardHooks(home)]
+  return JSON.stringify({ hooks: { SessionStart: inbox, SessionEnd: inbox, PreToolUse } })
 }
+
+// A hook's command naming nod's home whole, so the same in nod open's flags, a worker's and the
+// account's settings (setupClaude), which Claude Code then runs once.
+const homeHook = (home: string, event: string): string =>
+  `NOD_HOME=${quote(resolve(home))} ${hook(event)}`
+
+// The outbox guard (guardHook in cli.ts, guardMatch in outbox.ts): before each Bash command (and
+// Monitor's, which a Bash matcher gets as Bash calls, 2.1.314 docs) and each MCP tool, so a call
+// the person registered as a send stops in any session but an orchestrator's. Two matchers, as
+// docs say only `Bash`-like ones get Monitor's; a call matches one of them, so the hook runs once.
+const guardHooks = (home: string) =>
+  ['Bash', 'mcp__.*'].map((matcher) => ({
+    matcher,
+    hooks: [{ type: 'command', command: homeHook(home, 'guard') }],
+  }))
 
 // The tool of nod's MCP server (mcp.ts) as the model calls it, allowed so no prompt asks for it:
 // all it does is show the person a dialog.
@@ -153,7 +174,12 @@ const accountServer = (home: string) => ({
 const Hooked = z.object({
   hooks: z.record(
     z.string(),
-    z.array(z.object({ hooks: z.array(z.object({ command: z.unknown() })) })),
+    z.array(
+      z.object({
+        matcher: z.unknown().optional(),
+        hooks: z.array(z.object({ command: z.unknown() })),
+      }),
+    ),
   ),
 })
 const Served = z.object({
@@ -166,34 +192,46 @@ const Served = z.object({
   }),
 })
 
-// Whether what nod setup claude printed, as the Claude account has it (`settings`: its settings.json,
-// `account`: its .claude.json, as text, null for none), runs another nod, bun or home than this one:
-// a hook of nod hook inbox or ask in other words than openSettings', or a server named nod with
-// another command. Those fail once that nod or bun is gone (a bun's path may hold its version), and
-// meanwhile run beside nod open's own hooks, so nod open says so. False when the account has none
-// of them, or they match. A file that does not parse is Claude Code's to report.
+// How what nod setup claude printed, as the Claude account has it (`settings`: its settings.json,
+// `account`: its .claude.json, as text, null for none), differs from what this nod prints, so nod
+// open says to add it anew. `moved`: it runs another nod, bun or home than this one, a hook of nod
+// hook inbox, ask or guard in other words than openSettings', or a server named nod with another
+// command; those fail once that nod or bun is gone (a bun's path may hold its version), and
+// meanwhile run beside nod open's own hooks. `missing`: the account has nod's hooks, but not all of
+// openSettings', each under its event and matcher (one this nod added since, as the outbox guard,
+// or its MCP half left out). Null when the account has none of them, or they match. A file that
+// does not parse is Claude Code's to report.
 export function setupDrift(
   settings: string | null,
   account: string | null,
   home = nodHome(),
-): boolean {
-  const commands = (text: string | null): unknown[] =>
-    Object.values(Hooked.safeParse(jsonOrNull(text ?? '')).data?.hooks ?? {}).flatMap((matchers) =>
-      matchers.flatMap((m) => m.hooks.map((h) => h.command)),
+): 'moved' | 'missing' | null {
+  // Each hook as its event, matcher and command.
+  const hooks = (text: string | null) =>
+    Object.entries(Hooked.safeParse(jsonOrNull(text ?? '')).data?.hooks ?? {}).flatMap(
+      ([event, matchers]) =>
+        matchers.flatMap((m) =>
+          m.hooks.map((h) => ({ command: h.command, at: JSON.stringify([event, m.matcher]) })),
+        ),
     )
-  const ours = new Set(commands(openSettings(false, home)))
-  const nods = commands(settings).filter(
-    (c) => typeof c === 'string' && /cli\.ts'? hook (inbox|ask)$/.test(c),
+  const ours = hooks(openSettings(false, home))
+  const nods = hooks(settings).filter(
+    (h) => typeof h.command === 'string' && /cli\.ts'? hook (inbox|ask|guard)$/.test(h.command),
   )
-  if (nods.some((c) => !ours.has(c))) return true
+  if (nods.some((n) => !ours.some((o) => o.command === n.command))) return 'moved'
   const nod = Served.safeParse(jsonOrNull(account ?? '')).data?.mcpServers.nod
   const want = accountServer(home)
-  return (
+  if (
     nod !== undefined &&
     (nod.command !== want.command ||
       JSON.stringify(nod.args) !== JSON.stringify(want.args) ||
       nod.env?.NOD_HOME !== want.env.NOD_HOME)
-  )
+  ) {
+    return 'moved'
+  }
+  const has = (o: (typeof ours)[number]) =>
+    nods.some((n) => n.command === o.command && n.at === o.at)
+  return nods.length > 0 && !ours.every(has) ? 'missing' : null
 }
 
 // The Claude Code mod that shows the ledger in a pane beside the chat (mods/nod-board), in the

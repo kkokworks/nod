@@ -592,28 +592,75 @@ test("nod open tells when the account's nod hooks or server (nod setup claude) a
   // As claude mcp add-json writes it, among the account's own.
   const account = (nod: object) =>
     JSON.stringify({ numStartups: 3, mcpServers: { other: {}, nod } })
-  expect(setupDrift(settings, account(server), '/h')).toBe(false)
-  expect(setupDrift(null, null, '/h')).toBe(false)
-  expect(setupDrift('{"hooks":{"Stop":[{"hooks":[{"command":"say done"}]}]}}', '{}', '/h')).toBe(
-    false,
-  )
-  expect(setupDrift('not json', 'not json', '/h')).toBe(false)
+  expect(setupDrift(settings, account(server), '/h')).toBeNull()
+  expect(setupDrift(null, null, '/h')).toBeNull()
+  expect(
+    setupDrift('{"hooks":{"Stop":[{"hooks":[{"command":"say done"}]}]}}', '{}', '/h'),
+  ).toBeNull()
+  expect(setupDrift('not json', 'not json', '/h')).toBeNull()
   // Another bun, nod or home.
   const moved = settings.replaceAll(process.execPath, '/old/bun')
-  expect(setupDrift(moved, account(server), '/h')).toBe(true)
-  expect(setupDrift(settings, account(server), '/other')).toBe(true)
+  expect(setupDrift(moved, account(server), '/h')).toBe('moved')
+  expect(setupDrift(settings, account(server), '/other')).toBe('moved')
   expect(setupDrift(settings, account({ ...server, args: ['/old/cli.ts', 'mcp'] }), '/h')).toBe(
-    true,
+    'moved',
   )
-  expect(setupDrift(settings, account({ ...server, command: '/old/bun' }), '/h')).toBe(true)
+  expect(setupDrift(settings, account({ ...server, command: '/old/bun' }), '/h')).toBe('moved')
   // The hooks alone, or the server alone.
-  expect(setupDrift(moved, null, '/h')).toBe(true)
-  expect(setupDrift(null, account({ ...server, env: {} }), '/h')).toBe(true)
+  expect(setupDrift(moved, null, '/h')).toBe('moved')
+  expect(setupDrift(null, account({ ...server, env: {} }), '/h')).toBe('moved')
   // A home given relative, the same home whole.
   const rel = setupClaude(null, '.nod-rel')
   const relAdd = rel.split('\n').find((l) => l.startsWith('claude mcp add-json ')) ?? ''
   const relServer = JSON.parse(relAdd.slice(relAdd.indexOf(" nod '") + 6, -1))
   const relSettings = rel.slice(rel.indexOf('\n{\n') + 1)
-  expect(setupDrift(relSettings, account(relServer), '.nod-rel')).toBe(false)
-  expect(setupDrift(relSettings, account(relServer), resolve('.nod-rel'))).toBe(false)
+  expect(setupDrift(relSettings, account(relServer), '.nod-rel')).toBeNull()
+  expect(setupDrift(relSettings, account(relServer), resolve('.nod-rel'))).toBeNull()
+  // nod's hooks of an earlier nod, which gave no outbox guard: the rest, or one alone, as it was.
+  const parsed = JSON.parse(settings)
+  const unguarded = (keep: (command: string) => boolean) =>
+    JSON.stringify({
+      ...parsed,
+      hooks: Object.fromEntries(
+        Object.entries(parsed.hooks as Record<string, { hooks: { command: string }[] }[]>).map(
+          ([event, matchers]) => [event, matchers.filter((m) => keep(m.hooks[0]?.command ?? ''))],
+        ),
+      ),
+    })
+  expect(
+    setupDrift(
+      unguarded((c) => !c.endsWith(' hook guard')),
+      account(server),
+      '/h',
+    ),
+  ).toBe('missing')
+  expect(
+    setupDrift(
+      unguarded((c) => c.endsWith(' hook ask')),
+      null,
+      '/h',
+    ),
+  ).toBe('missing')
+  // The guard alone of another bun is moved, as any of nod's hooks.
+  expect(
+    setupDrift(
+      unguarded((c) => c.endsWith(' hook guard')).replaceAll(process.execPath, '/old/bun'),
+      null,
+      '/h',
+    ),
+  ).toBe('moved')
+  // The guard's Bash half alone, its MCP half left out: the same command, under another matcher.
+  const half = JSON.parse(settings)
+  half.hooks.PreToolUse = half.hooks.PreToolUse.filter(
+    (m: { matcher: string }) => m.matcher !== 'mcp__.*',
+  )
+  expect(setupDrift(JSON.stringify(half), account(server), '/h')).toBe('missing')
+  // A server alone, with no hook of nod's, misses nothing nod open can tell.
+  expect(
+    setupDrift(
+      unguarded(() => false),
+      account(server),
+      '/h',
+    ),
+  ).toBeNull()
 })

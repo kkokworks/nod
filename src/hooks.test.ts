@@ -5,6 +5,7 @@ import { tempDirs } from '../test/tmp'
 import { askedBack, asksBack, onAsk, SENT_BACK } from './hooks'
 import { Ledger } from './ledger'
 import { openSettings, workerSettings } from './settings'
+import { quote } from './tmux'
 import { Todos } from './todos'
 
 const tmp = tempDirs()
@@ -225,19 +226,33 @@ test("nod hook ask prints the deny once and nothing else, in a session nod knows
   // Nine runs of nod, each starting Bun, on a machine busy with other work.
 }, 30_000)
 
-test("nod open's sessions get the hook on AskUserQuestion, but a relay's and a worker's do not", () => {
+test("nod open's sessions get the hook on AskUserQuestion, but a relay's and a worker's do not; every one gets the outbox guard, named the same", () => {
   const preToolUse = (settings: string) => JSON.parse(settings).hooks.PreToolUse
-  expect(preToolUse(openSettings())).toEqual([
+  const guard = (matcher: string) => ({
+    matcher,
+    hooks: [
+      {
+        type: 'command',
+        command: `NOD_HOME='/h' ${quote(process.execPath)} ${quote(cli)} hook guard`,
+      },
+    ],
+  })
+  const guards = [guard('Bash'), guard('mcp__.*')]
+  expect(preToolUse(openSettings(false, '/h'))).toEqual([
     {
       matcher: 'AskUserQuestion',
       hooks: [{ type: 'command', command: expect.stringMatching(/ hook ask$/) }],
     },
+    ...guards,
   ])
-  expect(preToolUse(openSettings(true))).toBeUndefined()
+  expect(preToolUse(openSettings(true, '/h'))).toEqual(guards)
   expect(JSON.parse(openSettings(true)).hooks.SessionStart).toEqual(
     JSON.parse(openSettings()).hooks.SessionStart,
   )
-  expect(workerSettings(null, '/sockets', [])).not.toContain('AskUserQuestion')
+  const worker = workerSettings(null, '/sockets', [], '/h')
+  expect(worker).not.toContain('AskUserQuestion')
+  // The same commands as the account's (nod setup claude), so a worker runs each once.
+  expect(preToolUse(worker)).toEqual(guards)
 })
 
 test("nod open's hooks name nod's home, so the account's copy of them (nod setup claude) reaches the same ledger from a Claude Code started again with no NOD_HOME", async () => {
