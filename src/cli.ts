@@ -80,9 +80,17 @@ import { branchOf, sessionName } from './place'
 import { message, readAtOnce, spawn } from './proc'
 import { pullRequests } from './prs'
 import { MAX_RUNS, runEdit, runLine, runsOf, withRuns } from './runs'
-import { DEFAULT_SCREENS, peekSession, type Screen, screenOf, screenPlugins } from './screens'
+import {
+  DEFAULT_SCREENS,
+  openBeside,
+  openHelpersBeside,
+  peekSession,
+  type Screen,
+  screenOf,
+  screenPlugins,
+} from './screens'
 import { heldUp } from './sending'
-import { setupClaude, setupDrift } from './settings'
+import { CLI, setupClaude, setupDrift } from './settings'
 import { quote, type Terminals, Tmux } from './tmux'
 import {
   actorFromEnv,
@@ -90,6 +98,8 @@ import {
   checkTell,
   DESCRIBES,
   describeHelper,
+  helperBeside,
+  helperGone,
   helperLine,
   helperTells,
   namedSeat,
@@ -113,6 +123,7 @@ import {
   oneOf,
   parseRef,
   SELF,
+  type Session,
   type SessionRole,
   seatHelps,
   Todos,
@@ -244,7 +255,11 @@ const USAGE = `usage:
   nod open <name> --role orchestrator|relay [--new]
                                    a session of that role and no project: the first of that
                                    name, or the same as nod open <name>. A name another role has,
-                                   or that names a project, is refused
+                                   or that names a project, is refused. An orchestrator's helpers
+                                   no Claude Code runs open first, each by nod open in a pane split
+                                   from this one, by the screen plugin of this terminal (see nod
+                                   peek); where it cannot split one, nod says so and the nod open
+                                   that opens it on stderr, and the orchestrator opens all the same
   nod open <name> --role helper --project <project> [--new] [--description <text>]
                                    a helper of the project, beside its session, which it does not
                                    stand for: the first of that name, or the same as nod open
@@ -269,6 +284,11 @@ const USAGE = `usage:
                                    session has, are refused; --project and --orchestrator do not
                                    go together. nod project <project> shows the helpers of the
                                    orchestrator in charge under it, with their descriptions
+  nod open <name> --role helper --orchestrator <name> --split [--new] [--description <text>]
+  nod open <name> --split [--new]  the same, in a pane split from the one the orchestrator runs in,
+                                   as nod recorded it, and nod ends: from the orchestrator's
+                                   session, a helper it adds shows in its tab. Refused while no
+                                   Claude Code runs the orchestrator or one runs the helper
   nod open <name> [--new]          the latest session of that name, as a project's is opened, when
                                    no project goes by it; a session of another name runs beside
                                    it. A helper's is as above. In a role of no project, its tasks
@@ -337,11 +357,12 @@ const USAGE = `usage:
   nod peek <task>                  print what the worker's terminal shows right now
   nod peek p<project> | <helper>   the same of the project's latest session, or the helper's of
                                    that name, by the screen plugin of the terminal it opened in
-                                   (tmux's, Orca's, WezTerm's and kitty's come with nod; others
-                                   go in <home>/screens.json), as its hooks found it as it
-                                   started, or a nod command run in it since: one opened before,
-                                   or by claude --resume, has none until it runs a nod command,
-                                   or nod open opens it again. It only reads
+                                   (tmux's, Orca's, WezTerm's and kitty's come with nod, with
+                                   their split commands; others go in <home>/screens.json), as
+                                   its hooks found it as it started, or a nod command run in it
+                                   since: one opened before, or by claude --resume, has none
+                                   until it runs a nod command, or nod open opens it again. It
+                                   only reads
   nod link <task> <url...>         record where the task's result went (a pull request, a posted
                                    review), so ls and show list it next to the task. Until then
                                    they list the remote branches that hold the task's own
@@ -706,7 +727,7 @@ switch (command) {
     attach(taskRef(rest[0]))
     break
   case 'open':
-    open(rest)
+    await open(rest)
     break
   case 'peek':
     await peek(rest)
@@ -1736,8 +1757,10 @@ function warnSetupDrift(config: string | null): void {
 }
 
 // Claude Code in this terminal, in the project's session, with this shell's environment and how
-// early to compact (compactEnv); nod ends as it does.
-function open(args: string[]): void {
+// early to compact (compactEnv); nod ends as it does. An orchestrator's helpers no Claude Code runs
+// open first, each in a pane split from this one (openHelpersBeside). With --split, an orchestrator's
+// helper opens so, in a pane split from the orchestrator's, and nod ends (helperBeside, openBeside).
+async function open(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
     options: {
@@ -1746,23 +1769,62 @@ function open(args: string[]): void {
       project: { type: 'string' },
       orchestrator: { type: 'string' },
       description: { type: 'string' },
+      split: { type: 'boolean' },
     },
     allowPositionals: true,
   })
   const [ref, ...extra] = positionals
   if (ref === undefined || extra.length > 0) throw new Error(USAGE)
   const config = process.env.CLAUDE_CONFIG_DIR || null
-  const { argv, cwd } = openSession(
-    new Todos(ledger),
+  const todos = new Todos(ledger)
+  const role =
+    values.role === undefined ? undefined : oneOf('session role', values.role, NAMED_ROLES)
+  // This nod, as its hooks run it.
+  const nod = [process.execPath, CLI]
+  if (values.split) {
+    const beside = helperBeside(
+      todos,
+      ref,
+      values.new ?? false,
+      role,
+      values.project,
+      cleared(values.description),
+      values.orchestrator,
+      config,
+    )
+    const lead = beside.orchestrator.name
+    try {
+      await openBeside(home, beside.orchestrator, beside.args, process.cwd(), nod)
+    } catch (error) {
+      throw new Error(
+        `could not split the pane of the orchestrator ${clean(lead)} (${message(error)}): unless a pane of it opened, nod open ${beside.opens} in another terminal opens the helper`,
+      )
+    }
+    console.log(
+      `split the pane of the orchestrator ${clean(lead)}: nod open opens the helper ${clean(ref)} there`,
+    )
+    return
+  }
+  const { argv, cwd, orchestrator } = openSession(
+    todos,
     ref,
     values.new ?? false,
     process.cwd(),
     config,
-    values.role === undefined ? undefined : oneOf('session role', values.role, NAMED_ROLES),
+    role,
     values.project,
     cleared(values.description),
     values.orchestrator,
   )
+  if (orchestrator !== undefined) {
+    const gone = (helper: Session) => helperGone(config, helper, orchestrator)
+    // Nothing of its helpers keeps the orchestrator from opening: a transcript nod cannot read, say.
+    await openHelpersBeside(home, todos, orchestrator, cwd, nod, gone).catch((error) =>
+      console.error(
+        `nod: could not open the helpers of ${clean(orchestrator)} beside this one: ${message(error)}`,
+      ),
+    )
+  }
   warnSetupDrift(config)
   const env = { ...process.env }
   compactEnv(env, home)

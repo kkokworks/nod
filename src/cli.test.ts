@@ -2802,3 +2802,183 @@ test('nod show and nod ls say when nod resumes a task a usage limit stopped, and
   expect(after).toContain('  usage limit: resumed 1 of at most 3 times\n')
   expect(after).not.toContain('resumes 2099')
 }, 20_000)
+
+test('nod open <orchestrator> opens its helpers no Claude Code runs in panes split from its own, then itself; nod open <helper> --split opens one beside the running orchestrator', () => {
+  const home = tmp.make('nod-split-cli-')
+  const here = realpathSync(tmp.make('nod-split-here-'))
+  const bin = tmp.make('nod-split-bin-')
+  const account = join(home, 'account')
+  writeFileSync(join(bin, 'claude'), '#!/bin/sh\necho "$(pwd -P) | $1 $2 $3 $4 $5"\n', {
+    mode: 0o755,
+  })
+  // A terminal whose split records the pane and the line, or fails while `full` is there.
+  const lines = join(home, 'lines')
+  const full = join(home, 'full')
+  const term = join(bin, 'term')
+  writeFileSync(
+    term,
+    `#!/bin/sh\n[ -e ${full} ] && { echo 'no room' >&2; exit 1; }\nprintf '%s\\n' "$1" "$2" >> ${lines}\n`,
+    { mode: 0o755 },
+  )
+  const plugin = {
+    name: 'fake',
+    env: 'FAKE_PANE',
+    command: ['true'],
+    split: [term, '{}', '{command}'],
+  }
+  writeFileSync(join(home, 'screens.json'), JSON.stringify([plugin]))
+  const shell: Record<string, string | undefined> = { ...process.env }
+  for (const key of [...TERMINAL_VARS, 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'NOD_TASK']) {
+    delete shell[key]
+  }
+  const env = { ...shell, NOD_HOME: home, CLAUDE_CONFIG_DIR: account, PATH: `${bin}:${shell.PATH}` }
+  const nod = (pane: string | null, ...args: string[]) => {
+    const r = Bun.spawnSync(['bun', cli, ...args], {
+      cwd: here,
+      env: pane === null ? env : { ...env, FAKE_PANE: pane },
+    })
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() }
+  }
+  // What each split ran, by pane, and what that line opens when a shell runs it.
+  const splits = (): [string, string][] => {
+    const words = existsSync(lines) ? readFileSync(lines, 'utf8').split('\n').slice(0, -1) : []
+    rmSync(lines, { force: true })
+    return words.flatMap((w, i) => (i % 2 === 0 ? [[w, words[i + 1] ?? '']] : []))
+  }
+  const runs = (line: string): string =>
+    Bun.spawnSync(['sh', '-c', line], { env: { HOME: shell.HOME } }).stdout.toString()
+  const todos = new Todos(new Ledger(home))
+  const said = '{"type":"user","message":{"role":"user","content":"hi"}}\n'
+  mkdirSync(projectFolder(account, here), { recursive: true })
+  for (const [key, seat] of [
+    ['key-lead', { role: 'orchestrator', name: 'lead' }],
+    ['key-notes', { role: 'helper', name: 'notes', orchestrator: 'lead' }],
+    ['key-docs', { role: 'helper', name: 'docs', orchestrator: 'lead' }],
+  ] as const) {
+    todos.addSession(seat, key, here)
+    writeFileSync(join(projectFolder(account, here), `${key}.jsonl`), said)
+  }
+  // A Claude Code runs docs: its socket is named after a process that runs.
+  const socket = (name: string): string => {
+    mkdirSync(join(home, name))
+    const path = join(home, name, `${process.pid}.sock`)
+    writeFileSync(path, '')
+    return path
+  }
+  todos.setSocket('key-docs', socket('docs'))
+  const lead = `${here} | --resume key-lead --name lead --append-system-prompt\n`
+  const notesOpens =
+    "unless a pane of it opened, nod open 'notes' --role helper --orchestrator 'lead' in another terminal opens it"
+
+  // notes in a pane split from this one, docs not again, then the orchestrator here.
+  expect(nod('pane 1', 'open', 'lead')).toEqual({ code: 0, out: lead, err: '' })
+  const [split, ...more] = splits()
+  expect(more).toEqual([])
+  expect(split?.[0]).toBe('pane 1')
+  const line = split?.[1] ?? ''
+  expect(line).toStartWith(`cd '${here}' && PATH=`)
+  expect(line).toEndWith(`'open' 'notes' '--role' 'helper' '--orchestrator' 'lead'`)
+  // The line opens notes, whatever the pane's shell has, in the same account and ledger.
+  expect(runs(line)).toBe(
+    `${here} | --resume key-notes --name lead · notes --append-system-prompt\n`,
+  )
+  expect(splits()).toEqual([])
+
+  // Where nod cannot split, it says so with what opens the helper, and the orchestrator opens.
+  const unsplit = nod(null, 'open', 'lead')
+  expect(unsplit).toMatchObject({ code: 0, out: lead })
+  expect(unsplit.err).toBe(
+    `nod: the helper notes opens in no pane beside this one (none of the screen plugins' variables (TMUX_PANE, FAKE_PANE, ORCA_TERMINAL_HANDLE, WEZTERM_PANE, KITTY_WINDOW_ID) was set where it shows: add its terminal's plugin to ${join(home, 'screens.json')} (README)): ${notesOpens}\n`,
+  )
+  writeFileSync(full, '')
+  const failed = nod('pane 1', 'open', 'lead')
+  expect(failed).toMatchObject({ code: 0, out: lead })
+  expect(failed.err).toBe(
+    `nod: the helper notes opens in no pane beside this one (the screen plugin fake's split command ${JSON.stringify([term, 'pane 1', '{command}'])} exited 1: no room): ${notesOpens}\n`,
+  )
+  rmSync(full)
+  expect(splits()).toEqual([])
+  // One nod open would refuse, its folder gone, gets no pane, which could close with the error.
+  const gone = join(here, 'gone')
+  mkdirSync(gone)
+  todos.addSession({ role: 'helper', name: 'logs', orchestrator: 'lead' }, 'key-logs', gone)
+  writeFileSync(join(projectFolder(account, here), 'key-logs.jsonl'), said)
+  rmSync(gone, { recursive: true })
+  const logsGone = `logs's session was opened in ${gone}, which is gone; nod open 'logs' --role helper --orchestrator 'lead' --new opens a new one here`
+  expect(nod('pane 1', 'open', 'lead')).toEqual({
+    code: 0,
+    out: lead,
+    err: `nod: the helper logs opens in no pane beside this one: ${logsGone}\n`,
+  })
+  expect(
+    splits().map(([pane, line]) => [
+      pane,
+      line.endsWith(`'notes' '--role' 'helper' '--orchestrator' 'lead'`),
+    ]),
+  ).toEqual([['pane 1', true]])
+
+  // --split: beside the orchestrator's pane, as nod recorded it, while a Claude Code runs it.
+  const refused = (why: string, ...args: string[]): void => {
+    const r = nod(null, 'open', ...args)
+    expect(r.code).not.toBe(0)
+    expect(r.err).toContain(why)
+  }
+  refused(
+    "no Claude Code runs the orchestrator lead now, so nod has no pane of it to split: nod open 'lead' opens it with its helpers beside it",
+    'notes',
+    '--split',
+  )
+  todos.setSocket(
+    'key-lead',
+    socket('lead'),
+    undefined,
+    JSON.stringify({ plugin: 'fake', value: 'pane 0', env: {} }),
+  )
+  refused('a Claude Code runs the helper docs already, in its own terminal', 'docs', '--split')
+  refused(logsGone, 'logs', '--split')
+  refused(
+    "--split opens an orchestrator's helper in a pane beside it: nod open <name> --role helper --orchestrator <name> --split",
+    'lead',
+    '--split',
+  )
+  const added = nod(
+    null,
+    'open',
+    'fresh',
+    '--role',
+    'helper',
+    '--orchestrator',
+    'lead',
+    '--split',
+    '--new',
+    '--description',
+    'Reads the logs',
+  )
+  expect(added).toEqual({
+    code: 0,
+    out: 'split the pane of the orchestrator lead: nod open opens the helper fresh there\n',
+    err: '',
+  })
+  expect(todos.helperDescription('lead', 'fresh')).toBe('Reads the logs')
+  const [beside, ...others] = splits()
+  expect(others).toEqual([])
+  expect(beside?.[0]).toBe('pane 0')
+  expect(beside?.[1]).toEndWith(`'open' 'fresh' '--role' 'helper' '--orchestrator' 'lead' '--new'`)
+  expect(runs(beside?.[1] ?? '')).toStartWith(`${here} | --name lead · fresh --session-id `)
+  expect(todos.latestNamed('fresh')).toMatchObject({ role: 'helper', cwd: here })
+  // An orchestrator's pane nod cannot split: what opens the helper elsewhere.
+  todos.setSocket('key-lead', socket('lead-2'), undefined, JSON.stringify({ looked: ['A_PANE'] }))
+  refused(
+    `could not split the pane of the orchestrator lead (none of the screen plugins' variables (A_PANE) was set where it shows: add its terminal's plugin to ${join(home, 'screens.json')} (README)): unless a pane of it opened, nod open 'notes' --role helper --orchestrator 'lead' in another terminal opens the helper`,
+    'notes',
+    '--split',
+  )
+  // What opens it elsewhere keeps --new.
+  refused(
+    "nod open 'notes' --role helper --orchestrator 'lead' --new in another terminal opens the helper",
+    'notes',
+    '--split',
+    '--new',
+  )
+  expect(splits()).toEqual([])
+}, 30_000)
