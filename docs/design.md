@@ -47,7 +47,7 @@ nod 는 여러 에이전트를 동시에 돌려 일을 처리하고, 사람에�
 | `src/dialog.ts` | 워커 칸에 보이는 Claude Code 의 확인창. 화면에서 창 읽기(`dialogOn`), 보이는 창의 결정 열기(`askOnScreen`), yes 가 그 결정의 창에 들어가는지(`toAnswer`), 답한 창 뒤에 줄 선 창의 결정(`askNext`). `worker.ts`·`hooks.ts` 를 부르지 않습니다. |
 | `src/allow.ts` | 워커의 권한 확인 가운데 nod 가 스스로 답하는 것. PermissionRequest 훅 처리: 그 작업의 폴더 안에서만 영향이 있고 다시 만들 수 있는 Bash 명령이면(`harmless`) 허락을 돌려주고 장부·프로젝트 세션 알림에 남김, 자동 모드가 판정하지 못한 호출이면(`unjudged`, 지우는 명령 `loses` 는 빼고) 거절하며 혼자 다시 보내라고 돌려보내고 장부에만 남김, 아니면 아무것도 돌려주지 않고 그 자리에서 결정을 엶(`hooks.ts` 의 `onPermissionAsk`). |
 | `src/account.ts` | 워커가 쓸 계정(Claude 설정 폴더) 규칙. 기본은 띄우는 셸의 `CLAUDE_CONFIG_DIR`, 그 밖에 파일에서 읽기와 명령 출력(`<홈>/account.json`). 설정 폴더에서 세션의 대화 기록 찾기(`transcriptPath`). |
-| `src/claude-tmp.ts` | Claude Code 가 세션마다 두는 임시 폴더. 그 뿌리(`tmpRoot`)와, 한 폴더에서 연 세션 가운데 고른 것의 임시 폴더 지우기(`removeTmp`). 어느 세션이 작업의 것인지는 `gc.ts`(`dropTemp`)가 장부로 고르고, 리뷰는 `verify.ts` 가 제 것을 지웁니다. |
+| `src/claude-tmp.ts` | Claude Code 가 세션마다 두는 임시 폴더. 그 뿌리(`tmpRoot`)와, 한 폴더에서 연 세션 가운데 고른 것의 임시 폴더와 그 세션 기록이 스크래치패드로 적은 번호 폴더(`scratchpadsIn`) 지우기(`removeTmp`). 어느 세션이 작업의 것인지는 `gc.ts`(`dropTemp`)가 장부로 고르고, 리뷰는 `verify.ts` 가 제 것을 지웁니다. |
 | `src/env.ts` | 워커 환경. 워커가 받는 환경 변수 전부(`workerEnv`: 허용 목록 `PASS_ENV` 로 고른 nod 의 환경, `PATH`, `NOD_HOME`·`NOD_TASK`·`NOD_SOCKETS`, 계정 `CLAUDE_CONFIG_DIR`, `nod compact` 가 켜졌을 때 자동 압축 경계 `AUTOCOMPACT_PCT` 와 그 표시 `NOD_AUTOCOMPACT_PCT`)와, OS 스케줄러와 화면 서버(`desktop/launchd/ui.sh`)가 저장해 두는 환경(`savedEnv`: 그 가운데 비밀과 SSH 에이전트를 뺀 것). nod 의 모듈 가운데 `account.ts`(`configDir`)와 `place.ts`(`socketsDir`)만 부릅니다. |
 | `src/triggers.ts` | tick. 매분 사용 한도가 풀린 작업 다시 돌리기와 끝난 작업의 칸 닫기, 5분마다 대기 감시와 끝난 작업의 PR 알림(`pr-events.ts`)과 끝난 작업 정리, OS 스케줄러에 매분 tick 등록·해제. |
 | `src/pr-events.ts` | 끝났지만 정리하지 않은 작업에 링크한 열린 PR 의 리뷰(승인·변경 요청·댓글)와 지금 head 의 CI 실패를 그 작업의 알림을 받는 세션에 한 번씩 알립니다. 무엇을 알렸는지는 그 알림에 적은 키로 기억합니다(`addPrNotice`, 「PR 의 리뷰와 CI 실패 알리기」). |
@@ -361,6 +361,10 @@ nod add --after <작업> ─▶ 대기(queued) ─▶ 앞 작업이 모두 성�
     지우지 못하면 이유를 알리고 작업은 정리된 채 둡니다. 지울 수 없는 파일 하나가 작업을 `nod ls` 에 영영 남기면 안 되기 때문입니다.
     이미 정리된 작업에 남은 것(이 변경 전, 지우지 못한 것, 가리키는 것이 있던 것, 도중에 끊긴 것)은 이름 없는 `nod gc` 가 지웁니다(`dropTemps`). 지우면 없으므로 한 번이고, 남은 것만 다음에 다시 봅니다.
     tick 은 하지 않습니다. 이 변경이 든 nod 로 올리기만 해도 몇 분 안에 쌓인 것을 스스로 모두 지우기 때문입니다. 세션이 상태를 볼 때 부르는 이름 없는 `nod gc` 는 지웁니다.
+  - **번호 폴더 (2026-12-17).** Claude Code 2.1.351 은 세션의 스크래치패드를 `<뿌리>/s/<12자리 숫자>/scratchpad` 에 두고, 숫자로는 어느 세션의 것인지 알 수 없습니다. 위 배치만 지우던 gc 가 이것을 남겨, 한 PC 의 임시 폴더 아래 140G 가운데 104G 가 이미 정리한 작업의 것이었습니다.
+    세션 기록(jsonl)과 서브 에이전트 기록(`<세션 ID>/subagents/*.jsonl`)의 `attachment.type` 이 `environment` 인 줄에 그 세션의 스크래치패드(`attachment.snapshot.scratchpadDirectory`)가 적혀 있고, 세션이 다시 뜨면 값이 바뀔 수 있습니다.
+    그래서 gc 와 독립 리뷰는 지울 세션의 기록에 나온 값을 모두 읽어, 정확히 `<뿌리>/s/<숫자>/scratchpad` 인 것의 `<뿌리>/s/<숫자>` 를 위와 같이 지웁니다(`scratchpadsIn`). 모양이 다르거나 뿌리 밖을 가리키는 값은 무시합니다.
+    gc 는 정리된 작업의 세션 기록만 읽습니다. 경로에 세션 ID 가 없으므로 「가리키는 것」은 세션 ID 와 함께 뿌리 뒤의 `/s/<숫자>` 도 찾습니다.
     되살린 작업에는 스크래치패드에 있던 파일이 없을 수 있으므로(가리키는 것이 있거나 지우지 못했으면 남음), 되살린 worktree 의 첫 메시지(`REBUILT`)가 그것도 알립니다.
     계정이 적히지 않은 작업(장부 v19 전)은 nod 를 부른 셸의 계정으로 봅니다. 처음에는 계정 규칙으로 뿌리를 찾아, 규칙의 명령이 실패하면 남은 폴더가 없는 작업까지 하나씩 실패로 알리고 명령을 작업마다 돌렸습니다(리뷰에서 재현).
   - **독립 리뷰.** 리뷰어의 `claude -p` 도 작업 폴더의 이름 아래 `started`·`tasks` 를 남깁니다(장부에 없던 97개 모두 대화 기록이 리뷰 지시로 시작).

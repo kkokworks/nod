@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -868,7 +869,7 @@ function withTemps() {
     ledger.succeed(id)
     return { id, cwd, session, kept }
   }
-  return { home, base, shellBase, ledger, temp, turn, task }
+  return { home, base, account, shellBase, ledger, temp, turn, task }
 }
 
 test("gc removes the temp folders of a task's sessions, and leaves every other session's", async () => {
@@ -897,6 +898,42 @@ test("gc removes the temp folders of a task's sessions, and leaves every other s
   expect([done.kept, second].map((d) => existsSync(d))).toEqual([false, false])
   const stay = [other.kept, running.kept, persons, openedTemp, movedTemp]
   expect(stay.map((d) => existsSync(join(d, 'scratchpad', 'big')))).toEqual(stay.map(() => true))
+})
+
+test("gc removes the numbered folders a task's transcripts name as its scratchpad, and keeps one an open task names", async () => {
+  const { home, base, account, ledger, task } = withTemps()
+  const root = join(realpathSync(base), `claude-${process.getuid?.()}`)
+  const numbered = (n: string): string => {
+    const dir = join(root, 's', n)
+    mkdirSync(join(dir, 'scratchpad'), { recursive: true })
+    return dir
+  }
+  // As Claude Code writes the start of a session into its transcript.
+  const started = (t: { cwd: string; session: string }, n: string): void => {
+    const file = join(projectFolder(account, t.cwd), `${t.session}.jsonl`)
+    const snapshot = { scratchpadDirectory: join(root, 's', n, 'scratchpad') }
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify({ attachment: { type: 'environment', snapshot } }))
+  }
+  const [done, named] = [task('done'), task('named')]
+  started(done, '101')
+  started(named, '202')
+  const folders = ['101', '202', '303'].map(numbered)
+  // By another spelling of the root.
+  const reader = task('read /tmp/claude-0/s/202/scratchpad/report.md')
+
+  expect(await collect(ledger, home, Tmux.of(home), { ids: [done.id, named.id] })).toEqual({
+    removed: [done.id, named.id],
+    clean: [],
+    skipped: [
+      {
+        id: named.id,
+        reason: `collected, but the temp folder of its session ${named.session} stays, named in n${reader.id}`,
+      },
+    ],
+  })
+  expect(folders.map((d) => existsSync(d))).toEqual([false, true, true])
+  expect([done.kept, named.kept].map((d) => existsSync(d))).toEqual([false, false])
 })
 
 test('gc leaves the temp folder of a task whose workspace Claude Code names as the collected one', async () => {
