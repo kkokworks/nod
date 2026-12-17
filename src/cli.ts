@@ -459,9 +459,13 @@ answer goes where its decision went, while it takes messages. One nod does not k
 nod session claim p<n> there makes it the project's session, only if the person says it is. /clear
 goes on under an ID nod open did not open: it hears nothing until nod open opens the project's
 session again, or nod session claim p<n> run in it makes it the project's session, its new
-conversation going on. One with no hooks cannot say it cleared, so what went to it after, until its
-next nod command, is lost: once nod open opens it again, nod ls --mine and nod --mine show what it
-missed.
+conversation going on. A session nod open opened that Claude Code goes on in under a new ID, as a
+copy (an account switch; its title then ends in "(Branch)"), keeps its place, a project's or a
+role's: the copy takes it as it starts, as nod session claim would; not while the session it copied
+runs on in another Claude Code, nor when the copy holds sessions of more than one place, which nod
+session claim then settles. One with no hooks cannot say it cleared, so what went to it after,
+until its next nod command, is lost: once nod open opens it again, nod ls --mine and nod --mine
+show what it missed.
 A helper hears the same way of the project's tasks it added or was handed (nod hand): the latest
 session of its name, while it takes messages. While it does not, the project's session hears of
 them, so nothing is lost, and a notice not sent yet goes to whichever of the two hears when it is

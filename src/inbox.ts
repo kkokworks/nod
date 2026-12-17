@@ -1,9 +1,10 @@
-import { lstatSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { z } from 'zod'
 import { localTime } from './days'
 import { Ledger, type Notice, ROOT_ANSWERS, type Task, YES_OR_NO } from './ledger'
 import { message, unbroken } from './proc'
-import type { Screen } from './screens'
+import { jsonOrNull } from './report'
+import { running, type Screen } from './screens'
 import { DECIDE_TOOL } from './settings'
 import {
   CLOSED_PROJECT,
@@ -40,7 +41,11 @@ const ANSWER_LIMIT = 200
 const WAITED_MS = 24 * 3_600_000
 
 // What a session's SessionStart and SessionEnd hooks pass on stdin; only what nod reads.
-export const InboxEvent = z.object({ session_id: z.string(), hook_event_name: z.string() })
+export const InboxEvent = z.object({
+  session_id: z.string(),
+  hook_event_name: z.string(),
+  transcript_path: z.string().optional(),
+})
 
 // The hooks nod open gives a session (openSettings in settings.ts): as it starts, where it takes
 // messages (Claude Code exports the socket to its hooks), and what waited for it goes; once it
@@ -48,6 +53,7 @@ export const InboxEvent = z.object({ session_id: z.string(), hook_event_name: z.
 // terminal). A session nod open did not open records nothing, only takes its socket from any
 // session that had it (setSocket), so the conversation /clear starts under a new ID hears nothing
 // until nod open opens the project's session again, or nod session claim makes it the project's.
+// One that goes on as a copy of a session nod knows (adoptCopy) takes that one's place first.
 // As it starts, where its terminal shows it too (`screen`, screenOf in screens.ts), which nod peek
 // reads, in the same write as the socket; an end takes it away with the socket (setSocket).
 export async function onInbox(
@@ -66,8 +72,73 @@ export async function onInbox(
     return
   }
   const shows = screen === null ? null : JSON.stringify(screen)
+  if (event.transcript_path && todos.session(event.session_id) === null) {
+    adoptCopy(todos, event.session_id, event.transcript_path, socket || null)
+  }
   todos.setSocket(event.session_id, socket || null, undefined, shows)
   await sendNotices(ledger, send)
+}
+
+// The sessions whose rows the transcript `text` (JSONL) holds, by the ID each row says. A
+// conversation Claude Code goes on in under a new ID, as an account switch does (its title then ends
+// in «(Branch)», «(Branch 2)», …), starts its transcript with the rows of the one it went on from,
+// each keeping the ID it had, those that one copied too.
+export function rowSessions(text: string): Set<string> {
+  const ids = new Set<string>()
+  for (const line of text.split('\n')) {
+    // Only a row's own key: inside a message's text the quotes are escaped.
+    if (!line.includes('"sessionId":"')) continue
+    const { sessionId } = Object(jsonOrNull(line)) as { sessionId?: unknown }
+    if (typeof sessionId === 'string') ids.add(sessionId)
+  }
+  return ids
+}
+
+// What nod knows of a session whose rows a transcript holds: its place (what nod open opens it by,
+// one for the sessions a place had one after another), whether it is the latest of that place, which
+// alone hears, and whether a Claude Code other than the one starting runs it still.
+export type Copied = { place: string; latest: boolean; runs: boolean }
+
+// Of the sessions nod knows that a starting session's transcript holds (rowSessions), by their IDs,
+// the one whose place it goes on in: the latest of the one place they are of. None when they are of
+// no place or of more than one, when none is its place's latest (a newer session holds it), or when
+// that one runs still in another Claude Code (a person forked it to run both).
+export function forkedFrom(known: ReadonlyMap<string, Copied>): string | null {
+  const copied = [...known]
+  if (new Set(copied.map(([, c]) => c.place)).size !== 1) return null
+  const latest = copied.find(([, c]) => c.latest)
+  return latest === undefined || latest[1].runs ? null : latest[0]
+}
+
+// A session nod does not know, starting at `socket`, takes the place of the one its transcript shows
+// it goes on from (forkedFrom), as nod session claim would make it, in the folder that one was
+// opened in. A transcript it cannot read (not written yet) shows none.
+function adoptCopy(todos: Todos, session: string, transcript: string, socket: string | null): void {
+  let text: string
+  try {
+    text = readFileSync(transcript, 'utf8')
+  } catch {
+    return
+  }
+  const heard = new Map<string, NonNullable<ReturnType<typeof hearing>>>()
+  const known = new Map<string, Copied>()
+  for (const id of rowSessions(text)) {
+    const it = hearing(todos, id)
+    if (it === null) continue
+    heard.set(id, it)
+    // The same Claude Code goes on under the new ID at the socket it had.
+    const runs = it.session.socket !== socket && running(it.session)
+    known.set(id, { place: it.opens, latest: it.latest, runs })
+  }
+  const from = heard.get(forkedFrom(known) ?? '')
+  if (from === undefined) return
+  const { session: had, projectId } = from
+  const { role, name } = had
+  if (role === 'project' || role === 'helper') {
+    if (projectId === null) return
+    const seat = role === 'project' ? projectId : { role, name, project: projectId }
+    todos.claimSession(seat, session, had.cwd)
+  } else todos.claimSession({ role, name }, session, had.cwd)
 }
 
 // What a session nod knows hears for: `ref`, what nod names it by, and `opens`, what nod open opens
