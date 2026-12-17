@@ -2004,7 +2004,7 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
     )
   const stale = message('https://chat.example.com/archives/C1/p1')
   ledger.db.run('update outbox set created_at = ? where id = ?', [
-    new Date(Date.now() - 26 * 3_600_000).toISOString(),
+    new Date(Date.now() - 25.5 * 3_600_000).toISOString(),
     stale.id,
   ])
   message('https://chat.example.com/archives/C1/p2')

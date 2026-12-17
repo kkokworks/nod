@@ -228,7 +228,7 @@ export function readGuards(home: string): string[] {
   const file = guardsFile(home)
   if (!existsSync(file)) return []
   return readFileSync(file, 'utf8')
-    .split('\n')
+    .split(/\r?\n/)
     .filter((l) => l.trim() !== '')
 }
 
