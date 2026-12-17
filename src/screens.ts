@@ -217,9 +217,8 @@ function pluginAt(plugins: ScreenPlugin[], at: At): ScreenPlugin {
 
 // A command's words with the pane's value in place of each `{}` inside them, and each of `named` in
 // place of its mark (`{text}`, `{command}`), a mark not given left as it is; in one pass, so a mark
-// inside what goes in is none, nor one of an object's own (`{constructor}`). A function, so a `// inside what goes in is none, nor one of an object's own (`{constructor}`). A function, so a `// inside what goes in is none. A function, so a `$&` or `$$` in it is no replacement pattern.`
-// or `$` in it is no replacement pattern.`
-// or `$` in it is no replacement pattern.
+// inside what goes in is none, nor one of an object's own (`{constructor}`). A function, so a `$&`
+// or `$$` in it is no replacement pattern.
 const filled = (words: string[], value: string, named: Record<string, string> = {}): string[] =>
   words.map((word) =>
     word.replace(/\{(\w*)\}/g, (mark, key: string) =>
