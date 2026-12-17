@@ -1,4 +1,5 @@
-import { type Decision, ROOT_ANSWERS, type Task } from './ledger'
+import { type Attempt, type Decision, ROOT_ANSWERS, type Task } from './ledger'
+import { decidedLines } from './report'
 import { clean, firstLine } from './view'
 
 // `nod audit`: what a person looks over the next morning of the decisions answered or closed
@@ -31,6 +32,11 @@ export type Waited = {
   open: boolean
   by: string | null
 }
+// A choice a worker made itself instead of asking, from a `Decided:` line of its report
+// (decidedLines), as of the turn that first reported it.
+export type Decided = { task: number; at: string; text: string }
+// A turn's report: those of the tasks a turn of which ended in the period (Ledger.reportsSince).
+export type TurnReport = Pick<Attempt, 'id' | 'taskId' | 'finishedAt' | 'report'>
 export type Ended = {
   task: number
   title: string
@@ -49,8 +55,8 @@ export type Audit = {
   personsByAgent: Answered[]
   // ② What the root session answers itself (ROOT_ANSWERS) that a session or a worker answered.
   agentAnswers: Answered[]
-  // ③ What workers decided themselves, with no decision: not yet. A later group goes here, and in
-  // auditLines between ② and ④.
+  // ③ What workers decided themselves, with no decision.
+  decided: Decided[]
   // ④ What waited longer than LONG_WAIT_SECS for its answer, and every decision open now.
   waited: Waited[]
   // ⑤ The tasks dropped or cancelled since.
@@ -64,10 +70,12 @@ export const auditSince = (now: Date, days: number): string =>
 const ms = (from: string, to: string): number => Date.parse(to) - Date.parse(from)
 
 // `decisions`: those open now and those answered since (Ledger.decisionsSince), or more; `tasks`:
-// any, of which the cancelled ones count.
+// any, of which the cancelled ones count; `reports`: every turn's of the tasks that had one end in
+// the period, or more.
 export function audit(
   decisions: readonly Decision[],
   tasks: readonly Task[],
+  reports: readonly TurnReport[],
   now: Date,
   days: number,
 ): Audit {
@@ -126,10 +134,26 @@ export function audit(
         note: t.error,
       }
     })
+  // A worker may say again in a later report what it decided before: each line counts once a task,
+  // in the period only if the turn that first reported it ended there.
+  const seen = new Set<string>()
+  const decided = reports
+    .toSorted((a, b) => a.id - b.id)
+    .flatMap(({ taskId, finishedAt, report }) =>
+      finishedAt === null || report === null
+        ? []
+        : decidedLines(report).flatMap((text) => {
+            const key = `${taskId}\n${text}`
+            if (seen.has(key)) return []
+            seen.add(key)
+            return finishedAt >= since ? [{ task: taskId, at: finishedAt, text }] : []
+          }),
+    )
   return {
     since,
     personsByAgent: byAgents.filter((x) => !ROOT_ANSWERS.includes(x.reason)),
     agentAnswers: byAgents.filter((x) => ROOT_ANSWERS.includes(x.reason)),
+    decided,
     waited,
     ended,
   }
@@ -165,7 +189,10 @@ export function auditLines(a: Audit, days: number): string[] {
         `  answer: ${x.answer}`,
       ]),
     ],
-    // ③ goes here.
+    [
+      'what workers decided themselves instead of asking',
+      a.decided.map((x) => `n${x.task} ${clean(x.text)}`),
+    ],
     [
       `decisions that waited over ${span(LONG_WAIT_SECS)}, and those open`,
       a.waited.map((x) => {

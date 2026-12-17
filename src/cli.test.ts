@@ -1807,10 +1807,16 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
       sessionId: `s${taskId}`,
       prompt: 'p',
     })
-    return { taskId, d: ledger.ask(taskId, attemptId, reason, question) }
+    return { taskId, attemptId, d: ledger.ask(taskId, attemptId, reason, question) }
   }
   const allowed = asked('permission', 'Allow git push?')
   ledger.answer(allowed.d, 'yes', 'claude:aaaa1111')
+  // Its worker went on to report what it decided itself.
+  ledger.endAttempt(allowed.attemptId, {
+    outcome: 'succeeded',
+    summary: 'pushed',
+    report: 'Decided: pushed to the task branch — the brief names it\nNOD: done | pushed',
+  })
   const decided = asked('question', 'Which branch?')
   ledger.answer(decided.d, 'main', 'claude:aaaa1111')
   const open = asked('question', 'Go on?')
@@ -1824,10 +1830,23 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
   expect(text).toContain(
     `  d${decided.d} question n${decided.taskId} by claude:aaaa1111\n    asked: Which branch?\n    answer: main\n`,
   )
+  expect(text).toContain(
+    `what workers decided themselves instead of asking:\n  n${allowed.taskId} pushed to the task branch — the brief names it\n`,
+  )
   expect(text).toContain(`  d${open.d} question n${open.taskId} open 0m: Go on?\n`)
   expect(text).toContain(`  n${open.taskId} cancelled by human: question task\n`)
   const json = JSON.parse(out('--json'))
-  expect(Object.keys(json)).toEqual(['since', 'personsByAgent', 'agentAnswers', 'waited', 'ended'])
+  expect(Object.keys(json)).toEqual([
+    'since',
+    'personsByAgent',
+    'agentAnswers',
+    'decided',
+    'waited',
+    'ended',
+  ])
+  expect(json.decided).toMatchObject([
+    { task: allowed.taskId, text: expect.stringMatching(/^pushed/) },
+  ])
   expect(json.personsByAgent.map((x: { decision: number }) => x.decision)).toEqual([allowed.d])
   expect(json.agentAnswers.map((x: { decision: number }) => x.decision)).toEqual([decided.d])
   expect(json.waited).toMatchObject([{ decision: open.d, open: true }])

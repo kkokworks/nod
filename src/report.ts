@@ -127,6 +127,19 @@ export function parseTells(text: string): { tells: Tell[] } | { error: string } 
   return { tells }
 }
 
+// The `Decided: <what> — <why>` lines of a report: what its worker chose itself instead of asking
+// (WORKER_PROMPT in worker.ts), which nod audit shows. Not `NOD:` lines: nod acts on none of them,
+// and a pull request's text keeps them. A list's mark before one and bold around its `Decided:`
+// may be there; one in code the text keeps whole is a quote of the form, not a choice.
+export function decidedLines(report: string): string[] {
+  const lines = report.split('\n')
+  const code = keptCode(lines)
+  return lines.flatMap((line, i) => {
+    const said = /^\s*(?:[-*+]\s+)?(?:\*\*Decided:\*\*|Decided:)(.*)$/s.exec(line)?.[1]?.trim()
+    return code[i] || said === undefined || said === '' ? [] : [said]
+  })
+}
+
 // The pull request's text a worker writes above its report line: the title, then the body. The
 // title is the first heading when that is a `# ` one, and the lines above it go: a worker may say
 // how its work went before the text it was asked for. Else it is the first line, as before nod

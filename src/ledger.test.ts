@@ -1139,6 +1139,35 @@ test('each way a decision closes keeps who closed it, and decisionsSince gives t
   }
 })
 
+test('reportsSince gives every turn report of the tasks a turn of which ended since', () => {
+  const ledger = new Ledger(freshHome())
+  const start = (taskId: number): number =>
+    ledger.startAttempt({ taskId, kind: 'start', decisionId: null, sessionId: 's', prompt: 'p' })
+  const end = (attemptId: number, report: string | null): void =>
+    ledger.endAttempt(attemptId, { outcome: 'succeeded', summary: 's', report })
+  const [recent, old, quiet] = [task(ledger), task(ledger), task(ledger)]
+  try {
+    setSystemTime(new Date('2026-12-16T08:00:00.000Z'))
+    const earlier = start(recent)
+    end(earlier, 'Decided: a')
+    end(start(old), 'Decided: b')
+    const unreported = start(recent)
+    end(unreported, null)
+    setSystemTime(new Date('2026-12-16T10:00:00.000Z'))
+    const later = start(recent)
+    end(later, 'Decided: c')
+    // A turn still open, and one that failed, have no report.
+    start(quiet)
+    ledger.failAttempt(start(quiet), 'gone')
+    expect(ledger.reportsSince('2026-12-16T09:00:00.000Z')).toEqual([
+      { id: earlier, taskId: recent, finishedAt: '2026-12-16T08:00:00.000Z', report: 'Decided: a' },
+      { id: later, taskId: recent, finishedAt: '2026-12-16T10:00:00.000Z', report: 'Decided: c' },
+    ])
+  } finally {
+    setSystemTime()
+  }
+})
+
 test('v43 leaves the decisions a v42 ledger closed with no one who answered them', () => {
   const home = freshHome()
   const old = new Database(join(home, 'nod.db'), { create: true, strict: true })

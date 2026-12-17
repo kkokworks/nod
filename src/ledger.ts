@@ -2170,6 +2170,23 @@ export class Ledger {
     )
   }
 
+  // Every turn's report of the tasks a turn of which ended since `since`, which nod audit reads
+  // what workers decided themselves from (audit.ts): those before tell what one only says again.
+  reportsSince(since: string): Pick<Attempt, 'id' | 'taskId' | 'finishedAt' | 'report'>[] {
+    return this.run(
+      q
+        .selectFrom('attempts')
+        .select(['id', 'taskId', 'finishedAt', 'report'])
+        .where('report', 'is not', null)
+        .where(
+          'taskId',
+          'in',
+          q.selectFrom('attempts').select('taskId').where('finishedAt', '>=', since),
+        )
+        .orderBy('id'),
+    )
+  }
+
   // The trust decisions a person answered or dropped, the latest answer first, with their task's repo
   // (trustedBy in worker.ts). Those nod closed itself have no answeredAt (dismiss).
   trustAnswers(): (Decision & { repo: string })[] {

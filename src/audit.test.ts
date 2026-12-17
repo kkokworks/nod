@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { audit, auditLines, byAgent, span } from './audit'
+import { audit, auditLines, byAgent, span, type TurnReport } from './audit'
 import type { Decision, DecisionReason, Task } from './ledger'
 
 const NOW = new Date('2026-12-17T09:00:00.000Z')
@@ -50,6 +50,15 @@ const task = (id: number, over: Partial<Task>): Task => ({
   createdAt: at(48),
   finishedAt: null,
   ...over,
+})
+
+let turns = 0
+// A turn of task `taskId` that ended `ended` hours before now (null: still open) with `report`.
+const turn = (taskId: number, ended: number | null, report: string | null): TurnReport => ({
+  id: ++turns,
+  taskId,
+  finishedAt: ended === null ? null : at(ended),
+  report,
 })
 
 test('a Claude session or a nod worker answers as an agent; a person, the web screen and nod do not', () => {
@@ -142,7 +151,7 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
     task(18, { status: 'cancelled', finishedAt: at(1), error: 'cancelled by claude:aaaa1111' }),
   ]
 
-  const found = audit(decisions, tasks, NOW, 1)
+  const found = audit(decisions, tasks, [], NOW, 1)
   expect(found.since).toBe(SINCE)
   expect(found.personsByAgent).toEqual([
     {
@@ -215,7 +224,7 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
   ])
 
   // Two days take in what one day leaves out, before the period.
-  const two = audit(decisions, tasks, NOW, 2)
+  const two = audit(decisions, tasks, [], NOW, 2)
   expect(two.agentAnswers.map((x) => x.decision)).toContain(yesterday.id)
   expect(two.agentAnswers.map((x) => x.decision)).toContain(beforeStart.id)
   expect(two.ended.map((x) => x.task)).toEqual([9, 10, 11, 13, 15, 18])
@@ -240,6 +249,7 @@ test('nod audit prints each group that has anything, the question and the answer
       decision(6, 'question', 2, 1, null, '(dropped)'),
     ],
     [...tasks, task(6, { status: 'cancelled', finishedAt: at(1) })],
+    [turn(7, 1, 'Decided: kept the flag — both work\u001b[2J\nNOD: done | ok')],
     NOW,
     1,
   )
@@ -255,6 +265,9 @@ test('nod audit prints each group that has anything, the question and the answer
     '    asked: Which branch?',
     '    answer: main',
     '',
+    'what workers decided themselves instead of asking:',
+    '  n7 kept the flag — both work [2J',
+    '',
     'decisions that waited over 2h00m, and those open:',
     '  d3 question n3 open 3h30m: Go on?',
     '  d4 land n4 answered after 3h00m by ?: Push again?',
@@ -263,8 +276,56 @@ test('nod audit prints each group that has anything, the question and the answer
     '  n5 cancelled by claude:aaaa1111: not now [2J: Task 5',
     '  n6 dropped by ?: Task 6',
   ])
-  expect(auditLines(audit([], [], NOW, 1), 1)).toEqual(['nothing to look at in the last 1 day'])
-  expect(auditLines(audit([], [], NOW, 7), 7)).toEqual(['nothing to look at in the last 7 days'])
+  expect(auditLines(audit([], [], [], NOW, 1), 1)).toEqual(['nothing to look at in the last 1 day'])
+  expect(auditLines(audit([], [], [], NOW, 7), 7)).toEqual([
+    'nothing to look at in the last 7 days',
+  ])
+})
+
+test('nod audit shows what workers decided themselves, each line once a task, as of the turn that first reported it', () => {
+  turns = 0
+  const before = turn(20, 30, 'Decided: a — said yesterday\nNOD: question | Which one?')
+  const again = turn(20, 1, 'Decided: a — said yesterday\n- Decided: b — new\nNOD: done | ok')
+  const both = turn(21, 2, '**Decided:** c\nDecided: d\nNOD: done | ok')
+  const repeated = turn(21, 1, 'Decided: c\nNOD: done | ok')
+  // Another task's same words are its own choice.
+  const other = turn(22, 1, 'Decided: c\nNOD: done | ok')
+  const quoted = turn(23, 1, '```\nDecided: <what you chose> — <why>\n```\nNOD: done | ok')
+  const none = turn(23, 1, null)
+  const open = turn(24, null, 'Decided: e')
+  const atStart = turn(25, 24, 'Decided: f\nNOD: done | ok')
+  const beforeStart = {
+    ...turn(26, 24, 'Decided: g\nNOD: done | ok'),
+    finishedAt: '2026-12-16T08:59:59.999Z',
+  }
+  // Given in any order, read in the order the turns ran.
+  const reports = [repeated, again, both, before, other, quoted, none, open, atStart, beforeStart]
+  const found = audit([], [], reports, NOW, 1)
+  expect(found.decided).toEqual([
+    { task: 20, at: at(1), text: 'b — new' },
+    { task: 21, at: at(2), text: 'c' },
+    { task: 21, at: at(2), text: 'd' },
+    { task: 22, at: at(1), text: 'c' },
+    { task: 25, at: SINCE, text: 'f' },
+  ])
+  expect(audit([], [], reports, NOW, 2).decided.map((x) => [x.task, x.text])).toEqual([
+    [20, 'a — said yesterday'],
+    [20, 'b — new'],
+    [21, 'c'],
+    [21, 'd'],
+    [22, 'c'],
+    [25, 'f'],
+    [26, 'g'],
+  ])
+  expect(auditLines(found, 1).slice(1)).toEqual([
+    '',
+    'what workers decided themselves instead of asking:',
+    '  n20 b — new',
+    '  n21 c',
+    '  n21 d',
+    '  n22 c',
+    '  n25 f',
+  ])
 })
 
 test('a wait reads in minutes, hours and minutes, or days and hours', () => {
