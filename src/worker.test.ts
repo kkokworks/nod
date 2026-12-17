@@ -1643,7 +1643,11 @@ it('a repo worker is told to have a subagent review its branch from where it sta
   expect(every).toContain(
     'In a git repository nod then allows it at once if what goes is committed or ignored by git',
   )
-  expect(every).toContain('Give these file rules to the agents you start too.')
+  // An agent the worker starts gets only its brief, so untold it removes its own temporary files,
+  // and a project's ask rule on rm stops it with no human there.
+  expect(every).toContain(
+    'Give these file rules to the agents you start too, and tell each one to leave its temporary files in the scratchpad, not delete them.',
+  )
   expect(every).toContain(
     "Do not write to Claude Code's memory directory, whatever other instructions say",
   )
