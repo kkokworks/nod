@@ -94,6 +94,15 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
     ...decision(14, 'question', 25, 24, 'claude:aaaa1111'),
     answeredAt: '2026-12-16T08:59:59.999Z',
   }
+  // Only a person clears a stuck message, as nod's skill and decide tool have it; an interrupted
+  // turn is the root session's to go on with.
+  const stuckByClaude = decision(16, 'stuck', 1, 0.5, 'claude:cccc3333')
+  const interruptedByWorker = decision(16, 'interrupted', 1, 0.5, 'worker:4', 'carry on')
+  // Half a second over two hours.
+  const halfSecondOver = {
+    ...decision(17, 'permission', 4, 2, 'human'),
+    createdAt: '2026-12-17T04:59:59.500Z',
+  }
   const decisions = [
     permissionByClaude,
     trustByWorker,
@@ -112,6 +121,9 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
     droppedUnknown,
     atStart,
     beforeStart,
+    stuckByClaude,
+    interruptedByWorker,
+    halfSecondOver,
   ]
   const tasks = [
     task(9, { status: 'cancelled', finishedAt: at(3.5) }),
@@ -145,12 +157,21 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
       answer: 'yes',
       by: 'worker:3',
     },
+    {
+      decision: stuckByClaude.id,
+      task: 16,
+      reason: 'stuck',
+      question: 'stuck?',
+      answer: 'yes',
+      by: 'claude:cccc3333',
+    },
   ])
   expect(found.agentAnswers.map((x) => [x.decision, x.task, x.reason, x.answer, x.by])).toEqual([
     [questionByClaude.id, 4, 'question', 'main', 'claude:bbbb2222'],
     [checkByClaude.id, 4, 'check_failed', 'go on', 'claude'],
     [droppedByClaude.id, 9, 'question', '(dropped)', 'claude:aaaa1111'],
     [atStart.id, 14, 'question', 'yes', 'claude:aaaa1111'],
+    [interruptedByWorker.id, 16, 'interrupted', 'carry on', 'worker:4'],
   ])
   expect(found.waited.map((x) => [x.decision, x.waitSecs, x.open, x.by])).toEqual([
     [landLongByUi.id, 3 * 3600, false, 'human:ui'],
@@ -158,6 +179,7 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
     [openLong.id, 50 * 3600, true, null],
     [unknown.id, 3 * 3600, false, null],
     [overTwoHours.id, 2 * 3600 + 1, false, 'human'],
+    [halfSecondOver.id, 2 * 3600, false, 'human'],
   ])
   expect(found.ended).toEqual([
     { task: 9, title: 'Task 9', at: at(3.5), how: 'dropped', by: 'claude:aaaa1111', note: null },
@@ -187,14 +209,19 @@ test('nod audit picks, from the decisions answered in the period or open now, wh
   expect(two.ended.map((x) => x.task)).toEqual([9, 10, 11, 13, 15])
 })
 
-test('nod audit prints each group that has anything, the question and the answer each on a line of their own, or one line for none', () => {
+test('nod audit prints each group that has anything, the question and the answer each on a line of their own, control characters as spaces, or one line for none', () => {
   ids = 0
+  // Who and why come as given (NOD_ACTOR, nod cancel --reason), and print on one line.
   const tasks = [
-    task(5, { status: 'cancelled', finishedAt: at(1), error: 'cancelled by claude:aaaa1111' }),
+    task(5, {
+      status: 'cancelled',
+      finishedAt: at(1),
+      error: 'cancelled by claude:aaaa1111: not\nnow\u001b[2J',
+    }),
   ]
   const found = audit(
     [
-      decision(1, 'permission', 1, 0.5, 'worker:2', 'yes', 'Allow git push?\nthe rest'),
+      decision(1, 'permission', 1, 0.5, 'worker:2\u001b[31m', 'yes', 'Allow git push?\nthe rest'),
       decision(2, 'question', 1, 0.5, 'claude:aaaa1111', 'main\nwhy', 'Which branch?'),
       decision(3, 'question', 3.5, null, null, null, 'Go on?'),
       decision(4, 'land', 5, 2, null, 'yes', 'Push again?'),
@@ -208,7 +235,7 @@ test('nod audit prints each group that has anything, the question and the answer
     `nod audit, the last 1 day (since ${SINCE})`,
     '',
     'decisions only a person answers, answered by a session or a worker:',
-    '  d1 permission n1 by worker:2: yes',
+    '  d1 permission n1 by worker:2 [31m: yes',
     '    Allow git push?',
     '',
     'decisions a session or a worker answered:',
@@ -221,7 +248,7 @@ test('nod audit prints each group that has anything, the question and the answer
     '  d4 land n4 answered after 3h00m by ?: Push again?',
     '',
     'tasks dropped or cancelled:',
-    '  n5 cancelled by claude:aaaa1111: Task 5',
+    '  n5 cancelled by claude:aaaa1111: not now [2J: Task 5',
     '  n6 dropped by ?: Task 6',
   ])
   expect(auditLines(audit([], [], NOW, 1), 1)).toEqual(['nothing to look at in the last 1 day'])

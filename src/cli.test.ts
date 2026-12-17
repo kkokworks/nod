@@ -1819,7 +1819,7 @@ test('nod audit prints what to look over of the decisions and tasks of the last 
   expect(json.agentAnswers.map((x: { decision: number }) => x.decision)).toEqual([decided.d])
   expect(json.waited).toMatchObject([{ decision: open.d, open: true }])
   expect(json.ended).toMatchObject([{ task: open.taskId, how: 'cancelled' }])
-  for (const days of ['0', '-1', '1.5', 'x']) {
+  for (const days of ['0', '-1', '1.5', 'x', '0x10', '1e9', '100000']) {
     const r = nod('--days', days)
     expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringContaining('--days')])
   }

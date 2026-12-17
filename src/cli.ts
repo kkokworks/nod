@@ -138,9 +138,10 @@ const USAGE = `usage:
   nod drop <decision>              end the task instead of answering
   nod audit [--days <n>] [--json]  what to look over of the decisions of the last n days (1 by
                                    default), by group: those only a person answers (permission,
-                                   trust, rule, land) that a Claude session or a worker answered;
-                                   the others a session or a worker answered, with the question's
-                                   and the answer's first lines; those that waited over 2 hours,
+                                   trust, stuck, rule, land) that a Claude session or a worker
+                                   answered; those the root session answers itself (question,
+                                   check_failed, interrupted) that a session or a worker
+                                   answered, with the question's and the answer's first lines; those that waited over 2 hours,
                                    and every one open now, with how long; the tasks dropped or
                                    cancelled. One line when there is none. Each decision records
                                    who answered or closed it as a todo's change does: human,
@@ -646,8 +647,11 @@ switch (command) {
       args: rest,
       options: { days: { type: 'string', default: '1' }, json: { type: 'boolean' } },
     })
+    // Digits only (Number would take 0x10 and 1e9), and few enough that the start is a date.
+    if (!/^[1-9]\d{0,4}$/.test(values.days)) {
+      throw new Error('--days takes a whole number from 1 to 99999')
+    }
     const days = Number(values.days)
-    if (!Number.isInteger(days) || days < 1) throw new Error('--days takes a whole number from 1')
     const now = new Date()
     const found = audit(ledger.decisionsSince(auditSince(now, days)), ledger.list(), now, days)
     console.log(values.json ? JSON.stringify(found, null, 2) : auditLines(found, days).join('\n'))
@@ -1671,7 +1675,7 @@ async function show(id: number): Promise<void> {
     console.log(`  ${state} from n${t.fromTask}: ${oneLine(t.text, 200)}`)
   }
   for (const d of ledger.decisions(id)) {
-    const by = d.answeredBy === null ? '' : ` by ${d.answeredBy}`
+    const by = d.answeredBy === null ? '' : ` by ${clean(d.answeredBy)}`
     const answered = d.answeredAt
       ? `answered after ${secsBetween(d.createdAt, d.answeredAt)}s${by}: ${d.answer}`
       : d.answer === null
