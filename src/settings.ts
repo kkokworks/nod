@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { savedEnv } from './env'
 import { nodHome } from './ledger'
+import { jsonOrNull } from './report'
 import { quote } from './tmux'
 import { SANDBOX } from './verify'
 
@@ -118,12 +120,7 @@ export function openMcp(
 // (measured), which it is given. The board (openBoard) is left out: a plugin of the account would
 // show in every session, not an orchestrator's alone.
 export function setupClaude(config: string | null, home = nodHome()): string {
-  const server = {
-    type: 'stdio',
-    command: process.execPath,
-    args: [CLI, 'mcp'],
-    env: { NOD_HOME: home },
-  }
+  const server = accountServer(home)
   const settings = {
     ...JSON.parse(openSettings(false, home)),
     permissions: { allow: [DECIDE_TOOL] },
@@ -132,7 +129,7 @@ export function setupClaude(config: string | null, home = nodHome()): string {
   return [
     `nod changes no file of yours. Add these once to the Claude account ${config ?? '~/.claude'}, so its sessions keep nod's hooks and decide tool when started again without nod open (claude --resume <id>), and again once nod or bun moves.`,
     '',
-    "nod's MCP server, for each session of the account (after claude mcp remove --scope user nod, if one is there):",
+    `nod's MCP server, for each session of the account (after ${account}claude mcp remove --scope user nod, if one is there):`,
     '',
     `${account}claude mcp add-json --scope user nod ${quote(JSON.stringify(server))}`,
     '',
@@ -140,6 +137,60 @@ export function setupClaude(config: string | null, home = nodHome()): string {
     '',
     JSON.stringify(settings, null, 2),
   ].join('\n')
+}
+
+// The nod server setupClaude gives an account: this nod's, told no session, and nod's home.
+const accountServer = (home: string) => ({
+  type: 'stdio',
+  command: process.execPath,
+  args: [CLI, 'mcp'],
+  env: { NOD_HOME: home },
+})
+
+const Hooked = z.object({
+  hooks: z.record(
+    z.string(),
+    z.array(z.object({ hooks: z.array(z.object({ command: z.unknown() })) })),
+  ),
+})
+const Served = z.object({
+  mcpServers: z.object({
+    nod: z.object({
+      command: z.unknown(),
+      args: z.unknown(),
+      env: z.record(z.string(), z.unknown()).optional(),
+    }),
+  }),
+})
+
+// Whether what nod setup claude printed, as the Claude account has it (`settings`: its settings.json,
+// `account`: its .claude.json, as text, null for none), runs another nod, bun or home than this one:
+// a hook of nod hook inbox or ask in other words than openSettings', or a server named nod with
+// another command. Those fail once that nod or bun is gone (a bun's path may hold its version), and
+// meanwhile run beside nod open's own hooks, so nod open says so. False when the account has none
+// of them, or they match. A file that does not parse is Claude Code's to report.
+export function setupDrift(
+  settings: string | null,
+  account: string | null,
+  home = nodHome(),
+): boolean {
+  const commands = (text: string | null): unknown[] =>
+    Object.values(Hooked.safeParse(jsonOrNull(text ?? '')).data?.hooks ?? {}).flatMap((matchers) =>
+      matchers.flatMap((m) => m.hooks.map((h) => h.command)),
+    )
+  const ours = new Set(commands(openSettings(false, home)))
+  const nods = commands(settings).filter(
+    (c) => typeof c === 'string' && /cli\.ts'? hook (inbox|ask)$/.test(c),
+  )
+  if (nods.some((c) => !ours.has(c))) return true
+  const nod = Served.safeParse(jsonOrNull(account ?? '')).data?.mcpServers.nod
+  const want = accountServer(home)
+  return (
+    nod !== undefined &&
+    (nod.command !== want.command ||
+      JSON.stringify(nod.args) !== JSON.stringify(want.args) ||
+      nod.env?.NOD_HOME !== home)
+  )
 }
 
 // The Claude Code mod that shows the ledger in a pane beside the chat (mods/nod-board), in the

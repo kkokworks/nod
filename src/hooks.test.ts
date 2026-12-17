@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
-import { asksBack, onAsk, SENT_BACK } from './hooks'
+import { askedBack, asksBack, onAsk, SENT_BACK } from './hooks'
 import { Ledger } from './ledger'
 import { openSettings, workerSettings } from './settings'
 import { Todos } from './todos'
@@ -126,7 +126,28 @@ test('the same questions in another prompt, other questions, or another session 
   expect(onAsk(home, asked(undefined, 'prompt-1'))).toEqual(SENT_BACK)
 })
 
-test('the same call twice, as the hook set by nod open and by the account under two commands runs, gets one answer', () => {
+test('the same call twice, as the hook set by nod open and by the account under two commands runs, gets one answer and changes nothing', () => {
+  // askedBack alone: what a file holds, then the answer to a call and what it holds after.
+  let kept = ''
+  const ask = (call: string | undefined, prompt = 'p1', digest = 'd1'): boolean => {
+    const { back, keep } = askedBack(kept, prompt, call, digest)
+    kept = keep
+    return back
+  }
+  expect([ask('c1'), kept]).toEqual([true, 'p1 c1 back\nd1'])
+  expect([ask('c1'), kept]).toEqual([true, 'p1 c1 back\nd1'])
+  expect([ask('c2'), kept]).toEqual([false, 'p1 c2 shown'])
+  expect([ask('c2'), kept]).toEqual([false, 'p1 c2 shown'])
+  expect([ask('c3'), ask('c4', 'p1', 'd2'), kept]).toEqual([true, true, 'p1 c4 back\nd1\nd2'])
+  // Another prompt keeps only its own.
+  expect([ask('c5', 'p2'), kept]).toEqual([true, 'p2 c5 back\nd1'])
+  // With no call ID, as before: the same questions again show.
+  expect([ask(undefined, 'p3'), ask(undefined, 'p3'), kept]).toEqual([true, false, 'p3'])
+  // A file of an earlier nod, its first line the prompt alone.
+  kept = 'p4\nd1'
+  expect([ask('c6', 'p4'), kept]).toEqual([false, 'p4 c6 shown'])
+
+  // And through onAsk's file.
   const home = tmp.make('nod-ask-')
   const call = (id: string, prompt = 'prompt-1') => ({
     ...asked(undefined, prompt),
@@ -225,9 +246,14 @@ test("nod open's hooks name nod's home, so the account's copy of them (nod setup
   todos.addSession(todos.addProject({ title: 'Release', outcome: null }, 'human').id, SESSION, '/w')
   const [start] = JSON.parse(openSettings(false, home)).hooks.SessionStart
   const { NOD_HOME: _, ...env } = process.env
-  // Claude Code runs a command hook in a shell (sh -c).
+  // Claude Code runs a command hook in a shell (sh -c). A HOME of its own, so the default home
+  // (~/.nod) is no real one if the command lost its NOD_HOME.
   const proc = Bun.spawn(['sh', '-c', start.hooks[0].command], {
-    env: { ...env, CLAUDE_CODE_MESSAGING_SOCKET: '/socks/1.sock' },
+    env: {
+      ...env,
+      HOME: tmp.make('nod-open-hook-home-'),
+      CLAUDE_CODE_MESSAGING_SOCKET: '/socks/1.sock',
+    },
     stdin: new Blob([JSON.stringify({ session_id: SESSION, hook_event_name: 'SessionStart' })]),
     stdout: 'pipe',
     stderr: 'pipe',

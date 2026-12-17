@@ -3552,7 +3552,7 @@ Claude Code 는 worktree 에서 도는 워커의 명령에 레포의 공용 git 
   - 다른 세션의 메시지나 작업 알림이 연 차례의 `prompt_id`. 앞 차례의 것을 그대로 쓰면, 앞 차례에 돌려보내고 다시 부르지 않은 질문을 이 차례에 같은 글로 물을 때 돌려보내지 않고 띄웁니다(그 사이 새 초안을 썼어도).
   - 훅에 오는 `tool_input` 을 Claude Code 가 고쳐 넘기는지. 보이는 글이 같으면 같은 질문으로 보므로 키 순서나 기본값이 달라도 됩니다.
 - **한계.**
-  - 이미 열린 세션은 다시 `nod open` 해야 이 훅을 받습니다. `claude --resume` 으로 직접 연 세션도 받지 않습니다. 계정에 `nod setup claude` 를 넣었으면 둘 다 받습니다(「다시 띄운 세션에도 nod 를 붙이기」).
+  - 이미 열린 세션은 다시 `nod open` 해야 이 훅을 받습니다. `claude --resume` 으로 직접 연 세션도 받지 않습니다. 계정에 `nod setup claude` 를 넣은 뒤 다시 띄운 세션은 둘 다 받습니다(「다시 띄운 세션에도 nod 를 붙이기」).
   - 초안을 썼는지는 모델이 판단합니다. 모델이 초안을 쓰고도 같은 질문을 그대로 다시 부르면 선택창이 뜹니다.
   - 초안이 없는 선택창도 한 번 돌려보내므로, 그만큼 모델이 한 번 더 부릅니다(시간과 토큰).
   - 사람이 봐야 할 글이 있으면 선택창을 쓰지 못합니다. 선택지의 설명(`description`)에 짧게 넣는 길은 이유에 적지 않았습니다.
@@ -3812,21 +3812,24 @@ Claude Code 2.1.332 는 넓은 창의 새 세션마다 오른쪽 diff 패널(«N
   - 고친 nod 로 다시 잼: `nod setup claude` 의 출력을 그대로 빈 설정 폴더에 넣고(장부도 따로 둠) 띄우면, 시작 이벤트(`--output-format stream-json`)에 서버 `nod` 가 `connected`(`source: user`)로, 도구에 `mcp__nod__decide` 가 있었습니다. 같은 세션을 `nod open` 의 인자(`openSettings`·`openMcp`)와 함께 `--resume` 하면 SessionStart 훅은 한 번 돌았고, 서버는 인자의 `nod`(`source: dynamic`) 하나였습니다.
   - `--resume <ID> --fork-session` 의 새 기록은 앞 세션의 줄도 새 ID 로 적었습니다(60줄 모두). 그래서 앞 절의 복사본 이어받기는 이 길로 띄운 세션의 자리를 잇지 않습니다. 시작 훅은 돌았고(`SessionStart:fork`), 장부의 자리는 앞 세션에 그대로 있었습니다. 앞 세션의 ID 를 그대로 둔 줄이 있는 «(Branch)» 복사본과 다른 방식입니다.
 - **고친 것.**
-  - `nod mcp`: `--session` 이 없으면 `sessionFromEnv`(Bash 의 nod 명령과 같은 함수)로 세션을 찾습니다. 찾지 못하면 `decide` 가 «어느 세션인지 모른다» 고, 장부가 모르는 세션이면 전처럼 «nod open 이 연 세션이 아니다» 고 답합니다. 계정에 붙인 서버는 워커에서도 뜨므로, 워커(`NOD_TASK`)와 샌드박스에서는 도구 목록을 비웁니다. 장부가 모르는 세션에는 도구를 그대로 보입니다. 시작 때 모르던 세션도 `nod session claim` 이나 복사본 이어받기로 알게 될 수 있어서입니다.
+  - `nod mcp`: `--session` 이 없으면 `sessionFromEnv`(Bash 의 nod 명령과 같은 함수)로 세션을 찾습니다. 찾지 못하면 `decide` 가 «어느 세션인지 모른다» 고, 장부가 모르는 세션이면 전처럼 «nod open 이 연 세션이 아니다» 고 답합니다. 두 답 모두 사람에게 묻고 `nod d<n> <답>` 으로 답하라는 말을 덧붙입니다. `nod add` 만 한 세션(장부는 맡긴 세션으로만 앎)도 결정 알림을 받는데, 알림의 `next:` 가 이 도구를 먼저 권하기 때문입니다(리뷰에서 찾음). 릴레이는 `nod open` 이 서버를 붙이지 않는 세션이라 거절합니다(리뷰에서 찾음). 계정에 붙인 서버는 워커에서도 뜨므로, 워커(`NOD_TASK`)와 샌드박스에서는 도구 목록을 비웁니다. 장부가 모르는 세션에는 도구를 그대로 보입니다. 시작 때 모르던 세션도 `nod session claim` 이나 복사본 이어받기로 알게 될 수 있어서입니다.
   - `nod setup claude [--config-dir <폴더>]`(`setupClaude`): 붙일 것을 출력만 합니다. 하나는 `claude mcp add-json --scope user nod '<서버>'` 이고, 서버는 `--session` 없는 `nod mcp`, 환경은 `NOD_HOME` 하나입니다. 다른 하나는 settings.json 에 합칠 JSON 으로, `openSettings` 의 훅 그대로와 `permissions.allow` 의 `mcp__nod__decide` 입니다. 폴더를 주지 않으면 `CLAUDE_CONFIG_DIR`, 그것도 없으면 `~/.claude` 입니다. nod 는 사람의 설정 파일을 고치지 않습니다.
   - `nod open` 의 훅 명령에 `NOD_HOME=<홈>` 을 붙였습니다. 다시 띄운 세션은 `nod open` 의 환경을 받지 않아, 다른 홈을 쓰는 사람의 훅이 `~/.nod` 의 장부에 적을 수 있기 때문입니다. `nod setup claude` 도 같은 함수로 명령을 만들어 두 명령이 같으므로, `nod open` 으로 연 세션에서도 훅이 한 번씩만 돕니다. MCP 서버는 이름이 같아 `nod open` 의 것(`--session` 을 받음) 하나만 뜹니다.
   - 선택창 훅(`nod hook ask`): 계정에 붙이면 모든 세션과 워커에서 돌기 때문에, 장부가 아는 세션이고 릴레이가 아닐 때만 판정합니다(`asksBack`).
   - 시작·끝 훅(`onInbox`)은 고치지 않았습니다. 장부가 모르는 세션에서는 전처럼 같은 소켓을 가졌던 세션에서 소켓을 거두기만 합니다(새 프로세스의 소켓은 아무도 갖지 않음). 기다리던 알림 보내기(`sendNotices`)는 알림을 장부에서 먼저 잡고 보내므로, 두 번 돌아도 같은 알림이 두 번 가지 않습니다. 앞 절의 복사본 이어받기도 그대로 돌고, 다시 띄운 세션에도 시작 훅이 붙으므로 이제 그 길에서도 돕니다.
-  - nod 나 bun 을 옮기면 두 명령이 달라져 훅이 두 번 돕니다(`process.execPath` 는 bun 판 번호가 든 경로일 수 있음). 선택창 훅은 같은 호출(`tool_use_id`)에 첫 답을 그대로 냅니다(「선택창이 가리는 초안」). 출력은 nod 나 bun 을 옮긴 뒤 다시 넣으라고 말합니다.
+  - nod 나 bun 을 옮기면 두 명령이 달라집니다(`process.execPath` 는 bun 판 번호가 든 경로일 수 있음). 옛 경로가 없어지면 계정의 훅과 서버가 모든 세션에서 실패하고, 남아 있으면 `nod open` 세션에서 훅이 두 번 돕니다. 선택창 훅은 같은 호출(`tool_use_id`)에 첫 답을 그대로 냅니다(`askedBack`, 「선택창이 가리는 초안」). `nod open` 은 계정의 settings.json·.claude.json 을 읽기만 해서, nod 훅의 명령이나 `nod` 서버의 명령·인자·`NOD_HOME` 이 지금 것과 다르면 stderr 에 다시 넣으라고 알립니다(`setupDrift`, 리뷰에서 찾음). 출력도 nod 나 bun 을 옮긴 뒤 다시 넣으라고 말합니다.
 - **바뀐 것.** `nod open` 으로 연 세션에서 `/clear` 한 대화(장부가 모르는 새 ID)의 선택창은 이제 돌려보내지 않습니다. 그 대화는 알림도 받지 않는, nod 가 모르는 대화입니다. 그리고 인자의 훅이 계정의 훅과 명령이 같아야 한 번만 돌므로, 같은 판정을 씁니다.
+- **값.** 계정에 넣으면 그 계정의 모든 세션과 워커가 시작·끝마다 bun 으로 nod 를 띄워 장부를 열고, 세션마다 MCP 서버 프로세스가 하나 뜹니다. 장부가 모르는 세션은 시작(`startup`·`resume`·`clear`·`compact`)마다 복사본 이어받기가 기록 파일 전체를 읽고 `sessionId` 가 든 줄마다 JSON 으로 풉니다. 큰 기록에서 걸리는 시간과, 많은 세션이 한꺼번에 다시 뜰 때 장부를 여는 데 걸리는 시간은 재지 않았습니다.
 - **보드는 붙이지 않았습니다.** 보드(`mods/nod-board`)는 플러그인이라 계정에 붙이면 모든 세션에 보이고, 보드는 세션이 오케스트레이터인지 보지 않습니다. 그래서 `nod setup claude` 는 보드를 출력하지 않고, 다시 띄운 오케스트레이터 세션에는 보드가 없습니다.
 - **재지 못한 것.**
   - 대화형 세션과 PreToolUse 는 재지 못했습니다. 샌드박스가 가상 터미널을 막고, PreToolUse 는 모델이 도구를 불러야 도는데 가짜 API 서버를 띄울 로컬 포트도 막혀 있었습니다. PreToolUse 훅이 겹칠 때 한 번만 도는지는 SessionStart·SessionEnd 의 결과와 문서로 미루어 봅니다.
-  - `/clear` 나 같은 프로세스가 새 ID 로 이어 갈 때 Claude Code 가 MCP 서버를 다시 띄우는지. 다시 띄우지 않으면 서버의 `CLAUDE_CODE_SESSION_ID` 는 처음 ID 로 남아, `--session` 을 받은 서버처럼 처음 세션의 자리로 판단합니다.
+  - `/clear`·`/resume` 이나 같은 프로세스가 새 ID 로 이어 갈 때 Claude Code 가 MCP 서버를 다시 띄우는지. 다시 띄우지 않으면 서버의 `CLAUDE_CODE_SESSION_ID` 는 처음 ID 로 남아, `--session` 을 받은 서버처럼 처음 세션의 자리로 판단합니다.
+  - `CLAUDE_CONFIG_DIR` 이 없을 때 계정 설정이 `~/.claude.json`·`~/.claude/settings.json` 에 있다는 것(문서대로 적음).
   - 설정 파일을 고친 뒤 이미 열린 세션이 새 훅과 서버를 받는지. 그래서 다시 띄운 세션부터라고 적었습니다.
 - **시험.**
-  - `src/mcp.test.ts`: 세션을 모를 때의 답, 워커·샌드박스의 빈 도구 목록. `nod mcp` 를 `--session` 없이 띄웠을 때 환경의 세션 ID 로 장부의 세션을 찾는지, 장부가 모르는 세션과 세션 ID 가 없을 때. `setupClaude` 의 서버(`--session` 없음, `NOD_HOME`)와 훅이 `openSettings` 와 같은지, 작은따옴표가 든 폴더.
-  - `src/hooks.test.ts`: 같은 호출 ID 에 같은 답, 호출 ID 가 없던 파일. `asksBack`(프로젝트·보조·오케스트레이터는 예, 릴레이·모르는 세션은 아니오). `nod hook ask` 가 릴레이·모르는 세션에서 아무것도 남기지 않는지. `openSettings` 의 시작 훅 명령을 `NOD_HOME` 없는 셸로 돌려도 그 홈의 장부에 소켓을 적는지.
+  - `src/mcp.test.ts`: 세션을 모를 때의 답, 워커·샌드박스의 빈 도구 목록. `nod mcp` 를 `--session` 없이 띄웠을 때 환경의 세션 ID 로 장부의 세션을 찾는지, 장부가 모르는 세션과 세션 ID 가 없을 때. `setupClaude` 의 서버(`--session` 없음, `NOD_HOME`)와 훅이 `openSettings` 와 같은지, 작은따옴표가 든 폴더와 제거 안내의 계정. 릴레이의 거절. `setupDrift`: 같으면 아니오, 없거나 nod 의 것이 아니거나 읽히지 않으면 아니오, 다른 bun·nod·홈의 훅이나 서버면 예.
+  - `src/cli.test.ts`: `nod open` 이 계정의 nod 훅이 다른 bun 의 것일 때만 stderr 에 알리는지.
+  - `src/hooks.test.ts`: `askedBack` 이 같은 호출 ID 에 같은 답을 내고 파일을 바꾸지 않는지, 호출 ID 가 없을 때와 없던 파일, 그리고 `onAsk` 의 파일로도. `asksBack`(프로젝트·보조·오케스트레이터는 예, 릴레이·모르는 세션은 아니오). `nod hook ask` 가 릴레이·모르는 세션에서 아무것도 남기지 않는지. `openSettings` 의 시작 훅 명령을 `NOD_HOME` 없는 셸로 돌려도 그 홈의 장부에 소켓을 적는지(`HOME` 도 임시 폴더라, 명령이 `NOD_HOME` 을 잃어도 진짜 장부를 열지 않음).
 
 ## 할 일 (G1, 2026-10-20)
 

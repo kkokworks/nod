@@ -492,19 +492,34 @@ export function onAsk(home: string, event: z.infer<typeof AskEvent>): typeof SEN
     (q.options ?? []).map((o) => [o.label, o.description]),
   ])
   const digest = createHash('sha256').update(JSON.stringify(shows)).digest('hex')
-  const prompt = event.prompt_id ?? ''
-  const call = event.tool_use_id
   const file = askedFile(home, event.session_id)
-  const [head = '', ...digests] = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []
+  const kept = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const { back, keep } = askedBack(kept, event.prompt_id ?? '', event.tool_use_id, digest)
+  if (keep !== kept) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, keep)
+  }
+  return back ? SENT_BACK : null
+}
+
+// Whether onAsk sends back call `call` (its tool_use_id, if the hook was given one) of prompt
+// `prompt` whose questions digest to `digest`, by what the session's file holds (`kept`,
+// askedFile), and what it holds after (`keep`). The same call again gets the answer it got and
+// changes nothing.
+export function askedBack(
+  kept: string,
+  prompt: string,
+  call: string | undefined,
+  digest: string,
+): { back: boolean; keep: string } {
+  const [head = '', ...digests] = kept === '' ? [] : kept.split('\n')
   const [was, lastCall, said] = head.split(' ')
-  if (call !== undefined && call === lastCall) return said === 'back' ? SENT_BACK : null
+  if (call !== undefined && call === lastCall) return { back: said === 'back', keep: kept }
   const sent = was === prompt ? digests : []
   const again = sent.indexOf(digest)
   const back = again < 0
   const mark = call === undefined ? prompt : `${prompt} ${call} ${back ? 'back' : 'shown'}`
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, [mark, ...(back ? [...sent, digest] : sent.toSpliced(again, 1))].join('\n'))
-  return back ? SENT_BACK : null
+  return { back, keep: [mark, ...(back ? [...sent, digest] : sent.toSpliced(again, 1))].join('\n') }
 }
 
 // Whether the question dialog hook acts in the session the ledger has as `session`: one nod open

@@ -6,7 +6,7 @@ import { decide, permissionQuestion } from './decisions'
 import { dialogOn } from './dialog'
 import { type DecisionReason, Ledger, type NewTask } from './ledger'
 import { mcpServer, WAIT } from './mcp'
-import { CLI, DECIDE_TOOL, openMcp, openSettings, setupClaude } from './settings'
+import { CLI, DECIDE_TOOL, openMcp, openSettings, setupClaude, setupDrift } from './settings'
 import { Tmux } from './tmux'
 import { Todos } from './todos'
 
@@ -295,6 +295,10 @@ test('refuses a worker, a sandbox, a session nod cannot tell or did not open, an
   await refused({ env: { SANDBOX_RUNTIME: '1' } }, mine, 'from a nod worker or a sandbox')
   await refused({ session: null }, mine, 'could not tell which Claude session runs it')
   await refused({ session: 'dddd' }, mine, 'not one nod open opened')
+  // A relay, which nod open gives no server, and one of the account (nod setup claude) refuses.
+  const RELAY = 'dddd4444-0000-4000-8000-00000000000d'
+  todos.addSession({ role: 'relay', name: 'mail' }, RELAY, '/w')
+  await refused({ session: RELAY }, mine, 'a relay hears of no decision')
   await refused({}, other, `d${other} is of task n2, not this session's work`)
   // A question the session answers itself while that only goes on with the task; a stuck one, the
   // person, who clears the worker's pane.
@@ -473,7 +477,7 @@ test('nod mcp speaks on stdout alone, a line a message', async () => {
         content: [
           {
             type: 'text',
-            text: 'this session is not one nod open opened: nod shows it no decision',
+            text: 'this session is not one nod open opened: nod shows it no decision; tell the person, and nod d<n> <their answer> answers it',
           },
         ],
         isError: true,
@@ -505,7 +509,7 @@ test('nod mcp with no --session takes the session of the Claude Code that runs i
     'no decision of this session that takes yes or no is open',
   )
   expect(await said({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: HELPER })).toBe(
-    'this session is not one nod open opened: nod shows it no decision',
+    'this session is not one nod open opened: nod shows it no decision; tell the person, and nod d<n> <their answer> answers it',
   )
   expect(await said({ CLAUDECODE: '1' })).toStartWith(
     'nod could not tell which Claude session runs it',
@@ -533,9 +537,39 @@ test("nod setup claude prints, for an account, nod open's hooks with the same co
   })
   expect(settings.hooks.SessionStart[0].hooks[0].command).toStartWith("NOD_HOME='/h' ")
   expect(out).toContain("/acct's dir/settings.json")
+  expect(out).toContain(
+    `(after CLAUDE_CONFIG_DIR='/acct'\\''s dir' claude mcp remove --scope user nod, if one is there)`,
+  )
   const plain = setupClaude(null, '/h')
   expect(plain.split('\n')).toContain(
     `claude mcp add-json --scope user nod '${JSON.stringify(server)}'`,
   )
   expect(plain).toContain('~/.claude/settings.json')
+})
+
+test("nod open tells when the account's nod hooks or server (nod setup claude) are of another nod, bun or home, as they fail once that is gone", () => {
+  const printed = setupClaude(null, '/h')
+  const settings = printed.slice(printed.indexOf('\n{\n') + 1)
+  const add = printed.split('\n').find((l) => l.startsWith('claude mcp add-json ')) ?? ''
+  const server = JSON.parse(add.slice(add.indexOf(" nod '") + 6, -1))
+  // As claude mcp add-json writes it, among the account's own.
+  const account = (nod: object) =>
+    JSON.stringify({ numStartups: 3, mcpServers: { other: {}, nod } })
+  expect(setupDrift(settings, account(server), '/h')).toBe(false)
+  expect(setupDrift(null, null, '/h')).toBe(false)
+  expect(setupDrift('{"hooks":{"Stop":[{"hooks":[{"command":"say done"}]}]}}', '{}', '/h')).toBe(
+    false,
+  )
+  expect(setupDrift('not json', 'not json', '/h')).toBe(false)
+  // Another bun, nod or home.
+  const moved = settings.replaceAll(process.execPath, '/old/bun')
+  expect(setupDrift(moved, account(server), '/h')).toBe(true)
+  expect(setupDrift(settings, account(server), '/other')).toBe(true)
+  expect(setupDrift(settings, account({ ...server, args: ['/old/cli.ts', 'mcp'] }), '/h')).toBe(
+    true,
+  )
+  expect(setupDrift(settings, account({ ...server, command: '/old/bun' }), '/h')).toBe(true)
+  // The hooks alone, or the server alone.
+  expect(setupDrift(moved, null, '/h')).toBe(true)
+  expect(setupDrift(null, account({ ...server, env: {} }), '/h')).toBe(true)
 })

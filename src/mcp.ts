@@ -218,18 +218,25 @@ export function mcpServer(o: {
     if (inWorker) {
       return { line: 'nod shows no decision from a nod worker or a sandbox', refused: true }
     }
+    // A session nod knows only as one that added work hears its decisions too, and its notices name
+    // this tool, which the account's server (nod setup claude) gives it.
+    const instead = 'tell the person, and nod d<n> <their answer> answers it'
     if (o.session === null) {
       return {
-        line: 'nod could not tell which Claude session runs it (no --session, and Claude Code gave it no CLAUDE_CODE_SESSION_ID): nod shows it no decision',
+        line: `nod could not tell which Claude session runs it (no --session, and its environment names none): nod shows it no decision; ${instead}`,
         refused: true,
       }
     }
     const me = todos.session(o.session)
     if (me === null) {
       return {
-        line: 'this session is not one nod open opened: nod shows it no decision',
+        line: `this session is not one nod open opened: nod shows it no decision; ${instead}`,
         refused: true,
       }
+    }
+    // As nod open gives a relay no server: it hears of no decision.
+    if (me.role === 'relay') {
+      return { line: 'a relay hears of no decision: nod shows it none', refused: true }
     }
     const until = now() + WAIT.maxMs
     if (ref !== undefined) return one(me, o.ledger.decision(parseRef(ref, 'd', true)), until, call)
