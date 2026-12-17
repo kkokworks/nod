@@ -560,7 +560,7 @@ const USAGE = `usage:
                                    projects in its charge)
 
 A <task> is n<n>, t<n> for the latest task doing todo t<n>, or r<n> for the task retrospective r<n>
-runs in. A <decision> is d<n>. Each also takes its bare number <n>. A message in the outbox is o<n>.
+runs in. A <decision> is d<n>. Each also takes its bare number <n>. An outbox message is o<n>.
 ${TODO_USAGE}
 
 A project's session (the latest nod open opened) hears from nod itself: a message when each of the
