@@ -73,7 +73,7 @@ import {
 } from './sending'
 import { quote, running, type Terminals, Tmux } from './tmux'
 import { Todos } from './todos'
-import { heardOf, promptMark } from './transcript'
+import { heardOf, madeFrom, promptMark } from './transcript'
 import { tick } from './triggers'
 import { REVIEW } from './verify'
 import { taskNote } from './view'
@@ -7073,11 +7073,64 @@ const said = (content: string) => ({ type: 'user', message: { role: 'user', cont
 const keep = (path: string, ...rows: object[]): void =>
   appendFileSync(path, rows.map((r) => `${JSON.stringify(r)}\n`).join(''))
 
-// The copy Claude Code makes of the session `old` to go on in under a new ID, as the dialog of a
-// session another account started lets the person pick (2.1.340): its first `kept` rows, fewer than
-// the old one had, the row that says what it was made from, then `then`. Of a session with no
-// transcript, none.
+// The two ways Claude Code writes the copy it makes of a session to go on in under a new ID, as the
+// dialog of a session another account started lets the person pick (madeFrom in transcript.ts).
+const COPIES = ['derived-from', 'forkedFrom'] as const
+
+test('madeFrom reads what a copy was made from and where its own rows begin, either way Claude Code writes it', () => {
+  const [A, B, N] = ['session-a', 'session-b', 'session-new']
+  const lines = (...rows: object[]) => rows.map((r) => `${JSON.stringify(r)}\n`)
+  const made = (...rows: string[]) => madeFrom(Buffer.from(rows.join('')))
+  const own = lines(said('go on'), { type: 'assistant', sessionId: N })
+  const copied = (from: string, n: number) =>
+    lines(
+      ...Array.from({ length: n }, (_, i) => ({
+        ...said(`row ${i}`),
+        sessionId: N,
+        forkedFrom: { sessionId: from, messageUuid: `m${i}` },
+      })),
+    )
+  const head = lines({ type: 'session-owner', sessionId: N })
+  const derived = lines({
+    type: 'derived-from',
+    sessionId: N,
+    sessions: [{ id: A, via: 'branch' }],
+  })
+  // Its rows saying no forkedFrom of their own: one quoted in a message, or one inside another object.
+  const quoted = lines(said(`"forkedFrom":{"sessionId":"${B}"}`), {
+    type: 'user',
+    sessionId: N,
+    data: { forkedFrom: { sessionId: B } },
+  })
+  const bytes = (...rows: string[]) => Buffer.byteLength(rows.join(''))
+  const kept = lines(said('row 0'), said('row 1'))
+
+  // A derived-from row after the rows it copied, which keep what they said: its own rows from it.
+  expect(made(...kept, ...derived, ...own)).toEqual({ sessions: [A], at: bytes(...kept) })
+  // Rows saying the new ID, each with the one it had in its forkedFrom: its own rows after the last.
+  const prefix = [...head, ...copied(A, 3)]
+  expect(made(...prefix, ...own, ...quoted)).toEqual({ sessions: [A], at: bytes(...prefix) })
+  // As Claude Code writes them most: a derived-from row a little after those rows, which says.
+  const both = [...prefix, ...lines({ type: 'atis-latch' })]
+  expect(made(...both, ...derived, ...own)).toEqual({ sessions: [A], at: bytes(...both) })
+  // The latest first, should it name more than one.
+  const twice = [...copied(A, 2), ...copied(B, 2)]
+  expect(made(...twice, ...own)).toEqual({ sessions: [B, A], at: bytes(...twice) })
+  // Copied rows at the end, the last one with no line break yet.
+  const last = prefix.join('').trimEnd()
+  expect(made(last)).toEqual({ sessions: [A], at: Buffer.byteLength(last) })
+  // Made from none: a session started anew, or one whose only forkedFrom is in a row cut off.
+  expect(made(...head, ...own, ...quoted)).toBeNull()
+  expect(made(...head, ...own, '{"type":"user","forkedFrom":{"sessionId":"x"')).toBeNull()
+  expect(made()).toBeNull()
+})
+
+// That copy of the session `old`, written the `shape` way: its first `kept` rows, fewer than the old
+// one had, then `then`. As a `derived-from` row after the rows, which keep what they said (2.1.340);
+// or as rows that say the new ID and `old` in their forkedFrom, after a row of the copy's own, which
+// says none, as Claude Code's first rows do (2026-12). Of a session with no transcript, no rows.
 function copySession(
+  shape: (typeof COPIES)[number],
   old: string,
   kept: number,
   ...then: object[]
@@ -7089,14 +7142,26 @@ function copySession(
   const session = crypto.randomUUID()
   const path = join(folder, `${session}.jsonl`)
   const copied = from === null ? [] : readFileSync(from, 'utf8').split('\n').slice(0, kept)
-  writeFileSync(path, copied.map((line) => `${line}\n`).join(''))
-  const made = {
-    type: 'derived-from',
-    v: 1,
-    sessionId: session,
-    sessions: [{ id: old, via: 'branch' }],
+  if (shape === 'derived-from') {
+    writeFileSync(path, copied.map((line) => `${line}\n`).join(''))
+    const made = {
+      type: 'derived-from',
+      v: 1,
+      sessionId: session,
+      sessions: [{ id: old, via: 'branch' }],
+    }
+    keep(path, made, ...then)
+  } else {
+    writeFileSync(path, '')
+    const rows = copied
+      .filter((line) => line !== '')
+      .map((line, i) => ({
+        ...JSON.parse(line),
+        sessionId: session,
+        forkedFrom: { sessionId: old, messageUuid: `m${i}` },
+      }))
+    keep(path, { type: 'session-owner', sessionId: session }, ...rows, ...then)
   }
-  keep(path, made, ...then)
   return { session, path }
 }
 
@@ -7126,105 +7191,109 @@ test('yes to a message Claude Code started with asks no more once its transcript
   expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['yes'])
 })
 
-test('a turn typed into the copy Claude Code made of a worker’s session ends the task with its done, and the message it started with, taken there, does not go again', async () => {
-  const { id, to, decisionId } = await startStuck('the brief, once', 40)
-  const { session, path } = copySession(to.sessionId, 10, said('the brief, once'))
-  // The person types a line there, and its turn ends with a done.
-  const prompt = { session_id: session, prompt: 'report what you did', transcript_path: path }
-  await onPrompt(ledger, home, terminals, prompt)
-  expect(ledger.openAttempt(id)?.sessionId).toBe(session)
-  keep(path, said('report what you did'))
-  const stop = {
-    session_id: session,
-    last_assistant_message: 'NOD: done | did it',
-    stop_hook_active: false,
-    transcript_path: path,
-  }
-  await onStop(ledger, home, terminals, stop)
-  await reaches(id, 'succeeded')
-  expect(ledger.attempts(id).map((a) => [a.kind, a.sessionId, a.outcome])).toEqual([
-    ['start', session, 'succeeded'],
-  ])
-  expect(ledger.decision(decisionId).answer).toBe('(its turn ended)')
-  expect(readdirSync(join(home, 'work')).filter((f) => f.startsWith(`.stuck-${id}-`))).toEqual([])
-})
+for (const shape of COPIES) {
+  test(`a turn typed into the copy Claude Code made of a worker’s session ends the task with its done, and the message it started with, taken there, does not go again (${shape})`, async () => {
+    const { id, to, decisionId } = await startStuck('the brief, once', 40)
+    const { session, path } = copySession(shape, to.sessionId, 10, said('the brief, once'))
+    // The person types a line there, and its turn ends with a done.
+    const prompt = { session_id: session, prompt: 'report what you did', transcript_path: path }
+    await onPrompt(ledger, home, terminals, prompt)
+    expect(ledger.openAttempt(id)?.sessionId).toBe(session)
+    keep(path, said('report what you did'))
+    const stop = {
+      session_id: session,
+      last_assistant_message: 'NOD: done | did it',
+      stop_hook_active: false,
+      transcript_path: path,
+    }
+    await onStop(ledger, home, terminals, stop)
+    await reaches(id, 'succeeded')
+    expect(ledger.attempts(id).map((a) => [a.kind, a.sessionId, a.outcome])).toEqual([
+      ['start', session, 'succeeded'],
+    ])
+    expect(ledger.decision(decisionId).answer).toBe('(its turn ended)')
+    expect(readdirSync(join(home, 'work')).filter((f) => f.startsWith(`.stuck-${id}-`))).toEqual([])
+  })
 
-test('a message Claude Code started with that it takes in a copy of its session closes its decision there, and the turn goes on in that session', async () => {
-  const { id, to, decisionId } = await startStuck('the brief, once', 40)
-  const { session, path } = copySession(to.sessionId, 10)
-  await onPrompt(ledger, home, terminals, {
-    session_id: session,
-    prompt: 'the brief, once',
-    transcript_path: path,
-  })
-  expect(ledger.decision(decisionId).answer).toBe('(the message went in)')
-  expect(ledger.openAttempt(id)?.sessionId).toBe(session)
-  expect(status(id)).toBe('running')
-  // Started again, its Claude Code goes on in that session.
-  endClaude(id)
-  const again = await until(() => entries('launch')[1], 20_000)
-  expect([again.sessionId, again.resumed]).toEqual([session, true])
-  // A session made from no task's is still none's.
-  const stranger = copySession(crypto.randomUUID(), 0)
-  await onPrompt(ledger, home, terminals, {
-    session_id: stranger.session,
-    prompt: 'hello',
-    transcript_path: stranger.path,
-  })
-  expect(ledger.taskOfSession(stranger.session)).toBeNull()
-  // A copy of that copy keeps the row that says what that one was made from, before its own.
-  const rows = readFileSync(path, 'utf8').trimEnd().split('\n').length
-  const later = copySession(session, rows)
-  await onPrompt(ledger, home, terminals, {
-    session_id: later.session,
-    prompt: 'go on',
-    transcript_path: later.path,
-  })
-  expect(ledger.openAttempt(id)?.sessionId).toBe(later.session)
-}, 40_000)
+  test(`a message Claude Code started with that it takes in a copy of its session closes its decision there, and the turn goes on in that session (${shape})`, async () => {
+    const { id, to, decisionId } = await startStuck('the brief, once', 40)
+    const { session, path } = copySession(shape, to.sessionId, 10)
+    await onPrompt(ledger, home, terminals, {
+      session_id: session,
+      prompt: 'the brief, once',
+      transcript_path: path,
+    })
+    expect(ledger.decision(decisionId).answer).toBe('(the message went in)')
+    expect(ledger.openAttempt(id)?.sessionId).toBe(session)
+    expect(status(id)).toBe('running')
+    // Started again, its Claude Code goes on in that session.
+    endClaude(id)
+    const again = await until(() => entries('launch')[1], 20_000)
+    expect([again.sessionId, again.resumed]).toEqual([session, true])
+    // A session made from no task's is still none's.
+    const elsewhere = crypto.randomUUID()
+    keep(join(dirname(path), `${elsewhere}.jsonl`), said('hello'))
+    const stranger = copySession(shape, elsewhere, 1)
+    await onPrompt(ledger, home, terminals, {
+      session_id: stranger.session,
+      prompt: 'hello',
+      transcript_path: stranger.path,
+    })
+    expect(ledger.taskOfSession(stranger.session)).toBeNull()
+    // A copy of that copy holds what says what that one was made from too, before its own.
+    const rows = readFileSync(path, 'utf8').trimEnd().split('\n').length
+    const later = copySession(shape, session, rows)
+    await onPrompt(ledger, home, terminals, {
+      session_id: later.session,
+      prompt: 'go on',
+      transcript_path: later.path,
+    })
+    expect(ledger.openAttempt(id)?.sessionId).toBe(later.session)
+  }, 40_000)
 
-test('a message Claude Code started with that it takes in a copy of its session as nod finds it not in reads as in there, its decision answered', async () => {
-  const { id, decisionId } = await startStuck('the brief, once', 40, (to) => {
-    // The copy's prompt hook moved the turn (taskOf), and has not said the message went in.
-    const { session } = copySession(to.sessionId, 10, said('the brief, once'))
-    ledger.moveSession(to.taskId, to.sessionId, session)
+  test(`a message Claude Code started with that it takes in a copy of its session as nod finds it not in reads as in there, its decision answered (${shape})`, async () => {
+    const { id, decisionId } = await startStuck('the brief, once', 40, (to) => {
+      // The copy's prompt hook moved the turn (taskOf), and has not said the message went in.
+      const { session } = copySession(shape, to.sessionId, 10, said('the brief, once'))
+      ledger.moveSession(to.taskId, to.sessionId, session)
+    })
+    const { watched, sent } = typedInto(() => 'Loading the conversation…')
+    await answer(ledger, home, watched, decisionId, 'yes', 'human')
+    expect(sent).toEqual([])
+    expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['yes'])
   })
-  const { watched, sent } = typedInto(() => 'Loading the conversation…')
-  await answer(ledger, home, watched, decisionId, 'yes', 'human')
-  expect(sent).toEqual([])
-  expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['yes'])
-})
 
-test('an answer with words to a message Claude Code started with, resting in a copy of its session, sends only the words, and a done there ends the task', async () => {
-  const { id, to, decisionId } = await startStuck('the brief, once', 40)
-  const { session, path } = copySession(to.sessionId, 10, said('the brief, once'))
-  // What nod pastes goes in there, as that Claude Code's prompt hook says.
-  const { watched, sent } = typedInto(
-    () => RESTING,
-    undefined,
-    (text) =>
-      onPrompt(ledger, home, terminals, {
-        session_id: session,
-        prompt: text,
-        transcript_path: path,
-      }),
-  )
-  await answer(ledger, home, watched, decisionId, 'report again, with a done line', 'human')
-  expect(sent).toEqual(['Human decision: report again, with a done line'])
-  expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['report again, with a done line'])
-  keep(path, said(sent[0] ?? ''))
-  const stop = {
-    session_id: session,
-    last_assistant_message: 'NOD: done | did it',
-    stop_hook_active: false,
-    transcript_path: path,
-  }
-  await onStop(ledger, home, terminals, stop)
-  await reaches(id, 'succeeded')
-  expect(ledger.attempts(id).map((a) => [a.kind, a.sessionId, a.outcome])).toEqual([
-    ['start', session, 'succeeded'],
-  ])
-})
+  test(`an answer with words to a message Claude Code started with, resting in a copy of its session, sends only the words, and a done there ends the task (${shape})`, async () => {
+    const { id, to, decisionId } = await startStuck('the brief, once', 40)
+    const { session, path } = copySession(shape, to.sessionId, 10, said('the brief, once'))
+    // What nod pastes goes in there, as that Claude Code's prompt hook says.
+    const { watched, sent } = typedInto(
+      () => RESTING,
+      undefined,
+      (text) =>
+        onPrompt(ledger, home, terminals, {
+          session_id: session,
+          prompt: text,
+          transcript_path: path,
+        }),
+    )
+    await answer(ledger, home, watched, decisionId, 'report again, with a done line', 'human')
+    expect(sent).toEqual(['Human decision: report again, with a done line'])
+    expect(ledger.decisions(id).map((d) => d.answer)).toEqual(['report again, with a done line'])
+    keep(path, said(sent[0] ?? ''))
+    const stop = {
+      session_id: session,
+      last_assistant_message: 'NOD: done | did it',
+      stop_hook_active: false,
+      transcript_path: path,
+    }
+    await onStop(ledger, home, terminals, stop)
+    await reaches(id, 'succeeded')
+    expect(ledger.attempts(id).map((a) => [a.kind, a.sessionId, a.outcome])).toEqual([
+      ['start', session, 'succeeded'],
+    ])
+  })
+}
 
 test('what a person types with the words of a stuck message in it is not that message, which still goes', async () => {
   SENDING.waitMs = 200

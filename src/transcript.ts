@@ -132,13 +132,10 @@ const DerivedFrom = z.object({
   type: z.literal('derived-from'),
   sessions: z.array(z.object({ id: z.string() })),
 })
+const ForkedFrom = z.object({ forkedFrom: z.object({ sessionId: z.string() }) })
 
-// The sessions Claude Code made the session of the transcript `file` from, and where in the file, in
-// bytes, the new session's own rows begin: its last `derived-from` row, which comes after the rows
-// it copied, those of a copy too. Claude Code writes one (`via: branch`) as it goes on in a copy of a
-// session another account started, the choice its dialog "This session belongs to another account"
-// offers, under a new session ID (2.1.340, read from one worker's transcript, whose copied rows keep
-// the session ID they had). Null for a session made from none, and for a file that cannot be read.
+// The sessions Claude Code made the session of the transcript `file` from, and where its own rows
+// begin (madeFrom). Null for a session made from none, and for a file that cannot be read.
 export function derivedFrom(file: string): { sessions: string[]; at: number } | null {
   let text: Buffer
   try {
@@ -146,18 +143,48 @@ export function derivedFrom(file: string): { sessions: string[]; at: number } | 
   } catch {
     return null
   }
-  // Inside a message's text the words are escaped, so only a row's own type matches.
-  const mark = '"type":"derived-from"'
+  return madeFrom(text)
+}
+
+// The sessions Claude Code made the session of the transcript `text` from, and where in it, in bytes,
+// the new session's own rows begin; null for one made from none. Claude Code makes one as it goes on
+// in a copy of a session another account started, the choice its dialog "This session belongs to
+// another account" offers, under a new session ID. Its last `derived-from` row, which comes after
+// the rows it copied, those of a copy too, names them (`via: branch`), its own rows from there
+// (2.1.340, whose copied rows keep the session ID they had). Without one, each row it copied says the
+// new ID, and the one it had in its own `forkedFrom.sessionId`; its own rows begin after the last of
+// those, which have none. Of 56 copies of 2026-12, nod's sessions' and others', 46 had both, the
+// derived-from row a few rows of no turn after those, and all named one ID in their forkedFrom: the
+// latest they went on from. Those IDs come the latest first.
+export function madeFrom(text: Buffer): { sessions: string[]; at: number } | null {
+  // Inside a message's text the words are escaped, so only a row's own key matches.
+  for (const { row, start } of rowsWith(text, '"type":"derived-from"')) {
+    const made = DerivedFrom.safeParse(row)
+    if (made.success) return { sessions: made.data.sessions.map((s) => s.id), at: start }
+  }
+  let at = -1
+  const sessions = new Set<string>()
+  for (const { row, end } of rowsWith(text, '"forkedFrom":{')) {
+    // Only one at the row's top: a row may hold one inside another object.
+    const copied = ForkedFrom.safeParse(row)
+    if (!copied.success) continue
+    if (at === -1) at = Math.min(end + 1, text.length)
+    sessions.add(copied.data.forkedFrom.sessionId)
+  }
+  return at === -1 ? null : { sessions: [...sessions], at }
+}
+
+// The rows of the JSONL `text` that hold `mark`, the last first, each once: where it starts and where
+// its line break is (the end of `text` for none), and what it parses to.
+function* rowsWith(text: Buffer, mark: string) {
   // From the end: lastIndexOf from -1 would start at the end again.
   for (let i = text.lastIndexOf(mark); i !== -1; i = i === 0 ? -1 : text.lastIndexOf(mark, i - 1)) {
-    const at = text.lastIndexOf('\n', i) + 1
-    const end = text.indexOf('\n', i)
-    const row = DerivedFrom.safeParse(
-      jsonOrNull(text.subarray(at, end === -1 ? undefined : end).toString()),
-    )
-    if (row.success) return { sessions: row.data.sessions.map((s) => s.id), at }
+    const start = text.lastIndexOf('\n', i) + 1
+    const found = text.indexOf('\n', i)
+    const end = found === -1 ? text.length : found
+    yield { row: jsonOrNull(text.subarray(start, end).toString()), start, end }
+    i = start
   }
-  return null
 }
 
 // Whether Claude Code keeps a transcript of session `sessionId` in the config dir `config`.
