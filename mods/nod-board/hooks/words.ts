@@ -55,6 +55,11 @@ export const WORDS = {
     ko: '● 세션 열림 ○ 없음 · ◆ 결정(질문을 누르면 답 쓰기) ✕ 오류 ◐ 도는 중 … 대기열',
     en: '● open ○ none · ◆ decision (press the question to answer) ✕ error ◐ running … queued',
   },
+  // 보드 자리인데 터미널이 좁아 창이 기다릴 때 입력창 아래에 띄우는 안내(shape.ts 의 noticeChange).
+  narrow: {
+    ko: '터미널 폭이 좁아 nod 보드가 기다리는 중입니다. /nod-board 로 여세요.',
+    en: 'The terminal is too narrow, so the nod board is waiting. Open it with /nod-board.',
+  },
   // /nod-board
   command: {
     ko: 'nod 보드를 이 세션으로 옮겨 장부 창을 열고 새로 읽는다',

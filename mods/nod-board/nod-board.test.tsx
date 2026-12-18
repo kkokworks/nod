@@ -5,6 +5,7 @@ import {
   isLive,
   kinds,
   leadOf,
+  noticeChange,
   pidOf,
   readsOften,
   type SeatRead,
@@ -12,7 +13,7 @@ import {
   sessionRows,
   showsBoard,
 } from './hooks/shape'
-import { langOf } from './hooks/words'
+import { langOf, WORDS } from './hooks/words'
 
 const PANE = {
   plugin: 'nod-board',
@@ -185,6 +186,8 @@ function fakeHost(on: On, host: Host = {}) {
     boards: [] as string[],
     closed: 0,
     fills: [] as unknown[],
+    // 입력창 아래 안내줄($.ui.status)에 쓴 글, undefined 는 지움.
+    statuses: [] as (string | undefined)[],
   }
   // 시험 도중에 바꿀 수 있게: 장부 읽기의 종료 코드, date 가 답하는 시각, 그리고 isHeld 인 동안
   // 시작한 장부 읽기는 release 까지 붙잡는다(그 답은 시작할 때의 값으로).
@@ -212,6 +215,10 @@ function fakeHost(on: On, host: Host = {}) {
   })
   on('ui.close', () => {
     calls.closed++
+    return { value: undefined }
+  })
+  on('ui.status', (_, e) => {
+    calls.statuses.push(e.text)
     return { value: undefined }
   })
   on('ui.panes', () => ({
@@ -1071,4 +1078,22 @@ test('엔진이 언어 설정을 주지 못하고 환경 변수도 없으면 보
     expect(shrinks(line)).toEqual([0, 1, 0])
   }
   await narrow.unmount()
+})
+
+test('사전의 키마다 한국어와 영어가 모두 있다', () => {
+  for (const both of Object.values(WORDS)) expect(Object.keys(both).sort()).toEqual(['en', 'ko'])
+})
+
+test('보드 자리인데 창이 그려지지 않고 기다리면 안내줄을 한 번만 띄우고, 그려지거나 자리를 떠나거나 사람이 닫으면 지운다', () => {
+  // 막 자리가 됐는데 창이 기다린다: 띄운다. 다음 시계에도 기다리면 그대로(되풀이하지 않음).
+  expect(noticeChange(true, false, false)).toBe(true)
+  expect(noticeChange(true, false, true)).toBeNull()
+  // 창이 그려졌다(터미널이 넓어짐, /nod-board), 자리를 떠났다, 사람이 창을 닫았다: 지운다.
+  expect(noticeChange(true, true, true)).toBe(false)
+  expect(noticeChange(false, undefined, true)).toBe(false)
+  expect(noticeChange(true, undefined, true)).toBe(false)
+  // 띄운 적 없으면 그대로, 모듈을 다시 읽어 모르면 맞춘다.
+  expect(noticeChange(true, true, false)).toBeNull()
+  expect(noticeChange(true, false, null)).toBe(true)
+  expect(noticeChange(false, undefined, null)).toBe(false)
 })

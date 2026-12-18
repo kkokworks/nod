@@ -16,6 +16,7 @@ import {
   isLive,
   kinds,
   leadOf,
+  noticeChange,
   type OrchestratorRead,
   pidOf,
   readsOften,
@@ -275,16 +276,29 @@ async function readSeat($: EngineInterface): Promise<SeatResult> {
 // 이 세션이 보드 자리인지 마지막으로 본 값(null: 아직 못 봄)과, 보드가 보일 오케스트레이터.
 let shown: boolean | null = null
 let lead: string | null = null
+// 창이 기다린다는 안내줄을 띄웠는지(null: 모듈을 다시 읽어 모름).
+let noticed: boolean | null = null
+
+// 안내줄을 noticeChange 가 정한 대로 띄우거나 지운다(null 이면 그대로).
+function notice($: EngineInterface, change: boolean | null): void {
+  if (change === null) return
+  $.ui.status(change ? w.narrow : undefined)
+  noticed = change
+}
 
 // 보드 자리를 읽어, 이 세션이 그 자리가 되면 창을 열고 떠나면 닫는다. 자리인 동안 사람이 닫은 창은 다시 열지
 // 않는다(/nod-board 로 연다). 닫기는 열린 창이 없으면 아무것도 하지 않아, 모듈을 다시 읽어 shown 을 모를 때도 닫는다.
+// 창이 그려졌는지는 막 자리가 됐으면 연 답으로, 자리인 동안은 열린 창 목록으로 보고 안내줄을 맞춘다.
 async function follow($: EngineInterface): Promise<boolean> {
   const { seat, me } = await readSeat($)
   const shows = showsBoard(seat, me)
   lead = leadOf(me)
-  if (shows && shown !== true) void $.ui.open({ id: PANE, title: 'nod' })
+  let placed: boolean | undefined
+  if (shows && shown !== true) placed = (await $.ui.open({ id: PANE, title: 'nod' })).isPlaced
+  else if (shows) placed = (await $.ui.panes()).find((pane) => pane.id === PANE)?.isPlaced
   if (!shows && shown !== false) await $.ui.close({ id: PANE })
   shown = shows
+  notice($, noticeChange(shows, placed, noticed))
   return shows
 }
 
@@ -425,6 +439,7 @@ export const register: Register = (on) => {
     shown = true
     // 오른쪽 자리는 창 하나만 앞에 보이고 나머지는 탭으로 뒤에 깔린다. focus 로 nod 창을 앞으로 올린다.
     const opened = await $.ui.open({ id: PANE, title: 'nod', focus: true })
+    notice($, noticeChange(true, opened.isPlaced, noticed))
     await reload($)
     const isShown = (await $.ui.panes()).some((pane) => pane.id === PANE && pane.isShown)
     // 터미널은 전체 화면이고 110칸 이상일 때만 창을 오른쪽에 붙이고, 그 밖에는 입력창 위에 둔다.

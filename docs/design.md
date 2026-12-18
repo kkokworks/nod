@@ -3237,12 +3237,13 @@ ponytail 로 남긴 틈은 `src/sending.ts` 에 적었습니다.
 
 ### 보드의 글을 영어로도 (2026-12-18)
 
-nod 는 공개 오픈소스인데 보드의 글은 한국어로만 박혀 있었습니다. 보드(`mods/nod-board`)의 사람이 보는 글을 `hooks/words.ts` 의 사전 하나로 모았습니다. 키마다 한국어와 영어를 함께 두고(`satisfies Record<string, Record<Lang, unknown>>`), 한쪽을 빼면 타입 검사가 `Property 'en' is missing` 으로 걸립니다(잼). 라이브러리는 쓰지 않았습니다. 오케스트레이터·보조·릴레이를 보이는 「세션」 패널의 제목은 「허브」(영어 `Hub`)로 바꿨고, 줄 모양은 그대로입니다.
+nod 는 공개 오픈소스인데 보드의 글은 한국어로만 박혀 있었습니다. 보드(`mods/nod-board`)의 사람이 보는 글을 `hooks/words.ts` 의 사전 하나로 모았습니다. 키마다 한국어와 영어를 함께 두고(`satisfies Record<string, Record<Lang, unknown>>`), 한쪽을 빼면 `claude plugin validate` 의 타입 검사가 `Property 'en' is missing` 을 냅니다(잼). 그것은 경고라 종료 코드가 0 이고 이 레포의 `tsc` 는 `mods/` 를 보지 않아(리뷰에서 찾음), 시험이 키마다 두 언어가 있는지 봅니다. 라이브러리는 쓰지 않았습니다. 오케스트레이터·보조·릴레이를 보이는 「세션」 패널의 제목은 「허브」(영어 `Hub`)로 바꿨고, 줄 모양은 그대로입니다.
 
 - **언어 고르기.** mod API 의 `$.config.list()` 가 `/config` 행을 돌려주고, 그 가운데 `language` 행(`kind: text`)이 Claude Code 설정의 `language` 입니다. Claude Code 2.1.352 에서 시험 모드를 `claude -p --plugin-dir` 로 띄워 잰 값: 설정이 `korean` 인 계정에서는 `"korean"`, 빈 설정 폴더(`CLAUDE_CONFIG_DIR`)에서는 `"Default (English)"`. 그래서 `Default` 로 시작하면 고르지 않은 것으로 보고 `NOD_LANG`, 그다음 `LANG` 으로 넘어갑니다. 고른 값이 `ko`·`한국`(대소문자 무시)으로 시작하면 한국어, 그 밖과 아무것도 없을 때는 영어입니다(`langOf`, 순수 함수). 엔진이 `/config` 행을 주지 못하면 설정이 없는 것으로 봅니다.
 - **정하는 때.** 세션이 뜰 때(`session.start`, 모듈을 다시 읽을 때도) 한 번 정합니다. 세션 도중 `/config` 로 바꾼 언어는 다음에 뜰 때 들어갑니다.
 - **폭.** 영어가 한국어보다 넓은 글 가운데 줄지 않는 칸에 드는 것은 작업 카드의 「◆ Needs decision」(16칸, 카드 안쪽은 18칸 이상), 허브의 「Helper」(40칸 이상인 창에서만 보임), 최근 기록 종류 칸(12칸)의 「✕ Error」(7칸)이고 모두 들어갑니다. 나머지는 줄을 바꾸는 글입니다.
-- **시험.** `mods/nod-board/nod-board.test.tsx`: 시험의 가짜 엔진(`fakeHost`)이 `/config` 의 `language` 행으로 기본 `korean` 을 주어 기존 시험은 한국어로 돌고, `langOf` 의 판정과, 엔진이 행을 주지 못하고 환경 변수도 없을 때 영어로 그린 보드·`/nod-board` 응답·가장 좁은 창의 허브 줄을 봅니다.
+- **창이 기다린다는 안내.** 엔진은 사람이 열지 않은 창을 144칸(한 번 연 창은 110칸)보다 좁은 터미널에서는 그리지 않고 미룹니다(`$.ui.open` 이 `isPlaced: false`). 탭을 반으로 나눈 칸에서 보드가 아무 말 없이 뜨지 않았습니다. 그래서 보드 자리에서 창이 기다리면 입력창 아래 상태 줄(`$.ui.status`, 다음 호출이 바꿀 때까지 남고 `undefined` 로 지움)에 「터미널 폭이 좁아 nod 보드가 기다리는 중입니다. /nod-board 로 여세요.」 를 띄웁니다. 몇 초 뒤 사라지는 `$.ui.toast` 는 지울 때를 맞출 수 없어 쓰지 않았습니다. 막 자리가 됐으면 연 답으로, 자리인 동안은 10초마다 열린 창 목록(`$.ui.panes()`)으로 그려졌는지 보고, 띄운 안내는 다시 띄우지 않습니다. 창이 그려지거나(터미널이 넓어짐, `/nod-board`), 자리를 떠나거나, 사람이 창을 닫으면 지웁니다(`noticeChange`, 순수 함수). 그래서 창을 여는 `$.ui.open` 을 이제 기다립니다.
+- **시험.** `mods/nod-board/nod-board.test.tsx`: 시험의 가짜 엔진(`fakeHost`)이 `/config` 의 `language` 행으로 기본 `korean` 을 주어 기존 시험은 한국어로 돌고, `langOf` 의 판정, 사전의 키마다 두 언어가 있는지, `noticeChange` 의 판정과, 엔진이 행을 주지 못하고 환경 변수도 없을 때 영어로 그린 보드·`/nod-board` 응답·가장 좁은 창의 허브 줄을 봅니다.
 
 ## 사용 한도가 풀리면 다시 돌리기 (2026-11-18)
 
