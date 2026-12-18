@@ -23,6 +23,7 @@ nod 는 작업을 `n<번호>`, 결정을 `d<번호>` 로 씁니다. 할 일 `t<�
 | 자리를 비울 때 알림(`~/.nod/notify`) | [decisions.md](decisions.md) 의 "자리를 비울 때 알림" |
 | 결과 내보내기(push·PR·게시)와 링크, 보고에서 남길 것 고르기, 리뷰 반영, 정리(gc) | [results.md](results.md) |
 | 프로젝트(업무 묶음) 하나를 맡아 nod 로 굴리기 | [project.md](project.md) |
+| nod 의 기한 알림(오늘 기한인데 손대지 않은 할 일)을 받음 | 프로젝트 세션은 [project.md](project.md) 의 "기한 알림", 오케스트레이터는 gtd 스킬 [today](../gtd/skills/today/SKILL.md) 의 "기한 알림을 받았을 때" |
 | 다른 루트 세션(일반·프로젝트)에 말 보내기, 받은 말에 답하기 | [project.md](project.md) 의 "다른 루트 세션에 말 보내기" |
 | 바깥에 보낼 메신저 글·답글, PR 리뷰·댓글, 이슈 댓글, 보내기 명령이 nod 훅에 막힘, 이 세션이 오케스트레이터나 그 보조라 보낼 글을 묻고 보낼 때 | [outbox.md](outbox.md) |
 | 이 세션이 오케스트레이터·릴레이나 오케스트레이터의 보조일 때, 세션에 역할 주기 | [delegate.md](delegate.md) 의 "오케스트레이터·릴레이 세션" |
