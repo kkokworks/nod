@@ -97,6 +97,7 @@ import {
   boardLine,
   capture,
   checkTell,
+  checkTellNamed,
   DESCRIBES,
   describeHelper,
   helperBeside,
@@ -111,6 +112,7 @@ import {
   roleLine,
   sessionFromEnv,
   TODO_USAGE,
+  tellerSeat,
   todayCommand,
   todoCommand,
   toldHelper,
@@ -352,7 +354,16 @@ const USAGE = `usage:
                                    name, by the socket nod knows of it, whatever name Claude Code
                                    shows for it; kept or refused as above. A name that reads as
                                    a task goes as nod open takes it: <name> --role helper --project
-                                   <project>. An orchestrator's helper is not reached so
+                                   <project>
+  nod tell <orchestrator> <message...>
+                                   the same into the latest session of an orchestrator, or of an
+                                   orchestrator's helper, of that name; kept until it takes
+                                   messages. From a project's session, or its helper, it is refused
+                                   when another orchestrator is in charge of the project. Words a
+                                   project's, helper's or orchestrator's session tells say which
+                                   one told and the nod tell that answers it; two of them that told
+                                   each other 10 times in 10 minutes, either way, are refused the
+                                   next until the oldest is 10 minutes old. nod answers no tell
   nod resume <task>                reopen a task whose session ended, from its transcript; one that
                                    failed before its worker started starts again under the same
                                    number and branch, once you fixed what stopped it; one that
@@ -634,7 +645,8 @@ A helper hears the same way of the project's tasks it added or was handed (nod h
 session of its name, while it takes messages. While it does not, the project's session hears of
 them, so nothing is lost, and a notice not sent yet goes to whichever of the two hears when it is
 sent. What a project hears of no task (nod tell p<n>) goes to the project's session alone, and what
-nod tell <helper> says to that helper alone, waiting while it is off (or refused, see nod tell).
+nod tell <helper> says to that helper alone, waiting while it is off (or refused, see nod tell); so
+does what nod tell <orchestrator> says to an orchestrator, or its helper.
 An orchestrator hears the same way of the tasks it added in no project: the latest session of its
 name, even while another orchestrator runs. What comes while it is closed waits for it too, unless
 the session that added the task takes messages. Its helper hears of those in no project it added or
@@ -709,11 +721,14 @@ switch (command) {
     const project = /^p\d+$/.test(rest[0] ?? '')
     const helper = project ? null : toldHelper(todos, rest)
     if (project || helper !== null) {
-      const p = helper?.projectId ?? parseRef(rest[0] ?? '', 'p')
+      const p = helper === null ? parseRef(rest[0] ?? '', 'p') : helper.projectId
       const name = helper?.name ?? null
-      checkTell(todos, sessionFromEnv(), p)
+      const session = sessionFromEnv()
+      if (p !== null) checkTell(todos, session, p)
+      else if (name !== null) checkTellNamed(todos, session, name)
       const text = words(rest.slice(helper?.at ?? 1))
-      const sent = await tellProject(ledger, p, text, actorFromEnv(), sendLine, name)
+      const from = tellerSeat(todos, session)
+      const sent = await tellProject(ledger, p, text, actorFromEnv(), sendLine, name, from)
       console.log(sent ? 'sent' : notSentLine(todos, p, name))
       break
     }

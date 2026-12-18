@@ -915,7 +915,7 @@ test("nod session claim <name> --role helper --project makes the Claude session 
     },
   ])
   expect(nod(null, 'tell', 'docs', 'hi').err).toContain(
-    "no task or helper named docs: nod tell takes n<n>, t<n>, r<n>, p<n> or a helper's name",
+    "no task, helper or orchestrator named docs: nod tell takes n<n>, t<n>, r<n>, p<n>, a helper's or an orchestrator's name",
   )
   // An orchestrator tells a helper only as it tells the helper's project.
   todos.addSession({ role: 'orchestrator', name: 'north' }, 'key-n', '/work/n')
@@ -1091,11 +1091,13 @@ test("nod session claim <name> --role helper --orchestrator makes an orchestrato
   expect(set.out).toStartWith(
     "helper notes off · 1 unfinished task\n  Weekly review\nnod open 'notes' --role helper --orchestrator 'lead' gives its Claude this from its next open on",
   )
-  // nod tell reaches a project's helper alone.
-  failed(
-    nod(null, 'tell', 'notes', 'hi'),
-    "notes is the orchestrator lead's helper, which nod tell does not reach",
-  )
+  // nod tell reaches an orchestrator's helper by its name too, by the socket nod knows of it.
+  const toldNotes = nod(null, 'tell', 'notes', 'hi')
+  expect(toldNotes.code).toBe(0)
+  expect(toldNotes.out).toStartWith(`not sent yet: notes's session is ${NOTES} (`)
+  expect(ledger.unsentNotices()).toMatchObject([
+    { projectId: null, helper: 'notes', toldBy: null, note: 'nod tell from human:\nhi' },
+  ])
   // nod add there takes work in no project alone, as the orchestrator's does: after a task that
   // never starts here, so no worker runs.
   const never = ledger.add({

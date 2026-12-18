@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util'
 import { transcriptPath } from './account'
 import { type CalendarEvent, calendarBuild, readEvents } from './calendar'
 import { addDays, dayOf, localDay, localTime, parseWhen, REPEATS, type Repeat } from './days'
-import { unheardWork } from './inbox'
+import { type Teller, unheardWork } from './inbox'
 import { message } from './proc'
 import { running, sessionState } from './screens'
 import { openBoard, openMcp, openSettings } from './settings'
@@ -554,12 +554,14 @@ export const helperTells = (name: string, projectId: number): string =>
 // The project's helper `nod tell <helper> <message...>` names, and where its message starts (`at`):
 // `<name> --role helper --project <project>` as nod open takes it, the two in either order, or the
 // name alone, of the latest session of the name while that is a helper, when it reads as no task.
-// Null for a task. An orchestrator's helper is refused: nod keeps no words for one.
+// Null for a task. nod tell takes an orchestrator, or an orchestrator's helper, by the name alone,
+// as the latest session of the name is (`projectId` null); nod peek refuses one.
+// ponytail: one whose name reads as a task stays the task's; nod open's form for it when one comes.
 export function toldHelper(
   todos: Todos,
   [name = '', ...args]: string[],
   command = 'nod tell',
-): { name: string; projectId: number; at: number } | null {
+): { name: string; projectId: number | null; at: number } | null {
   const latest = todos.latestNamed(name)
   const helps =
     latest?.role === 'helper' ? (todos.sessionPlace(latest.sessionKey)?.project ?? null) : null
@@ -578,6 +580,10 @@ export function toldHelper(
   }
   if (namesTask(name)) return null
   const orchestrator = latest?.role === 'helper' ? todos.helps(latest.id) : null
+  const tells = command === 'nod tell'
+  if (tells && (latest?.role === 'orchestrator' || typeof orchestrator === 'string')) {
+    return { name, projectId: null, at: 1 }
+  }
   if (typeof orchestrator === 'string') {
     throw new Error(
       `${clean(name)} is the orchestrator ${clean(orchestrator)}'s helper, which ${command} does not reach: ${command} takes n<n>, t<n>, r<n>, p<n> or a project's helper's name`,
@@ -585,10 +591,52 @@ export function toldHelper(
   }
   if (helps === null) {
     throw new Error(
-      `no task or helper named ${name}: ${command} takes n<n>, t<n>, r<n>, p<n> or a helper's name`,
+      tells
+        ? `no task, helper or orchestrator named ${name}: ${command} takes n<n>, t<n>, r<n>, p<n>, a helper's or an orchestrator's name`
+        : `no task or helper named ${name}: ${command} takes n<n>, t<n>, r<n>, p<n> or a helper's name`,
     )
   }
   return { name, projectId: helps.id, at: 1 }
+}
+
+// The seat the Claude session `session` tells from (Teller in inbox.ts), which nod tell reaches: a
+// project's session (p<n>), a project's helper, an orchestrator or its helper, by the latest of it.
+// Null for a shell, a worker, a relay and a session nod does not know, which nod tell reaches by no
+// name, and for one whose name reads as a task.
+export function tellerSeat(todos: Todos, session: string | null): Teller | null {
+  const mine = session === null ? null : todos.session(session)
+  if (mine === null || mine.role === 'relay') return null
+  const helps = todos.helps(mine.id)
+  if (mine.role === 'project')
+    return typeof helps === 'number' ? { key: `p${helps}`, tells: `p${helps}` } : null
+  if (typeof helps === 'number') return { key: mine.name, tells: helperTells(mine.name, helps) }
+  return namesTask(mine.name) ? null : { key: mine.name, tells: clean(quote(mine.name)) }
+}
+
+// Refuses `nod tell <orchestrator>`, or its helper, from a project's session or helper when another
+// orchestrator is in charge of the project: the other side of checkTell, so a project's talk stays
+// with one. A project with none tells any orchestrator, and any other session and a shell tell as
+// they do.
+export function checkTellNamed(todos: Todos, session: string | null, name: string): void {
+  const mine = session === null ? null : todos.session(session)
+  const projectId = mine === null ? null : todos.helps(mine.id)
+  if (mine === null || typeof projectId !== 'number') return
+  const owner = todos.orchestratorOf(projectId)
+  const told = todos.latestNamed(name)
+  const helps = told?.role === 'helper' ? todos.helps(told.id) : null
+  const orchestrator = typeof helps === 'string' ? helps : name
+  if (owner === null || owner === orchestrator) return
+  const p = todos.project(projectId)
+  const of = `p${p.id} ${clean(p.title)}`
+  const as = mine.role === 'project' ? `${of}'s session` : `the helper ${clean(mine.name)} of ${of}`
+  const whom =
+    typeof helps === 'string'
+      ? `the helper ${clean(name)} of the orchestrator ${clean(orchestrator)}`
+      : `the orchestrator ${clean(name)}`
+  const charge = clean(owner)
+  throw new Error(
+    `this session is ${as}, which is the orchestrator ${charge}'s: what is for ${whom} goes through ${charge}, or to the person`,
+  )
 }
 
 // Refuses `nod tell p<n>`, or `nod tell <helper>` of the project, from an orchestrator session, or

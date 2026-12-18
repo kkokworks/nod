@@ -306,8 +306,13 @@ export type Notice = {
   // The Claude session it went to, by its ID, whether it has a row or not; null for none, and for
   // one sent before nod kept it (v41).
   sentTo: string | null
-  // The name of the project's helper it is for (nod tell <helper>); null for any other.
+  // The name of the project's helper it is for (nod tell <helper>), or with no project, of the
+  // orchestrator or orchestrator's helper (nod tell <orchestrator>); null for any other.
   helper: string | null
+  // Of a person's words, the seat of the session that told them (tellerSeat in todo-cli.ts: p<n>,
+  // or a helper's or orchestrator's name), by which nod counts the tells between two seats
+  // (tellsRefusal); null for a shell, any other session, and words told before v47.
+  toldBy: string | null
   sentAt: string | null
 }
 
@@ -952,6 +957,8 @@ export const MIGRATIONS = [
     seat text not null
   );
   `,
+  // v47: the seat that told a person's words (Notice.toldBy); null for the rest.
+  `alter table notices add column told_by text`,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
@@ -2282,6 +2289,19 @@ export class Ledger {
 
   unsentNotices(): Notice[] {
     return this.run(q.selectFrom('notices').selectAll().where('sentAt', 'is', null).orderBy('id'))
+  }
+
+  // The words a seat told (nod tell, Notice.toldBy) since `since` (an ISO time), sent or not.
+  tellsSince(since: string): Notice[] {
+    return this.run(
+      q
+        .selectFrom('notices')
+        .selectAll()
+        .where('event', '=', 'tell')
+        .where('toldBy', 'is not', null)
+        .where('createdAt', '>=', since)
+        .orderBy('id'),
+    )
   }
 
   // Something on a task's pull request (pr-events.ts) as one line, and below it, a line each, the keys
