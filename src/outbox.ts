@@ -7,7 +7,8 @@ import { type Ledger, now, queryBuilder, runQuery } from './ledger'
 import type { SessionRole } from './todos'
 import { clean } from './view'
 
-// The outbox: what a session wants sent outside (a messenger post or reply), kept in the ledger
+// The outbox: what a session wants sent outside (a messenger post or reply, a code review or a
+// comment on a pull request or an issue), kept in the ledger
 // until the orchestrator, the one session that sends, has asked the person and sent it, or it is
 // dropped. So the person approves in one place, and nothing sent or waiting is lost between
 // sessions. nod sends nothing itself: the orchestrator sends with the person's own tools, then
@@ -18,10 +19,11 @@ import { clean } from './view'
 export const OUTBOX_STATUSES = ['added', 'sent', 'dropped'] as const
 export type OutboxStatus = (typeof OUTBOX_STATUSES)[number]
 
-// `place`: where it goes, as the session wrote it: a channel, a thread, a message's link; broad, so
-// a code review's comment could go here too. `recipients`: the messenger's user IDs it is for,
-// each once, sorted (recipientsOf); none for a post to a channel. `requester`: who wanted it sent,
-// `purpose`: what it is for, one line, `source`: a link to what it comes from. `afterId`: the
+// `place`: where it goes, as the session wrote it: a channel, a thread, a message's link, a pull
+// request's or an issue's link. `recipients`: the messenger's user IDs it is for, each once, sorted
+// (recipientsOf); none for a post to a channel or a comment on a pull request. `requester`: who
+// wanted it sent, `purpose`: what it is for, one line, `source`: a link to what it comes from, the
+// same for what one piece of work puts in (a review and the reply that tells of it). `afterId`: the
 // message it follows on purpose (--after). `sessionKey`: the Claude session that added it, null
 // for a shell; `projectId`: that session's project, or the one given. `actor`: who added it, as a
 // todo's change records (actorFromEnv). `sentUrl`: where it went once sent; `note`: why it was
@@ -346,7 +348,7 @@ export function guardDeny(guard: string, role: SessionRole | null, worker = fals
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread or message link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox.`,
+      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread, message, pull request or issue link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox.`,
     },
   }
 }

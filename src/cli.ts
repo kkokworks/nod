@@ -390,7 +390,8 @@ const USAGE = `usage:
                                    review), so ls and show list it next to the task. Until then
                                    they list the remote branches that hold the task's own
                                    commits, none for a task that made none
-  nod outbox [--all] [--json]      the messages to go outside (a messenger post or reply) that
+  nod outbox [--all] [--json]      the messages to go outside (a messenger post or reply, a code
+                                   review, a comment on a pull request or an issue) that
                                    sessions put in and that are neither sent nor dropped yet,
                                    oldest first, each with its body whole (--all: those too;
                                    --json: a JSON line each). Only the orchestrator session sends:
@@ -400,12 +401,15 @@ const USAGE = `usage:
                  [--source <link>] [--after o<n>] [--project <project>] <body... | ->
                                    put a message in as o<n>, instead of sending it: --to where it
                                    goes (a channel, the thread's first message's link, a message's
-                                   link), --for the messenger user IDs it is for, --by who wanted
-                                   it, --why what it is for, --source what it comes from; - reads
-                                   the body from stdin. The Claude session that runs it and its
-                                   project are kept with it (--project: for a session of no
-                                   project). Refused while one to the same place for the same
-                                   user IDs is added, or was sent in the last 24 hours, naming it:
+                                   link, a pull request's or an issue's link), --for the messenger
+                                   user IDs it is for, --by who wanted it, --why what it is for
+                                   (a review's kind too), --source what it comes from, the same
+                                   link for what one piece of work puts in (a review and the
+                                   reply that tells of it); - reads the body from stdin. The
+                                   Claude session that runs it and its project are kept with it
+                                   (--project: for a session of no project). Refused while one
+                                   to the same place for the same user IDs is added, or was
+                                   sent in the last 24 hours, naming it:
                                    a reply that follows it on purpose (a result after "I'll check")
                                    names the latest with --after; one that replaces it goes in once
                                    it is dropped

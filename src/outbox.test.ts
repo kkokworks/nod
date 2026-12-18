@@ -109,6 +109,18 @@ test('a sent message counts for a day after it was sent, an added one however ol
   expect(overlap([sentAgo(48), sentAgo(25)], next(), NOW)).toBeNull()
 })
 
+test('a review of a pull request goes beside one there for no one in particular, not beside the reply that tells of it', () => {
+  ids = 0
+  const pr = 'https://git.example.com/o/r/pulls/7'
+  const review = item({ place: pr, recipients: [], source: pr })
+  expect(overlap([review], next({ place: pr, recipients: [] }), NOW)).toBe(review)
+  expect(overlap([review], next({ place: pr, recipients: [], afterId: review.id }), NOW)).toBeNull()
+  // The messenger reply of the same work, from the same source, goes to its thread.
+  const reply = item({ source: pr })
+  expect(overlap([review, reply], next({ place: pr, recipients: [] }), NOW)).toBe(review)
+  expect(overlap([review], next(), NOW)).toBeNull()
+})
+
 const message = (o: Partial<NewOutboxItem> = {}): NewOutboxItem => ({
   place: THREAD,
   recipients: ['U2', 'U1'],
@@ -229,6 +241,7 @@ test("the guard stops a matching call in every session but an orchestrator's, a 
     const why = deny?.hookSpecificOutput.permissionDecisionReason ?? ''
     expect(why).toContain('"chat-script post"')
     expect(why).toContain('nod outbox add --to ')
+    expect(why).toContain('pull request or issue link')
     expect(why).toContain('Even if the person approved it in this session, it goes to the outbox')
     expect(why).toContain('nor take the orchestrator role for it (nod session claim)')
     expect(why).toContain(role === null ? 'nod knows by no role' : `a ${role} session`)
