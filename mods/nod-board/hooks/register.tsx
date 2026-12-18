@@ -16,6 +16,7 @@ import {
   isLive,
   kinds,
   leadOf,
+  noticeChange,
   type OrchestratorRead,
   pidOf,
   readsOften,
@@ -26,6 +27,7 @@ import {
   showsBoard,
   statusOf,
 } from './shape'
+import { type Lang, langOf, WORDS, type Words, wordsIn } from './words'
 
 // nod open 은 띄우는 세션마다 이 모드를 붙인다(--plugin-dir, src/settings.ts 의 openBoard). 창은 사람이 고른 보드
 // 자리(nod board, /nod-board)인 세션만 띄우고, 다른 세션은 그 자리만 가볍게 읽는다(follow).
@@ -57,10 +59,10 @@ const NUM_W = 6
 // 작업 카드 한 장의 가장 좁은 폭. 이 폭으로 한 줄에 들어가는 장수까지만 카드로 그리고, 넘치면 한 줄씩 목록으로.
 const CARD_MIN = 22
 // 최근 기록의 종류(장부 notices 의 event).
-const KIND: Record<string, { glyph: string; label: string; tone: string }> = {
-  succeeded: { glyph: '✓', label: '끝남', tone: 'success' },
-  decision: { glyph: '◆', label: '결정 요청', tone: 'warning' },
-  error: { glyph: '✕', label: '오류', tone: 'error' },
+const KIND: Record<string, { glyph: string; label: Record<Lang, string>; tone: string }> = {
+  succeeded: { glyph: '✓', label: WORDS.done, tone: 'success' },
+  decision: { glyph: '◆', label: WORDS.asked, tone: 'warning' },
+  error: { glyph: '✕', label: WORDS.error, tone: 'error' },
 }
 const firstLine = (s: string) => s.trim().replace(/\n[\s\S]*/, '')
 
@@ -215,11 +217,27 @@ type CheckResult = {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+// 보드의 언어와 그 글(words.ts). 세션이 뜰 때 정한다(readLang).
+let lang: Lang = 'en'
+let w: Words = wordsIn(lang)
+
+// Claude Code 의 language 설정(/config 의 행), NOD_LANG, LANG 차례로 본다(langOf). 엔진이 /config 행을 주지
+// 못하면 설정이 없는 것으로 본다.
+async function readLang($: EngineInterface): Promise<Lang> {
+  const rows = await $.config.list().catch(() => [])
+  const setting = rows.find((row) => row.key === 'language')?.value
+  return langOf(
+    typeof setting === 'string' ? setting : undefined,
+    await $.env.get('NOD_LANG'),
+    await $.env.get('LANG'),
+  )
+}
+
 async function run($: EngineInterface, argv: string[]): Promise<string> {
   const ran = await $.process.run(argv)
   if (ran.exitCode !== 0) {
     throw new Error(
-      `${argv.slice(0, 3).join(' ')} 실패(${ran.exitCode}): ${ran.stderr.trim().slice(0, 200)}`,
+      `${w.ranFailed(argv.slice(0, 3).join(' '), ran.exitCode)}: ${ran.stderr.trim().slice(0, 200)}`,
     )
   }
   return ran.stdout
@@ -258,16 +276,33 @@ async function readSeat($: EngineInterface): Promise<SeatResult> {
 // 이 세션이 보드 자리인지 마지막으로 본 값(null: 아직 못 봄)과, 보드가 보일 오케스트레이터.
 let shown: boolean | null = null
 let lead: string | null = null
+// 창이 기다린다는 안내줄을 띄웠는지(null: 모듈을 다시 읽어 모름).
+let noticed: boolean | null = null
+
+// 안내줄을 noticeChange 가 정한 대로 띄우거나 지운다(null 이면 그대로).
+function notice($: EngineInterface, change: boolean | null): void {
+  if (change === null) return
+  $.ui.status(change ? w.narrow : undefined)
+  noticed = change
+}
 
 // 보드 자리를 읽어, 이 세션이 그 자리가 되면 창을 열고 떠나면 닫는다. 자리인 동안 사람이 닫은 창은 다시 열지
 // 않는다(/nod-board 로 연다). 닫기는 열린 창이 없으면 아무것도 하지 않아, 모듈을 다시 읽어 shown 을 모를 때도 닫는다.
+// 창이 그려졌는지는 막 자리가 됐으면 연 답으로, 자리인 동안은 열린 창 목록으로 보고 안내줄을 맞춘다. 열기나 목록이
+// 거절되면(다른 플러그인이 같은 id 를 쥠 등) 안내만 띄우지 않고, 자리 따르기와 장부 읽기는 그대로 간다.
 async function follow($: EngineInterface): Promise<boolean> {
   const { seat, me } = await readSeat($)
   const shows = showsBoard(seat, me)
   lead = leadOf(me)
-  if (shows && shown !== true) void $.ui.open({ id: PANE, title: 'nod' })
+  const unknown = () => undefined
+  let placed: boolean | undefined
+  if (shows && shown !== true)
+    placed = await $.ui.open({ id: PANE, title: 'nod' }).then((opened) => opened.isPlaced, unknown)
+  else if (shows)
+    placed = await $.ui.panes().then((panes) => panes.find((p) => p.id === PANE)?.isPlaced, unknown)
   if (!shows && shown !== false) await $.ui.close({ id: PANE })
   shown = shows
+  notice($, noticeChange(shows, placed, noticed))
   return shows
 }
 
@@ -385,10 +420,9 @@ async function tick($: EngineInterface): Promise<void> {
 
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({
-      name: 'nod-board',
-      description: 'nod 보드를 이 세션으로 옮겨 장부 창을 열고 새로 읽는다',
-    })
+    lang = await readLang($)
+    w = wordsIn(lang)
+    await $.command.register({ name: 'nod-board', description: w.command })
     startedAt = await $.clock.now()
     void tick($)
     $.clock.every(BUSY_MS, () => void tick($))
@@ -403,26 +437,21 @@ export const register: Register = (on) => {
       seat = seatName((await readSeat($)).me)
       if (seat !== null) await run($, [NOD, 'board', seat])
     } catch (error) {
-      return { text: `nod 보드를 이 세션으로 옮기지 못했습니다: ${messageOf(error)}` }
+      return { text: w.notMoved(messageOf(error)) }
     }
-    if (seat === null) {
-      return {
-        text: 'nod 장부가 이 세션을 몰라 보드를 옮기지 못했습니다. nod open 으로 연 세션이나 nod session claim 으로 자리를 받은 세션에서 /nod-board 를 칩니다.',
-      }
-    }
+    if (seat === null) return { text: w.unknownSession }
     shown = true
     // 오른쪽 자리는 창 하나만 앞에 보이고 나머지는 탭으로 뒤에 깔린다. focus 로 nod 창을 앞으로 올린다.
     const opened = await $.ui.open({ id: PANE, title: 'nod', focus: true })
+    notice($, noticeChange(true, opened.isPlaced, noticed))
     await reload($)
     const isShown = (await $.ui.panes()).some((pane) => pane.id === PANE && pane.isShown)
     // 터미널은 전체 화면이고 110칸 이상일 때만 창을 오른쪽에 붙이고, 그 밖에는 입력창 위에 둔다.
     const { isFullscreen, columns } = e.presentation
-    const screen = `전체 화면 ${isFullscreen ? '켜짐' : '꺼짐'}, 폭 ${columns}칸, ${isShown ? '앞에 보임' : '다른 창 뒤 탭'}`
+    const screen = w.screen(isFullscreen, columns, isShown)
 
     return {
-      text: opened.isPlaced
-        ? `nod 보드를 이 세션(${seat})으로 옮기고 새로 읽었습니다 (${screen}).`
-        : `nod 보드를 이 세션(${seat})으로 옮겼지만 창을 열지 못했습니다: ${opened.reason} (${screen})`,
+      text: opened.isPlaced ? w.moved(seat, screen) : w.movedNoPane(seat, opened.reason, screen),
     }
   })
 
@@ -437,8 +466,13 @@ export const register: Register = (on) => {
     if (snapshot === null) {
       return (
         <Box flexDirection="column">
-          {error === null && <Text color="subtle">장부를 읽는 중…</Text>}
-          {error !== null && <Text color="error">⚠ 읽기 실패: {error}</Text>}
+          {error === null && <Text color="subtle">{w.reading}</Text>}
+          {error !== null && (
+            <Text color="error">
+              {w.readFailed}
+              {error}
+            </Text>
+          )}
         </Box>
       )
     }
@@ -456,12 +490,12 @@ export const register: Register = (on) => {
     const answer = async (id: number) => {
       const { text } = await $.prompt.read()
       const sep = text === '' || text.endsWith('\n') ? '' : '\n'
-      await $.prompt.fill({ text: `${sep}n${id} 결정 답: `, mode: 'append' })
+      await $.prompt.fill({ text: `${sep}${w.answerPrefix(id)}`, mode: 'append' })
     }
     const question = (t: TaskRow, wrap: 'wrap' | 'truncate-end') => (
       <Button key={`answer-${t.id}`} plain onPress={() => answer(t.id)}>
         <Text color="warning" wrap={wrap}>
-          {t.question === null ? '답하기' : firstLine(t.question)}
+          {t.question === null ? w.answer : firstLine(t.question)}
         </Text>
       </Button>
     )
@@ -494,7 +528,7 @@ export const register: Register = (on) => {
       return hasClient ? (
         <els.Client key={key} module="./elapsed.tsx" props={{ since, now, color: 'subtle' }} />
       ) : (
-        <Text color="subtle">{Math.floor((now - since) / 60_000)}분</Text>
+        <Text color="subtle">{w.minutes(Math.floor((now - since) / 60_000))}</Text>
       )
     }
     const num = (value: number, tone?: string) => (
@@ -515,8 +549,8 @@ export const register: Register = (on) => {
           {count}
         </Text>
       ))
-    const helperRole = W >= ROLE_MIN_W ? '보조' : ''
-    const leadRole = W >= ROLE_MIN_W ? '오케스트레이터' : ''
+    const helperRole = W >= ROLE_MIN_W ? w.helper : ''
+    const leadRole = W >= ROLE_MIN_W ? w.orchestrator : ''
     // 세션 한 줄: 켜짐·꺼짐, 이름, 역할(빈 글이면 칸째 뺌), 그 세션 몫의 작업 글리프. 좁은 창에서는 이름만 잘린다. 꺼진
     // 세션은 흐리게, 꺼지면 사람이 다시 열어야 하는 것(isLoud: 릴레이)은 호박색으로 「꺼짐」 을 붙인다.
     const sessionLine = (
@@ -536,7 +570,7 @@ export const register: Register = (on) => {
           </Box>
           <Box flexShrink={0} marginLeft={1} columnGap={1}>
             {role !== '' && (
-              <Text color={loud ? 'warning' : 'subtle'}>{loud ? `${role} 꺼짐` : role}</Text>
+              <Text color={loud ? 'warning' : 'subtle'}>{loud ? w.off(role) : role}</Text>
             )}
             {glyphs(statuses)}
           </Box>
@@ -546,20 +580,20 @@ export const register: Register = (on) => {
 
     // ---- nod: 상태와 숫자 요약. 라벨은 흐리게, 숫자는 굵게, 0 이면 숫자도 흐리게.
     const stats = [
-      { label: '집중', value: s.focus.length, tone: 'success' },
-      { label: '받은 일함', value: s.inbox, tone: 'text' },
-      { label: '마감 지남', value: s.overdue.length, tone: 'error' },
-      { label: '결정', value: s.decisions, tone: 'warning' },
+      { label: w.focus, value: s.focus.length, tone: 'success' },
+      { label: w.inbox, value: s.inbox, tone: 'text' },
+      { label: w.overdue, value: s.overdue.length, tone: 'error' },
+      { label: w.decisions, value: s.decisions, tone: 'warning' },
     ]
     const mainPanel = (
       <Box flexDirection="column" borderStyle="round" borderColor="claude" paddingX={1}>
         <Box justifyContent="space-between">
           <Text bold color="claude">
-            nod 장부
+            {w.ledger}
           </Text>
           <Text>
             <Text color={isFlowing ? 'suggestion' : 'inactive'}>
-              {isFlowing ? `● ${s.running} 도는 중` : '○ 쉬는 중'}
+              {isFlowing ? w.running(s.running) : w.idle}
             </Text>
             <Text color={isStale ? 'warning' : 'subtle'}> · {s.at}</Text>
           </Text>
@@ -574,7 +608,12 @@ export const register: Register = (on) => {
             </Text>
           ))}
         </Box>
-        {error !== null && <Text color="error">⚠ 읽기 실패(지난 값 표시 중): {error}</Text>}
+        {error !== null && (
+          <Text color="error">
+            {w.staleFailed}
+            {error}
+          </Text>
+        )}
       </Box>
     )
 
@@ -609,7 +648,7 @@ export const register: Register = (on) => {
               </Box>
               <Box justifyContent="space-between">
                 <Text color={st.tone}>
-                  {st.glyph} {st.label}
+                  {st.glyph} {st.label[lang]}
                 </Text>
                 {t.status === 'running' && clock(`clock-${t.id}`, t.startedAt)}
               </Box>
@@ -629,7 +668,7 @@ export const register: Register = (on) => {
       >
         <Text>
           <Text bold color="suggestion">
-            작업
+            {w.tasks}
           </Text>
           <Text color="subtle"> {tasks.length}</Text>
         </Text>
@@ -674,10 +713,14 @@ export const register: Register = (on) => {
     // ---- 최근 기록: 작업 끝남·결정 요청·오류를 새것부터. 도는 작업이 없어도 늘 그린다.
     const recentPanel = (
       <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
-        <Text bold>최근 기록</Text>
-        {s.recent.length === 0 && <Text color="subtle">아직 없음</Text>}
+        <Text bold>{w.recent}</Text>
+        {s.recent.length === 0 && <Text color="subtle">{w.noneYet}</Text>}
         {s.recent.map((r) => {
-          const kind = KIND[r.kind] ?? { glyph: '·', label: r.kind, tone: 'subtle' }
+          const kind = KIND[r.kind] ?? {
+            glyph: '·',
+            label: { ko: r.kind, en: r.kind },
+            tone: 'subtle',
+          }
           return (
             <Box>
               <Box width={6} flexShrink={0}>
@@ -685,7 +728,7 @@ export const register: Register = (on) => {
               </Box>
               <Box width={12} flexShrink={0}>
                 <Text color={kind.tone}>
-                  {kind.glyph} {kind.label}
+                  {kind.glyph} {kind.label[lang]}
                 </Text>
               </Box>
               <Box width={6} flexShrink={0}>
@@ -712,7 +755,7 @@ export const register: Register = (on) => {
         <Box>
           <Box flexGrow={1}>
             <Text>
-              <Text bold>프로젝트</Text>
+              <Text bold>{w.projects}</Text>
               <Text color="subtle"> {s.projects.length}</Text>
             </Text>
           </Box>
@@ -720,7 +763,7 @@ export const register: Register = (on) => {
             <Text color="subtle">next</Text>
           </Box>
           <Box width={NUM_W} justifyContent="flex-end">
-            <Text color="subtle">대기</Text>
+            <Text color="subtle">{w.waiting}</Text>
           </Box>
         </Box>
         {s.projects.map((p) => {
@@ -737,8 +780,8 @@ export const register: Register = (on) => {
                   </Text>
                 </Box>
                 <Box flexShrink={0} marginLeft={2} columnGap={2}>
-                  {p.untold > 0 && <Text color="error">못 전한 말 {p.untold}</Text>}
-                  {p.next === 0 && <Text color="warning">다음 행동 없음</Text>}
+                  {p.untold > 0 && <Text color="error">{w.untold(p.untold)}</Text>}
+                  {p.next === 0 && <Text color="warning">{w.noNext}</Text>}
                   {glyphs(p.tasks.map((t) => t.status))}
                 </Box>
                 <Box flexGrow={1} />
@@ -755,7 +798,7 @@ export const register: Register = (on) => {
       </Box>
     )
 
-    // ---- 세션: 이 오케스트레이터와 그 아래 보조(이름 순, 그 보조 몫의 작업을 글리프 개수로), 그리고
+    // ---- 허브: 이 오케스트레이터와 그 아래 보조(이름 순, 그 보조 몫의 작업을 글리프 개수로), 그리고
     // 릴레이. 꺼진 릴레이는 바깥에서 온 말을 넘기지 못해 릴레이 가운데 맨 앞에 호박색으로 두고, 제목과
     // 테두리에도 보인다. 둘 다 없으면 패널째 자리를 차지하지 않는다.
     const offRelays = s.relays.filter((relay) => !relay.isLive).length
@@ -768,14 +811,14 @@ export const register: Register = (on) => {
         marginTop={1}
       >
         <Text>
-          <Text bold>세션</Text>
-          {offRelays > 0 && <Text color="warning"> 릴레이 꺼짐 {offRelays}</Text>}
+          <Text bold>{w.hub}</Text>
+          {offRelays > 0 && <Text color="warning">{` ${w.off(w.relay)} ${offRelays}`}</Text>}
         </Text>
         {s.orchestrator !== null && sessionLine(s.orchestrator, leadRole)}
         {s.orchestrator?.helpers.map((helper) => (
           <Box paddingLeft={2}>{sessionLine(helper, helperRole, helper.tasks)}</Box>
         ))}
-        {s.relays.map((relay) => sessionLine(relay, '릴레이', [], true))}
+        {s.relays.map((relay) => sessionLine(relay, w.relay, [], true))}
       </Box>
     )
 
@@ -819,7 +862,7 @@ export const register: Register = (on) => {
             </Box>
           ))}
           {rows.length > TODOS_SHOWN && (
-            <Text color="subtle">외 {rows.length - TODOS_SHOWN}건</Text>
+            <Text color="subtle">{w.more(rows.length - TODOS_SHOWN)}</Text>
           )}
         </Box>
       )
@@ -831,12 +874,10 @@ export const register: Register = (on) => {
         {recentPanel}
         {sessionPanel}
         {projectPanel}
-        {todoPanel('오늘 집중', 'success', s.focus)}
-        {todoPanel('마감 지남', 'error', s.overdue)}
+        {todoPanel(w.focusToday, 'success', s.focus)}
+        {todoPanel(w.overdue, 'error', s.overdue)}
         <Box justifyContent="flex-end">
-          <Text color="subtle">
-            ● 세션 열림 ○ 없음 · ◆ 결정(질문을 누르면 답 쓰기) ✕ 오류 ◐ 도는 중 … 대기열
-          </Text>
+          <Text color="subtle">{w.legend}</Text>
         </Box>
       </Box>
     )
