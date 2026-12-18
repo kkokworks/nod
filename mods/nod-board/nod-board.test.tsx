@@ -12,6 +12,7 @@ import {
   sessionRows,
   showsBoard,
 } from './hooks/shape'
+import { langOf } from './hooks/words'
 
 const PANE = {
   plugin: 'nod-board',
@@ -170,6 +171,8 @@ type Host = {
   check?: string
   db?: unknown
   draft?: string
+  // Claude Code 의 language 설정(/config 의 행). 기본은 korean, null 이면 엔진이 /config 행을 주지 못한다.
+  language?: string | null
 }
 
 function fakeHost(on: On, host: Host = {}) {
@@ -215,6 +218,16 @@ function fakeHost(on: On, host: Host = {}) {
     value: [{ id: 'nod-board', title: 'nod', isShown: true, isFocused: false, isPlaced: true }],
   }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('config.list', () => {
+    if (host.language === null) throw new Error('no config rows')
+    const value = host.language ?? 'korean'
+    const provider = { plugin: 'engine', tier: 'core' } as const
+    return {
+      value: [
+        { key: 'language', label: 'Language', kind: 'text', value, provider, isLocked: false },
+      ],
+    }
+  })
   // 이 세션의 ID: nod open 이 --session-id 로 넘겨 장부의 sessions.session_key 에도 있는 값.
   on('session.id', () => {
     if (host.session === null) throw new Error('no session id')
@@ -902,7 +915,7 @@ test('/nod-board 는 이 세션의 자리로 nod board 를 돌리고 창을 연�
   expect(result?.text).toContain('nod 보드를 이 세션(lead)으로 옮기고')
 })
 
-test('세션 패널은 최근 기록과 프로젝트 사이에 이 오케스트레이터, 그 아래 보조와 작업, 꺼진 릴레이부터 릴레이를 보인다', async ($, on) => {
+test('허브 패널은 최근 기록과 프로젝트 사이에 이 오케스트레이터, 그 아래 보조와 작업, 꺼진 릴레이부터 릴레이를 보인다', async ($, on) => {
   fakeHost(on, { db: SESSIONS_DB })
   await $.session.start(START)
   await $.command.run(RUN)
@@ -910,9 +923,9 @@ test('세션 패널은 최근 기록과 프로젝트 사이에 이 오케스트�
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     const texts = await textsOf(ui)
-    const panel = texts.slice(texts.indexOf('세션'), texts.indexOf('프로젝트'))
-    expect(panel.indexOf('세션')).toBe(0)
-    expect(texts.indexOf('최근 기록')).toBeLessThan(texts.indexOf('세션'))
+    const panel = texts.slice(texts.indexOf('허브'), texts.indexOf('프로젝트'))
+    expect(panel.indexOf('허브')).toBe(0)
+    expect(texts.indexOf('최근 기록')).toBeLessThan(texts.indexOf('허브'))
     expect(panel).toContain(' 릴레이 꺼짐 1')
     const shown = ['lead', 'mail', 'notes', 'mail-relay', 'chat-relay']
     expect(panel.filter((t) => shown.includes(t))).toEqual(shown)
@@ -945,13 +958,13 @@ test('세션 패널은 최근 기록과 프로젝트 사이에 이 오케스트�
   }
 })
 
-test('오케스트레이터가 아닌 세션에서는 세션 패널에 릴레이만 보인다', async ($, on) => {
+test('오케스트레이터가 아닌 세션에서는 허브 패널에 릴레이만 보인다', async ($, on) => {
   fakeHost(on, { db: { ...SESSIONS_DB, orchestrator: null } })
   await $.session.start(START)
   await $.command.run(RUN)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const texts = await textsOf(ui)
-  const panel = texts.slice(texts.indexOf('세션'), texts.indexOf('프로젝트'))
+  const panel = texts.slice(texts.indexOf('허브'), texts.indexOf('프로젝트'))
   expect(panel.filter((t) => ['lead', 'notes', 'mail-relay', 'chat-relay'].includes(t))).toEqual([
     'mail-relay',
     'chat-relay',
@@ -960,12 +973,12 @@ test('오케스트레이터가 아닌 세션에서는 세션 패널에 릴레이
   await ui.unmount()
 })
 
-test('세션 패널은 오케스트레이터도 릴레이도 없으면 그리지 않는다', async ($, on) => {
+test('허브 패널은 오케스트레이터도 릴레이도 없으면 그리지 않는다', async ($, on) => {
   fakeHost(on)
   await $.session.start(START)
   await $.command.run(RUN)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await textsOf(ui)).not.toContain('세션')
+  expect(await textsOf(ui)).not.toContain('허브')
   await ui.unmount()
 })
 
@@ -996,4 +1009,66 @@ test('가장 좁은 창에서도 세션 줄은 이름만 잘리고 켜짐 점·�
     expect((await ui.find({ type: 'Text', text: name }))?.props.wrap).toBe('truncate-end')
   }
   await ui.unmount()
+})
+
+test('보드의 언어: Claude Code 의 language 설정, 없으면 NOD_LANG, 그다음 LANG. ko·한국으로 시작하면 한국어, 그 밖은 영어', () => {
+  expect(langOf('korean', 'en', 'en_US.UTF-8')).toBe('ko')
+  expect(langOf('Korean')).toBe('ko')
+  expect(langOf('한국어')).toBe('ko')
+  // 설정이 있으면 환경 변수는 보지 않는다.
+  expect(langOf('english', 'ko', 'ko_KR.UTF-8')).toBe('en')
+  expect(langOf('japanese', 'ko', 'ko_KR.UTF-8')).toBe('en')
+  // 설정을 비워 두면 /config 행은 「Default (English)」 를 준다: 고르지 않은 것.
+  expect(langOf('Default (English)', undefined, 'ko_KR.UTF-8')).toBe('ko')
+  expect(langOf(undefined, 'ko', 'en_US.UTF-8')).toBe('ko')
+  expect(langOf(undefined, 'en', 'ko_KR.UTF-8')).toBe('en')
+  expect(langOf(undefined, '', 'ko_KR.UTF-8')).toBe('ko')
+  expect(langOf(undefined, undefined, 'C.UTF-8')).toBe('en')
+  expect(langOf()).toBe('en')
+})
+
+test('엔진이 언어 설정을 주지 못하고 환경 변수도 없으면 보드와 /nod-board 는 영어이고, 가장 좁은 창에서도 허브 줄의 모양은 같다', async ($, on) => {
+  fakeHost(on, { language: null, db: SESSIONS_DB })
+  await $.session.start(START)
+  const result = await $.command.run(RUN)
+  expect(result?.text).toContain('Moved the nod board to this session (lead)')
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = await textsOf(ui)
+  for (const label of ['nod ledger', '● 1 running', 'Focus 3', 'Overdue 2', 'Recent', 'Projects'])
+    expect(texts).toContain(label)
+  expect(texts).toContain('◆ Needs decision')
+  expect(texts).toContain('◆ Decision')
+  const panel = texts.slice(texts.indexOf('Hub'), texts.indexOf('Projects'))
+  expect(panel.indexOf('Hub')).toBe(0)
+  expect(panel).toContain(' Relay off 1')
+  const roles = ['Orchestrator', 'Helper', 'Relay', 'Relay off']
+  expect(panel.filter((t) => roles.includes(t))).toEqual([
+    'Orchestrator',
+    'Helper',
+    'Helper',
+    'Relay off',
+    'Relay',
+  ])
+  await ui.unmount()
+
+  const narrow = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, bodyColumns: 10 },
+    surface: 'terminal',
+  })
+  const row = async (name: string) =>
+    (await narrow.findAll({ type: 'Box', text: name })).findLast((b) => b.children.length > 1)
+  const shrinks = (b: { children: unknown[] } | undefined) =>
+    ((b?.children ?? []) as { props: Record<string, unknown> }[]).map((c) => c.props.flexShrink)
+  for (const [name, text] of [
+    ['lead', '●lead'],
+    ['notes', '●notes◆1◐2'],
+    ['mail-relay', '○mail-relayRelay off'],
+  ] as const) {
+    const line = await row(name)
+    expect(line?.text).toBe(text)
+    expect(shrinks(line)).toEqual([0, 1, 0])
+  }
+  await narrow.unmount()
 })

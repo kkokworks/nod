@@ -1,16 +1,18 @@
 // 장부에서 읽어 온 줄을 창의 모양으로 바꾸는 판단. 장부도 프로세스도 읽지 않는 순수 함수라 시험이
 // 바로 부른다(../nod-board.test.tsx).
 import type { OrchestratorRow, RelayRow, Snapshot } from '../types'
+import { type Lang, WORDS } from './words'
 
-// 작업 상태: 글리프·이름·색과 놓는 순서(사람이 손댈 것부터). 테마 색 이름이라 밝은·어두운 테마 모두에서 읽힌다.
-const STATUS: Record<string, { glyph: string; label: string; tone: string; order: number }> = {
-  needs_decision: { glyph: '◆', label: '결정 대기', tone: 'warning', order: 0 },
-  error: { glyph: '✕', label: '오류', tone: 'error', order: 1 },
-  running: { glyph: '◐', label: '도는 중', tone: 'suggestion', order: 2 },
-  queued: { glyph: '…', label: '대기열', tone: 'subtle', order: 3 },
+// 작업 상태: 글리프·이름(언어마다)·색과 놓는 순서(사람이 손댈 것부터). 테마 색 이름이라 밝은·어두운 테마 모두에서 읽힌다.
+type Status = { glyph: string; label: Record<Lang, string>; tone: string; order: number }
+const STATUS: Record<string, Status> = {
+  needs_decision: { glyph: '◆', label: WORDS.needsDecision, tone: 'warning', order: 0 },
+  error: { glyph: '✕', label: WORDS.error, tone: 'error', order: 1 },
+  running: { glyph: '◐', label: WORDS.runningTask, tone: 'suggestion', order: 2 },
+  queued: { glyph: '…', label: WORDS.queued, tone: 'subtle', order: 3 },
 }
-export const statusOf = (status: string) =>
-  STATUS[status] ?? { glyph: '·', label: status, tone: 'subtle', order: 4 }
+export const statusOf = (status: string): Status =>
+  STATUS[status] ?? { glyph: '·', label: { ko: status, en: status }, tone: 'subtle', order: 4 }
 
 // 작업들을 상태마다 센 것(글리프 개수 요약), 사람이 손댈 것부터.
 export function kinds(statuses: string[]): { status: string; count: number }[] {

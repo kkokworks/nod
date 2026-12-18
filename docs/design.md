@@ -3235,6 +3235,15 @@ ponytail 로 남긴 틈은 `src/sending.ts` 에 적었습니다.
 - **재지 못한 것.** 이 작업의 샌드박스는 가상 터미널을 막아 tmux 칸을 띄우지 못하고, Orca 를 실제로 나누면 사람의 화면이 바뀌어 돌리지 않았습니다. 기본 명령의 모양은 도움말·코드·문서로만 확인했습니다.
 - **시험.** `src/screens.test.ts`: 기본 플러그인의 `split`, 같은 읽기의 줄이 적지 않은 칸만 기본에서 받는 것과 `split: []`·읽기가 다른 줄·잘못된 모양, `splitTarget` 의 까닭, `openLine` 의 줄(작은따옴표·`$(…)` 가 든 이름이 `sh -c` 에서 한 단어로 가는 것, 폴더·홈·계정), `splitPane`(셸 없이 줄이 한 원소로, `pass` 변수, 객체의 키 이름인 자리(`{constructor}`)는 그대로, `--retry-split` 으로 한 번 다시, 실패의 까닭, 시간이 넘거나 다시 부른 것이 실패했을 때 칸이 열릴 수 있다는 말, `split` 이 없는 플러그인), `closedHelpers`. `src/cli.test.ts`: 가짜 터미널과 가짜 `claude` 로 `nod open <오케스트레이터>` 가 꺼진 보조만 나누고 오케스트레이터를 여는 것, 그 줄을 빈 환경의 `sh -c` 로 돌리면 같은 계정·장부로 보조가 이어 열리는 것, 칸을 찾지 못할 때와 나누기가 실패할 때의 stderr, 폴더가 사라진 보조는 나누지 않고 까닭을 내는 것, `--split` 의 거절(오케스트레이터가 꺼짐, 보조가 이미 돎, 폴더가 사라짐, 보조가 아님, 칸을 나눌 수 없음과 그 안내 줄의 `--new`)과 새 보조를 설명·`--new` 와 함께 여는 것. `src/todo-cli.test.ts`: 오케스트레이터를 연 `openSession` 이 그 이름을 돌려주는 것.
 
+### 보드의 글을 영어로도 (2026-12-18)
+
+nod 는 공개 오픈소스인데 보드의 글은 한국어로만 박혀 있었습니다. 보드(`mods/nod-board`)의 사람이 보는 글을 `hooks/words.ts` 의 사전 하나로 모았습니다. 키마다 한국어와 영어를 함께 두고(`satisfies Record<string, Record<Lang, unknown>>`), 한쪽을 빼면 타입 검사가 `Property 'en' is missing` 으로 걸립니다(잼). 라이브러리는 쓰지 않았습니다. 오케스트레이터·보조·릴레이를 보이는 「세션」 패널의 제목은 「허브」(영어 `Hub`)로 바꿨고, 줄 모양은 그대로입니다.
+
+- **언어 고르기.** mod API 의 `$.config.list()` 가 `/config` 행을 돌려주고, 그 가운데 `language` 행(`kind: text`)이 Claude Code 설정의 `language` 입니다. Claude Code 2.1.352 에서 시험 모드를 `claude -p --plugin-dir` 로 띄워 잰 값: 설정이 `korean` 인 계정에서는 `"korean"`, 빈 설정 폴더(`CLAUDE_CONFIG_DIR`)에서는 `"Default (English)"`. 그래서 `Default` 로 시작하면 고르지 않은 것으로 보고 `NOD_LANG`, 그다음 `LANG` 으로 넘어갑니다. 고른 값이 `ko`·`한국`(대소문자 무시)으로 시작하면 한국어, 그 밖과 아무것도 없을 때는 영어입니다(`langOf`, 순수 함수). 엔진이 `/config` 행을 주지 못하면 설정이 없는 것으로 봅니다.
+- **정하는 때.** 세션이 뜰 때(`session.start`, 모듈을 다시 읽을 때도) 한 번 정합니다. 세션 도중 `/config` 로 바꾼 언어는 다음에 뜰 때 들어갑니다.
+- **폭.** 영어가 한국어보다 넓은 글 가운데 줄지 않는 칸에 드는 것은 작업 카드의 「◆ Needs decision」(16칸, 카드 안쪽은 18칸 이상), 허브의 「Helper」(40칸 이상인 창에서만 보임), 최근 기록 종류 칸(12칸)의 「✕ Error」(7칸)이고 모두 들어갑니다. 나머지는 줄을 바꾸는 글입니다.
+- **시험.** `mods/nod-board/nod-board.test.tsx`: 시험의 가짜 엔진(`fakeHost`)이 `/config` 의 `language` 행으로 기본 `korean` 을 주어 기존 시험은 한국어로 돌고, `langOf` 의 판정과, 엔진이 행을 주지 못하고 환경 변수도 없을 때 영어로 그린 보드·`/nod-board` 응답·가장 좁은 창의 허브 줄을 봅니다.
+
 ## 사용 한도가 풀리면 다시 돌리기 (2026-11-18)
 
 리뷰가 `the review exited with 1: You've hit your weekly limit · resets Nov 21 at 7pm (Asia/Seoul)` 로 실패한 작업이 며칠째 error 로 서 있었습니다. 풀리는 시각이 오류에 있는데도 사람이 기억했다가 `nod resume` 해야 했습니다. 다른 작업은 `Failed to authenticate. API Error: 403 Attention Required! | Cloudflare` 로 error 가 됐고, 이것은 풀리는 시각이 없습니다.
