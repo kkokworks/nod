@@ -2692,6 +2692,23 @@ test.each(COPIES)(
 )
 
 test.each(COPIES)(
+  'words told to a closed orchestrator go to the copy that goes on in its place under a new ID, as an account switch makes it (%s)',
+  async (_, copy) => {
+    const { home, ledger, todos, sent, send } = setup()
+    todos.addSession({ role: 'orchestrator', name: 'north' }, A, '/work/north')
+    expect(await tellProject(ledger, null, 'Done', 'human', send, 'north')).toBe(false)
+    const transcript_path = join(home, `${B}.jsonl`)
+    writeFileSync(transcript_path, copy([A], B))
+    const event = { session_id: B, hook_event_name: 'SessionStart', transcript_path }
+    await onInbox(ledger, event, '/socks/b', send)
+    expect(todos.latestNamed('north')).toMatchObject({ sessionKey: B, role: 'orchestrator' })
+    expect(sent.map((s) => [s.socket, s.session_id, s.message.content])).toEqual([
+      ['/socks/b', B, 'nod: a notice\n\nnod tell from human:\nDone'],
+    ])
+  },
+)
+
+test.each(COPIES)(
   "a copy of a helper, a project's or an orchestrator's, or of a role of no project takes that place, its name and project or orchestrator with it (%s)",
   async (_, copy) => {
     const { home, ledger, todos, p, send } = setup()
