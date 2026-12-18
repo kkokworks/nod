@@ -9,10 +9,12 @@ import {
   actorFromEnv,
   boardLine,
   checkTell,
+  checkTellNamed,
   helperTells,
   openSession,
   roleLine,
   sessionFromEnv,
+  tellerSeat,
   toldHelper,
 } from './todo-cli'
 import { type NamedRole, OPEN_ROLES, type OpenRole, Todos } from './todos'
@@ -278,6 +280,66 @@ test('an orchestrator, and its helper, tell only a project it has or none has, a
   checkTell(todos, 'notes', release.id)
 })
 
+test("a project's session, and its helper, tell only the orchestrator in charge of the project, or its helper, or any while none is; no other session is held to it", () => {
+  const todos = new Todos(new Ledger(tmp.make('nod-tell-named-')))
+  const release = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  const free = todos.addProject({ title: 'Free', outcome: null }, 'human')
+  todos.addSession({ role: 'orchestrator', name: 'north' }, 'north', '/work/north')
+  todos.addSession({ role: 'orchestrator', name: 'south' }, 'south', '/work/south')
+  todos.addSession({ role: 'helper', name: 'notes', orchestrator: 'north' }, 'notes', '/w')
+  todos.addSession({ role: 'helper', name: 'mail', orchestrator: 'south' }, 'mail', '/w')
+  todos.addSession({ role: 'relay', name: 'gate' }, 'gate', '/work/gate')
+  todos.addSession(release.id, 'release', '/work/release')
+  todos.addSession({ role: 'helper', name: 'review', project: release.id }, 'review', '/w')
+  todos.addSession(free.id, 'free', '/work/free')
+  todos.setProject(release.id, { orchestrator: 'north' }, 'human')
+
+  expect(() => checkTellNamed(todos, 'release', 'south')).toThrow(
+    "this session is p1 Release's session, which is the orchestrator north's: what is for the orchestrator south goes through north, or to the person",
+  )
+  expect(() => checkTellNamed(todos, 'review', 'mail')).toThrow(
+    "this session is the helper review of p1 Release, which is the orchestrator north's: what is for the helper mail of the orchestrator south goes through north",
+  )
+  for (const session of ['release', 'review']) {
+    checkTellNamed(todos, session, 'north')
+    checkTellNamed(todos, session, 'notes')
+  }
+  // A project none is in charge of tells any; an orchestrator, a relay, a shell are held to none.
+  for (const name of ['north', 'south', 'mail']) checkTellNamed(todos, 'free', name)
+  for (const session of ['north', 'south', 'notes', 'gate', 'unknown', null]) {
+    checkTellNamed(todos, session, 'south')
+  }
+  todos.setProject(release.id, { orchestrator: null }, 'human')
+  checkTellNamed(todos, 'release', 'south')
+})
+
+test('a session tells from its seat, which nod tell reaches it by: a project, its helper, an orchestrator or its helper; any other from none', () => {
+  const todos = new Todos(new Ledger(tmp.make('nod-tell-seat-')))
+  const release = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  todos.addSession(release.id, 'release', '/work/release')
+  todos.addSession({ role: 'helper', name: 'review', project: release.id }, 'review', '/w')
+  todos.addSession({ role: 'helper', name: 't5', project: release.id }, 't5', '/w')
+  todos.addSession({ role: 'orchestrator', name: 'north' }, 'north', '/work/north')
+  todos.addSession({ role: 'helper', name: 'notes', orchestrator: 'north' }, 'notes', '/w')
+  todos.addSession({ role: 'relay', name: 'gate' }, 'gate', '/work/gate')
+
+  expect(tellerSeat(todos, 'release')).toEqual({ key: 'p1', tells: 'p1' })
+  expect(tellerSeat(todos, 'review')).toEqual({ key: 'review', tells: "'review'" })
+  expect(tellerSeat(todos, 't5')).toEqual({ key: 't5', tells: "'t5' --role helper --project p1" })
+  expect(tellerSeat(todos, 'north')).toEqual({ key: 'north', tells: "'north'" })
+  expect(tellerSeat(todos, 'notes')).toEqual({ key: 'notes', tells: "'notes'" })
+  for (const session of ['gate', 'unknown', null]) expect(tellerSeat(todos, session)).toBeNull()
+  // Each seat's nod tell reaches it back.
+  for (const [session, args] of [
+    ['review', ['review']],
+    ['t5', ['t5', '--role', 'helper', '--project', 'p1']],
+    ['north', ['north']],
+    ['notes', ['notes']],
+  ] as const) {
+    expect(toldHelper(todos, [...args, 'hi'])?.name).toBe(session)
+  }
+})
+
 test('nod tell takes a helper by its name, or as nod open takes it when the name reads as a task, which stays a task', () => {
   const todos = new Todos(new Ledger(tmp.make('nod-tell-helper-')))
   const release = todos.addProject({ title: 'Release', outcome: null }, 'human')
@@ -323,9 +385,14 @@ test('nod tell takes a helper by its name, or as nod open takes it when the name
     projectId: 2,
     at: 1,
   })
-  // Any other name, an orchestrator's too, is no helper.
-  for (const name of ['north', 'nobody', 'review']) {
-    expect(() => toldHelper(todos, [name, 'hi'])).toThrow(`no task or helper named ${name}`)
+  // An orchestrator nod tell takes by its name alone, with no project; nod peek does not.
+  expect(toldHelper(todos, ['north', 'hi'])).toEqual({ name: 'north', projectId: null, at: 1 })
+  expect(() => toldHelper(todos, ['north'], 'nod peek')).toThrow('no task or helper named north')
+  // Any other name is no helper or orchestrator.
+  for (const name of ['nobody', 'review']) {
+    expect(() => toldHelper(todos, [name, 'hi'])).toThrow(
+      `no task, helper or orchestrator named ${name}: nod tell takes n<n>, t<n>, r<n>, p<n>, a helper's or an orchestrator's name`,
+    )
   }
 })
 

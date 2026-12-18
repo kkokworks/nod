@@ -16,7 +16,9 @@ import {
   onInbox,
   rowSessions,
   sendNotices,
+  TELL_LIMIT,
   tellProject,
+  tellsRefusal,
   unheardWork,
 } from './inbox'
 import { Ledger, type NewTask } from './ledger'
@@ -943,6 +945,235 @@ test("nod tell <helper> sends a person's words into the helper's latest session 
   expect(ledger.unsentNotices()).toEqual([])
 })
 
+test("nod tell <orchestrator> sends into the latest session of the name, an orchestrator's or its helper's, keeps what comes while it is off for its next session, and says how to answer each seat that told", async () => {
+  const { ledger, todos, p, sent, send } = setup()
+  todos.addSession({ role: 'orchestrator', name: 'north' }, A, '/work/north')
+  todos.setSocket(A, '/socks/a')
+  todos.addSession(p.id, B, '/work/release')
+  todos.setSocket(B, '/socks/b')
+  const where = (): string[][] =>
+    sent.splice(0).map((s) => [s.socket, s.session_id, s.message.content])
+  const fromP1 = { key: 'p1', tells: 'p1' }
+  const fromNorth = { key: 'north', tells: "'north'" }
+
+  // The project's session to the orchestrator: words for no project, and how to answer them.
+  expect(await tellProject(ledger, null, 'Done', 'claude:bbbb2222', send, 'north', fromP1)).toBe(
+    true,
+  )
+  expect(where()).toEqual([
+    ['/socks/a', A, 'nod: a notice\n\nnod tell from p1 (reply: nod tell p1 <message...>):\nDone'],
+  ])
+  // And back, into the project's session, as nod tell p<n> goes.
+  expect(await tellProject(ledger, p.id, 'Ship it', 'claude:aaaa1111', send, null, fromNorth)).toBe(
+    true,
+  )
+  expect(where()).toEqual([
+    [
+      '/socks/b',
+      B,
+      "nod, project p1 Release: a notice\n\nnod tell from north (reply: nod tell 'north' <message...>):\nShip it",
+    ],
+  ])
+  expect(ledger.tellsSince('').map((n) => [n.toldBy, n.projectId, n.helper])).toEqual([
+    ['p1', null, 'north'],
+    ['north', p.id, null],
+  ])
+
+  // Off, it waits for the name, and its next session hears it as it starts (nod open, a claim).
+  todos.setSocket(A, null)
+  expect(await tellProject(ledger, null, 'Later', 'human', send, 'north')).toBe(false)
+  expect(where()).toEqual([])
+  const recorded = localTime(new Date(todos.session(A)?.createdAt ?? ''))
+  expect(notSentLine(todos, null, 'north')).toBe(
+    `not sent yet: north's session is ${A} (recorded ${recorded}), which takes no messages now; it goes once north has a session taking messages: nod open 'north' --role orchestrator opens that one again, or nod session claim 'north' --role orchestrator, run in the terminal meant for north, makes the conversation there north's session`,
+  )
+  todos.addSession({ role: 'orchestrator', name: 'north' }, C, '/work/north')
+  await onInbox(ledger, { session_id: C, hook_event_name: 'SessionStart' }, '/socks/c', send)
+  expect(where()).toEqual([['/socks/c', C, 'nod: a notice\n\nnod tell from human:\nLater']])
+
+  // An orchestrator's helper, by its name, the same way.
+  todos.addSession({ role: 'helper', name: 'notes', orchestrator: 'north' }, D, '/work/notes')
+  todos.setSocket(D, '/socks/d')
+  expect(await tellProject(ledger, null, 'Sort them', 'human', send, 'notes')).toBe(true)
+  expect(where()).toEqual([['/socks/d', D, 'nod: a notice\n\nnod tell from human:\nSort them']])
+  expect(ledger.unsentNotices()).toEqual([])
+})
+
+test('two seats that told each other TELL_LIMIT times within its time are refused the next, either way, and nothing is kept', async () => {
+  const { ledger, todos, p, sent, send } = setup()
+  todos.addSession({ role: 'orchestrator', name: 'north' }, A, '/work/north')
+  todos.setSocket(A, '/socks/a')
+  todos.addSession(p.id, B, '/work/release')
+  todos.setSocket(B, '/socks/b')
+  const fromP1 = { key: 'p1', tells: 'p1' }
+  const fromNorth = { key: 'north', tells: "'north'" }
+  for (let i = 0; i < TELL_LIMIT.count; i++) {
+    if (i % 2 === 0) await tellProject(ledger, null, `${i}`, 'claude', send, 'north', fromP1)
+    else await tellProject(ledger, p.id, `${i}`, 'claude', send, null, fromNorth)
+  }
+  expect(sent).toHaveLength(TELL_LIMIT.count)
+  await expect(tellProject(ledger, null, 'again', 'claude', send, 'north', fromP1)).rejects.toThrow(
+    `p1 and north told each other ${TELL_LIMIT.count} times in the last 10 minutes`,
+  )
+  await expect(tellProject(ledger, p.id, 'again', 'claude', send, null, fromNorth)).rejects.toThrow(
+    `north and p1 told each other ${TELL_LIMIT.count} times in the last 10 minutes`,
+  )
+  expect(sent).toHaveLength(TELL_LIMIT.count)
+  expect(ledger.tellsSince('')).toHaveLength(TELL_LIMIT.count)
+  // Another pair, and a shell, are not held to it.
+  expect(await tellProject(ledger, p.id, 'mine', 'human', send)).toBe(true)
+  const fromP2 = { key: 'p2', tells: 'p2' }
+  expect(await tellProject(ledger, null, 'p2 here', 'claude', send, 'north', fromP2)).toBe(true)
+})
+
+inboxTest(
+  "a project's session and an orchestrator tell each other by nod tell, each answering by the line it heard; what the closed orchestrator missed comes as it starts again; and nod refuses the tell past the limit",
+  async () => {
+    const { home, ledger, todos, p } = setup()
+    const dir = tmp.make('nod-inbox-sock-', socketsParent())
+    const [northSocket, releaseSocket] = [join(dir, 'n'), join(dir, 'r')]
+    todos.addSession({ role: 'orchestrator', name: 'north' }, A, '/work/north')
+    todos.addSession(p.id, B, '/work/release')
+    todos.setProject(p.id, { orchestrator: 'north' }, 'human')
+    const {
+      CLAUDECODE: _,
+      CLAUDE_CODE_SESSION_ID: __,
+      NOD_TASK: ___,
+      NOD_ACTOR: ____,
+      CLAUDE_CODE_MESSAGING_SOCKET: _____,
+      ...shell
+    } = process.env
+    // Not spawnSync: the socket servers answer in this process meanwhile.
+    const run = async (args: string[], env: Record<string, string>, input?: string) => {
+      const proc = Bun.spawn(['bun', cli, ...args], {
+        env: { ...shell, NOD_HOME: home, ...env },
+        stdin: input === undefined ? 'ignore' : new Blob([input]),
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      const [code, out, err] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      return { code, out, err }
+    }
+    const inSession = (session: string, socket: string) => ({
+      CLAUDECODE: '1',
+      CLAUDE_CODE_SESSION_ID: session,
+      CLAUDE_CODE_MESSAGING_SOCKET: socket,
+    })
+    // The orchestrator's session running now: A, then C, nod open's next of the name.
+    let northKey = A
+    const north = (...args: string[]) => run(args, inSession(northKey, northSocket))
+    const release = (...args: string[]) => run(args, inSession(B, releaseSocket))
+    const content = (line: unknown) => (line as Said).message.content
+    // What the SessionStart and SessionEnd hooks nod open gives a session run.
+    const hook = (session: string, event: string, socket: string) =>
+      run(
+        ['hook', 'inbox'],
+        { CLAUDE_CODE_MESSAGING_SOCKET: socket },
+        JSON.stringify({ session_id: session, hook_event_name: event }),
+      )
+    const [n, r] = await Promise.all([inboxServer(northSocket), inboxServer(releaseSocket)])
+    try {
+      // The orchestrator says its socket as it starts; the project's session, at its nod command.
+      expect(await hook(A, 'SessionStart', northSocket)).toMatchObject({ code: 0, out: '' })
+      expect(await release('tell', 'north', 'Release is out')).toMatchObject({
+        code: 0,
+        out: 'sent\n',
+        err: '',
+      })
+      await n.received(1)
+      expect(n.lines).toMatchObject([{ type: 'user', session_id: A }])
+      expect(content(n.lines[0])).toBe(
+        'nod: a notice\n\nnod tell from p1 (reply: nod tell p1 <message...>):\nRelease is out',
+      )
+      // The orchestrator answers by the nod tell that line names.
+      expect(await north('tell', 'p1', 'Tag', 'it')).toMatchObject({ code: 0, out: 'sent\n' })
+      await r.received(1)
+      expect(r.lines).toMatchObject([{ type: 'user', session_id: B }])
+      expect(content(r.lines[0])).toBe(
+        "nod, project p1 Release: a notice\n\nnod tell from north (reply: nod tell 'north' <message...>):\nTag it",
+      )
+
+      // Closed (its SessionEnd hook), the orchestrator misses nothing: its next session hears it.
+      expect(await hook(A, 'SessionEnd', northSocket)).toMatchObject({ code: 0, out: '' })
+      const kept = await release('tell', 'north', 'Tagged')
+      expect(kept).toMatchObject({ code: 0, err: '' })
+      expect(kept.out).toStartWith(`not sent yet: north's session is ${A} (`)
+      expect(kept.out).toContain("nod open 'north' --role orchestrator opens that one again")
+      todos.addSession({ role: 'orchestrator', name: 'north' }, C, '/work/north')
+      northKey = C
+      expect(await hook(C, 'SessionStart', northSocket)).toMatchObject({ code: 0, out: '' })
+      await n.received(2)
+      expect(n.lines[1]).toMatchObject({ session_id: C })
+      expect(content(n.lines[1])).toBe(
+        'nod: a notice\n\nnod tell from p1 (reply: nod tell p1 <message...>):\nTagged',
+      )
+      expect(ledger.unsentNotices()).toEqual([])
+
+      // Three went between the two; the tenth goes, the eleventh is refused and kept nowhere.
+      for (let i = 3; i < TELL_LIMIT.count; i++) {
+        const told = i % 2 === 0 ? north('tell', 'p1', `${i}`) : release('tell', 'north', `${i}`)
+        expect(await told).toMatchObject({ code: 0, out: 'sent\n' })
+      }
+      const refused = await north('tell', 'p1', 'once more')
+      expect(refused.code).not.toBe(0)
+      expect(refused.err).toContain(
+        `north and p1 told each other ${TELL_LIMIT.count} times in the last 10 minutes, as many as nod lets two sessions, so nothing was sent or kept`,
+      )
+      expect(ledger.tellsSince('')).toHaveLength(TELL_LIMIT.count)
+      // A shell is held to none.
+      const person = await run(['tell', 'p1', 'From me'], { NOD_ACTOR: 'human' })
+      expect(person).toMatchObject({ code: 0, out: 'sent\n' })
+      // nod answers none itself: each read only what was told it, the person's words too.
+      await Promise.all([n.received(6), r.received(5)])
+      expect([n.lines.length, r.lines.length]).toEqual([6, 5])
+      expect(content(r.lines[4])).toBe(
+        'nod, project p1 Release: a notice\n\nnod tell from human:\nFrom me',
+      )
+    } finally {
+      await Promise.all([n.close(), r.close()])
+    }
+  },
+  30_000,
+)
+
+test('tellsRefusal counts the tells between two seats, either way, within TELL_LIMIT.ms, and says when the next may go', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z')
+  const at = (minutesAgo: number): string => new Date(now - minutesAgo * 60_000).toISOString()
+  const tells = (n: number, from: string, to: string, minutesAgo: number) =>
+    Array.from({ length: n }, () => ({ from, to, at: at(minutesAgo) }))
+  expect(TELL_LIMIT).toEqual({ count: 10, ms: 600_000 })
+  expect(tellsRefusal([], 'p1', 'north', now)).toBeNull()
+  expect(tellsRefusal(tells(9, 'p1', 'north', 1), 'p1', 'north', now)).toBeNull()
+  // Either way counts.
+  const both = [...tells(5, 'p1', 'north', 9), ...tells(5, 'north', 'p1', 1)]
+  expect(tellsRefusal(both, 'p1', 'north', now)).toBe(
+    'p1 and north told each other 10 times in the last 10 minutes, as many as nod lets two sessions, so nothing was sent or kept: tell only what there is to say, ask or report, never just that it was received or read; what cannot wait goes to the person. nod tell between the two goes again in 1 minute',
+  )
+  expect(tellsRefusal(both, 'north', 'p1', now)).toStartWith('north and p1 told each other 10')
+  // The next goes once the oldest of those that fill the count is out of the time.
+  const spread = [...tells(1, 'p1', 'north', 9), ...tells(10, 'north', 'p1', 3)]
+  const refused = tellsRefusal(spread, 'p1', 'north', now)
+  expect(refused).toContain('told each other 11 times in the last 10 minutes')
+  expect(refused).toEndWith('goes again in 7 minutes')
+  // Another pair, a third seat, and what is out of the time do not count.
+  const others = [
+    ...tells(9, 'p1', 'north', 1),
+    ...tells(5, 'p2', 'north', 1),
+    ...tells(5, 'p1', 'south', 1),
+    ...tells(5, 'north', 'p1', 10),
+    ...tells(5, 'north', 'p1', 11),
+  ]
+  expect(tellsRefusal(others, 'p1', 'north', now)).toBeNull()
+  // A name that would break a terminal shows clean.
+  expect(tellsRefusal(tells(10, 'ev\x1bil', 'p1', 0), 'ev\x1bil', 'p1', now)).toStartWith(
+    'ev il and p1',
+  )
+})
+
 inboxTest(
   "a conversation the project's terminal runs since nod open's (a /clear, a claude of its own) hears what waited once it claims the project, and what is told after",
   async () => {
@@ -1034,8 +1265,9 @@ test('nod tell p<n> from an orchestrator is refused for a project another has, a
   expect(ledger.unsentNotices()).toEqual([])
 
   expect(tell(A)).toMatchObject({ code: 0, out: expect.stringContaining('not sent yet') })
+  // From a seat nod tell reaches, the words say how to answer it.
   expect(ledger.unsentNotices().map((n) => n.note)).toEqual([
-    `nod tell from claude:${A.slice(0, 8)}:\nHello`,
+    "nod tell from north (reply: nod tell 'north' <message...>):\nHello",
   ])
 }, 15_000)
 
@@ -2455,6 +2687,23 @@ test.each(COPIES)(
     expect(sent.map((s) => [s.socket, s.session_id])).toEqual([
       [socket, B],
       ['/socks/d', D],
+    ])
+  },
+)
+
+test.each(COPIES)(
+  'words told to a closed orchestrator go to the copy that goes on in its place under a new ID, as an account switch makes it (%s)',
+  async (_, copy) => {
+    const { home, ledger, todos, sent, send } = setup()
+    todos.addSession({ role: 'orchestrator', name: 'north' }, A, '/work/north')
+    expect(await tellProject(ledger, null, 'Done', 'human', send, 'north')).toBe(false)
+    const transcript_path = join(home, `${B}.jsonl`)
+    writeFileSync(transcript_path, copy([A], B))
+    const event = { session_id: B, hook_event_name: 'SessionStart', transcript_path }
+    await onInbox(ledger, event, '/socks/b', send)
+    expect(todos.latestNamed('north')).toMatchObject({ sessionKey: B, role: 'orchestrator' })
+    expect(sent.map((s) => [s.socket, s.session_id, s.message.content])).toEqual([
+      ['/socks/b', B, 'nod: a notice\n\nnod tell from human:\nDone'],
     ])
   },
 )

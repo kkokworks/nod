@@ -6,6 +6,7 @@ import { message, unbroken } from './proc'
 import { jsonOrNull } from './report'
 import { running, type Screen } from './screens'
 import { DECIDE_TOOL } from './settings'
+import { quote } from './tmux'
 import {
   CLOSED_PROJECT,
   type Hearer,
@@ -350,37 +351,94 @@ export function unheardWork(
 
 // `nod tell p<n>`: a person's words for the project's session, by the same way; `nod tell <helper>`:
 // for the project's helper of that name (`helper`), by the socket nod knows of its latest session,
-// whatever name Claude Code shows for it (a session that claimed it keeps the one it had). Returns
-// whether they went now; else they wait for that session as a notice does (Todos.listener). A
-// finished project whose session is off keeps none: nobody may open that session again.
+// whatever name Claude Code shows for it (a session that claimed it keeps the one it had); with no
+// project (`projectId` null), `nod tell <orchestrator>`: for the latest session of the name
+// `helper`, an orchestrator or its helper, the same way. Returns whether they went now; else they
+// wait for that session as a notice does (Todos.listener). A finished project whose session is off
+// keeps none: nobody may open that session again. Words a seat tells (`from`, tellerSeat in
+// todo-cli.ts) say how to answer it, and are refused once that seat and the one told told each
+// other too often (tellsRefusal); a shell's and any other session's say who told (`actor`) alone.
 // ponytail: inside Claude Code's sandbox a socket file a crash left behind still counts as on
 // (ended), so words told from there wait; notSentLine says they were not sent.
+// ponytail: two tells at once may both pass the count; the limit is a guard, not a lock.
 export async function tellProject(
   ledger: Ledger,
-  projectId: number,
+  projectId: number | null,
   text: string,
   actor: string,
   send = sendLine,
   helper: string | null = null,
+  from: Teller | null = null,
 ): Promise<boolean> {
   const todos = new Todos(ledger)
-  const { status } = todos.project(projectId)
-  if (helper !== null && todos.helperNamed(helper, projectId) === null) {
+  const status = projectId === null ? null : todos.project(projectId).status
+  if (projectId !== null && helper !== null && todos.helperNamed(helper, projectId) === null) {
     throw noHelper(projectId, helper)
   }
   const unheard = (): boolean =>
-    CLOSED_PROJECT.includes(status) && !takesMessages(todos.listener(projectId, null, helper))
+    status !== null &&
+    CLOSED_PROJECT.includes(status) &&
+    !takesMessages(todos.listener(projectId, null, helper))
   const whose = helper === null ? 'its session' : `its helper ${clean(helper)}`
   const refused = `p${projectId} is ${status} and ${whose} takes no messages now, so this may never be heard; nothing was sent or kept: tell the project it is for now, or put it in as a todo (nod in <what...>)`
   if (unheard()) throw new Error(refused)
-  // For a helper it says so, as the project's session hears it once the name is no helper of it.
-  const to = helper === null ? '' : ` for helper ${clean(helper)}`
-  const note = `nod tell from ${actor}${to}:\n${text}`
-  const id = ledger.addNotice({ projectId, helper, event: 'tell', note })
+  if (from !== null) {
+    const now = Date.now()
+    const told = ledger.tellsSince(new Date(now - TELL_LIMIT.ms).toISOString()).map((n) => ({
+      from: n.toldBy ?? '',
+      to: toldSeat(n.projectId, n.helper),
+      at: n.createdAt,
+    }))
+    const refusal = tellsRefusal(told, from.key, toldSeat(projectId, helper), now)
+    if (refusal !== null) throw new Error(refusal)
+  }
+  const by =
+    from === null ? actor : `${clean(from.key)} (reply: nod tell ${from.tells} <message...>)`
+  // For a project's helper it says so, as the project's session hears it once the name is no helper
+  // of it.
+  const to = helper === null || projectId === null ? '' : ` for helper ${clean(helper)}`
+  const note = `nod tell from ${by}${to}:\n${text}`
+  const id = ledger.addNotice({ projectId, helper, event: 'tell', note, toldBy: from?.key ?? null })
   await sendNotices(ledger, send)
   // Its socket was there, but the send found nobody: what did not go is closed as sent to none.
   if (unheard() && ledger.claimNotices([id], null).ids.length > 0) throw new Error(refused)
   return ledger.notice(id).sentAt !== null
+}
+
+// The seat a Claude session tells from (tellerSeat in todo-cli.ts): `key`, what nod counts its tells
+// by (p<n>, or the name of a helper or an orchestrator, which checkName keeps one seat's), and
+// `tells`, the nod tell that reaches it.
+export type Teller = { key: string; tells: string }
+
+// The seat words for a project (`projectId`), its helper or an orchestrator (`helper`) are told to,
+// as Teller.key names a seat.
+const toldSeat = (projectId: number | null, helper: string | null): string =>
+  helper ?? `p${projectId}`
+
+// How many times two seats may tell each other, either way, within `ms`, before nod refuses the
+// next: two sessions that answer each tell with one would go on forever. nod answers none itself.
+export const TELL_LIMIT = { count: 10, ms: 10 * 60_000 }
+
+// Why nod refuses words from the seat `from` to the seat `to` at `now` (ms), by the words seats told
+// (`told`, each by its seats and its ISO time): TELL_LIMIT.count between the two, either way, within
+// TELL_LIMIT.ms; null when they go. It says when the next may go: once the oldest of those that
+// fill the count is out of the time.
+export function tellsRefusal(
+  told: { from: string; to: string; at: string }[],
+  from: string,
+  to: string,
+  now: number,
+): string | null {
+  const times = told
+    .filter((t) => (t.from === from && t.to === to) || (t.from === to && t.to === from))
+    .map((t) => Date.parse(t.at))
+    .filter((at) => at > now - TELL_LIMIT.ms)
+    .sort((a, b) => a - b)
+  if (times.length < TELL_LIMIT.count) return null
+  const lifts = (times[times.length - TELL_LIMIT.count] ?? now) + TELL_LIMIT.ms
+  const minutes = Math.ceil((lifts - now) / 60_000)
+  const window = TELL_LIMIT.ms / 60_000
+  return `${clean(from)} and ${clean(to)} told each other ${times.length} times in the last ${window} minutes, as many as nod lets two sessions, so nothing was sent or kept: tell only what there is to say, ask or report, never just that it was received or read; what cannot wait goes to the person. nod tell between the two goes again in ${minutes} minute${minutes === 1 ? '' : 's'}`
 }
 
 // What `nod tell p<n>` says of words that wait: the session they wait for, by its ID and when nod
@@ -393,15 +451,32 @@ export async function tellProject(
 // not know may run under it (a /clear), and whoever told can reach that meanwhile. It proves
 // nothing: one that claimed keeps the name Claude Code gave it, and another project may have the
 // title. Of words for the project's helper `helper`, the same of its latest session, which nod open
-// and claim reach by helperOpens, but no name to look for: nod tell is its way (nod's skill).
-export function notSentLine(todos: Todos, projectId: number, helper: string | null = null): string {
-  const helps = helper === null ? null : todos.helperNamed(helper, projectId)
-  const p = helps === null ? `p${projectId}` : clean(helps.name)
-  const opens = helps === null ? p : helperOpens(helps.name, projectId)
-  const latest = helps ?? todos.latestSession(projectId)
+// and claim reach by helperOpens, but no name to look for: nod tell is its way (nod's skill); with
+// no project (`projectId` null), the same of the latest session of the name `helper`, an
+// orchestrator's (by its name and role) or its helper's.
+export function notSentLine(
+  todos: Todos,
+  projectId: number | null,
+  helper: string | null = null,
+): string {
+  const named =
+    helper === null
+      ? null
+      : projectId === null
+        ? todos.latestNamed(helper)
+        : todos.helperNamed(helper, projectId)
+  const helps = named === null ? null : todos.helps(named.id)
+  const p = named === null ? `p${projectId}` : clean(named.name)
+  const opens =
+    named === null
+      ? p
+      : helps === null
+        ? `${clean(quote(named.name))} --role ${named.role}`
+        : helperOpens(named.name, helps)
+  const latest = named ?? (projectId === null ? null : todos.latestSession(projectId))
   const claim = `or nod session claim ${opens}, run in the terminal meant for ${p}, makes the conversation there ${p}'s session`
   const hint =
-    helps === null
+    named === null && projectId !== null
       ? `; a session ListAgents shows on as "${clean(sessionTitle(todos.project(projectId)))}" may be that conversation: the name is only a hint, and SendMessage reaches it, but nod's notices still do not`
       : ''
   if (latest === null) {
@@ -459,7 +534,7 @@ export async function sendNotices(
       notice.event === 'decision' &&
       notice.decisionId !== null &&
       ledger.decision(notice.decisionId).answer !== null
-    if (answered || (projectId === null && todos.hearer(null, task) === null)) {
+    if (answered || (projectId === null && todos.hearer(null, task, notice.helper) === null)) {
       ledger.claimNotices([notice.id], null)
     } else waiting.push({ notice, projectId, task })
   }
@@ -534,11 +609,17 @@ function ended(socket: string, env: Record<string, string | undefined>): boolean
   }
 }
 
-// One message for a session: which project, or none, then each notice.
+// One message for a session: which project, or none (tasks in no project, or only words told to
+// an orchestrator or its helper), then each notice.
 function noticesText(ledger: Ledger, project: Project | null, notices: Notice[]): string {
   const count = notices.length === 1 ? 'a notice' : `${notices.length} notices, oldest first`
-  const whose = project === null ? 'tasks in no project' : `project p${project.id} ${project.title}`
-  const head = `nod, ${whose}: ${count}`
+  const whose =
+    project !== null
+      ? `, project p${project.id} ${project.title}`
+      : notices.some((n) => n.taskId !== null)
+        ? ', tasks in no project'
+        : ''
+  const head = `nod${whose}: ${count}`
   return [head, ...notices.map((n) => noticeText(ledger, n))].join('\n\n')
 }
 

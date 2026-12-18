@@ -1280,12 +1280,15 @@ export class Todos {
   // the orchestrator's name, running or not. None for work in no project anyone else added (a
   // shell, a relay, any other session): no session that does not know the work hears of it, to
   // answer its decisions. Words for a helper (`helper`, nod tell <helper>) wait for it, on or off,
-  // while it is the project's; once it is not, the project's session hears them.
+  // while it is the project's; once it is not, the project's session hears them. Words for an
+  // orchestrator or its helper (no project, `helper` its name, nod tell <orchestrator>) wait for the
+  // latest session of that name, on or off.
   listener(
     projectId: number | null,
     task: Task | null,
     helper: string | null = null,
   ): Session | null {
+    if (projectId === null && task === null && helper !== null) return this.latestNamed(helper)
     if (projectId !== null) {
       const told = helper === null ? null : this.helperNamed(helper, projectId)
       if (told !== null) return told

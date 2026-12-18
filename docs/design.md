@@ -3299,6 +3299,19 @@ nod 는 공개 오픈소스인데 보드의 글은 한국어로만 박혀 있었
   - 오케스트레이터·릴레이는 `nod tell <이름>` 으로 받지 않습니다. 프로젝트가 없어 지금 알림이 가는 길(`listener`)이 없습니다.
 - **시험.** `src/inbox.test.ts`: 켜진 보조에게 바로 가고 프로젝트 세션에는 가지 않는지, 꺼지면 기다리다 켜질 때 가는지, `not sent yet` 줄, 그 이름이 다른 프로젝트로 가면 프로젝트 세션이 받는지, 없는 보조의 거절. `src/todo-cli.test.ts`: 이름 읽기(작업으로 읽히는 이름, `nod open` 꼴, 거절). `src/cli.test.ts`: 보조 claim 의 출력 줄, 셸의 `nod tell <보조>` 가 장부에 남는지, 없는 이름, 담당이 다른 오케스트레이터의 거절.
 
+## 오케스트레이터와 프로젝트 세션이 nod tell 로 주고받기 (2026-12-18)
+
+`nod tell` 은 작업·프로젝트 세션·프로젝트 보조만 받아, 프로젝트 세션이 일을 끝내고 오케스트레이터에 알릴 때는 `SendMessage` 를 썼습니다. `SendMessage` 는 이름으로 찾아, `nod tell <오케스트레이터>` 는 «no task or helper named …» 로 거절되고, 오케스트레이터 이름을 바꾼 뒤 옛 이름으로 보낸 말과 계정 전환으로 갈라져 표시 이름이 바뀐 세션에 보낸 말은 닿지 않았습니다. 받은 줄도 `nod tell from claude:<세션 ID 앞부분>` 이라 어느 nod 명령으로 답할지 몰랐습니다.
+
+- **정한 것.**
+  - `nod tell <이름>` 이 오케스트레이터와 오케스트레이터의 보조도 받습니다(`toldHelper` 가 프로젝트 없이 이름만 돌려줌). 알림은 프로젝트 없이 `notices.helper` 에 그 이름을 적고, `Todos.listener` 가 그 이름의 최신 세션(`latestNamed`)을 고릅니다. 프로젝트 보조와 같은 칸·같은 길이라, 켜져 있으면 바로, 꺼져 있으면 장부에 남았다가 그 세션이 메시지를 받게 될 때(`nod open` 의 SessionStart 훅, `nod session claim`, 계정 전환 뒤 `adoptCopy`) `sendNotices` 가 보냅니다. `notices.session_id` 는 보낸 뒤 «받은 세션 행»을 적는 칸이라(`claimNotices`) 받을 곳으로 쓰지 않았습니다. 세션 행으로 잡으면 `nod open` 이 새로 연 같은 이름의 세션이 받지 못합니다.
+  - 받는 줄에 답할 주소를 적습니다. 보낸 세션이 장부의 자리(프로젝트 세션 `p<n>`, 프로젝트 보조, 오케스트레이터, 오케스트레이터 보조, `tellerSeat`)면 `nod tell from p10 (reply: nod tell p10 <message...>):`, 아니면(셸, 릴레이, 장부에 없는 세션) 전처럼 actor 입니다. 작업으로 읽히는 이름의 오케스트레이터·그 보조는 `nod tell` 이 작업으로 읽어 닿지 않으므로 주소를 적지 않습니다.
+  - 무한히 주고받지 않게: nod 는 받은 말에 답하지 않고(그대로), 스킬에 할 말·물음·결과가 있을 때만 답하고 받았다는 답만 보내지 않는다고 적었습니다. 안전장치로 같은 두 자리 사이(방향 무관) tell 이 10분에 10번이면 다음을 거절하고 까닭과 다시 보낼 수 있는 때를 출력합니다(`TELL_LIMIT`, 판정은 순수 함수 `tellsRefusal`). 셀 자리를 알도록 장부(v47)에 `notices.told_by`(보낸 자리)를 더했습니다. 받는 자리는 알림의 `helper ?? p<project_id>` 입니다. 셸과 장부에 없는 세션의 말은 세지 않습니다(`nod tell` 로 답을 받을 수 없음). 꺼진 세션에 남긴 말도 보낸 때로 셉니다.
+  - 거절: `checkTell` 은 그대로이고, 거꾸로 프로젝트 세션과 그 보조가 담당이 아닌 오케스트레이터(나 그 보조)에 보내는 것을 `checkTellNamed` 가 거절합니다. 담당이 없는 프로젝트는 어느 오케스트레이터에든 보냅니다.
+- **하지 않은 것.** 받은 말을 다른 세션으로 넘기는 규칙, `nod peek <오케스트레이터>`, 작업처럼 읽히는 오케스트레이터 이름을 `nod open` 꼴로 받는 것, 두 tell 이 동시에 셀 때의 잠금(둘 다 통과할 수 있음).
+- **시험.** `src/inbox.test.ts`: `tellsRefusal`(방향 무관, 다른 짝·10분 밖 제외, 다시 보낼 때), 오케스트레이터·그 보조로 가는 길과 꺼진 동안 남았다가 새 세션이 받는 것, 한도에서 양쪽 거절과 남기지 않음, 시험용 소켓 서버 둘로 CLI 의 왕복·SessionEnd 뒤 다음 세션 받기·11번째 거절. `src/todo-cli.test.ts`: `tellerSeat`, `checkTellNamed`, 이름 풀이. `src/cli.test.ts`: 셸이 오케스트레이터 보조에 보낸 말이 남는지.
+- **실측(2026-12-18, 격리한 `NOD_HOME`, 시험용 Unix 소켓 두 개).** `nod session claim` 으로 오케스트레이터 north 와 p1 세션을 두고 `nod project set p1 --orchestrator north`. p1 → `nod tell north` 는 `sent`, north 소켓이 `nod tell from p1 (reply: nod tell p1 <message...>):` 를 받음. north → `nod tell p1` 도 `sent`, `reply: nod tell 'north'`. north 의 SessionEnd 훅 뒤 p1 → north 는 `not sent yet: north's session is <ID> …`, 새 세션이 `nod session claim north --role orchestrator` 하자 그 소켓으로 들어감. 담당이 아닌 south 로는 거절. 둘 사이 10번째까지 `sent`, 11번째 거절(`… goes again in 10 minutes`), 셸의 `nod tell p1` 은 그 뒤에도 `sent`. 두 소켓이 받은 줄은 보낸 말 수와 같음(north 6, p1 5).
+
 ## 입력창에서 쉬는 워커의 열린 차례 (2026-11-23)
 
 작업 셋이 나흘째 running 이었고, 워커 칸은 빈 입력창이었습니다. 결정도 알림도 없었습니다. 셋 다 백그라운드 서브 에이전트(리뷰)를 기다리다 그 보고가 온 순간 멈췄습니다.
