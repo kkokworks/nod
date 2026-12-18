@@ -94,6 +94,7 @@ import { CLI, setupClaude, setupDrift } from './settings'
 import { quote, type Terminals, Tmux } from './tmux'
 import {
   actorFromEnv,
+  boardLine,
   capture,
   checkTell,
   DESCRIBES,
@@ -322,6 +323,17 @@ const USAGE = `usage:
                                    next open on (a resumed conversation may keep what it first
                                    heard until it compacts; --new opens one that has it); nod
                                    pushes nothing into a session of it already running
+  nod board [<session>]            the session that shows the board, the ledger in a pane beside
+                                   the chat (mods/nod-board), which nod open gives each session
+                                   it opens: with none picked, each orchestrator's. <session>
+                                   picks one in its place: a project (p<n>), whose sessions show
+                                   it, or the name of an orchestrator, a helper or a relay; ''
+                                   picks none again. Within 10 s the session picked opens its
+                                   pane and the one that showed it closes its own, no reopening.
+                                   /nod-board in a session picks that one and opens its pane.
+                                   From any session the board shows the same orchestrator: the
+                                   session's own, the one a helper helps, or the one in charge
+                                   of a project; with none (a relay, say), no orchestrator row
   nod hand <task> [<helper>]       hand a task in a project to the project's helper of that name,
                                    or with none back to the project's session; a task in no
                                    project, of an orchestrator's work, to that orchestrator's
@@ -728,6 +740,10 @@ switch (command) {
     break
   case 'open':
     await open(rest)
+    break
+  case 'board':
+    if (rest.length > 1) throw new Error(USAGE)
+    console.log(boardLine(new Todos(ledger), rest[0]))
     break
   case 'peek':
     await peek(rest)

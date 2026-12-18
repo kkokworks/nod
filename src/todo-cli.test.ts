@@ -7,6 +7,7 @@ import { Ledger } from './ledger'
 import { BOARD, openBoard, openMcp, openSettings } from './settings'
 import {
   actorFromEnv,
+  boardLine,
   checkTell,
   helperTells,
   openSession,
@@ -603,10 +604,13 @@ test('nod open resumes the latest session where it was opened, or starts one: wi
   const told = (session: string) => [
     '--append-system-prompt',
     `nod open opened this session for project p${p.id} Release: nod add here puts work in that project, and the project's tasks and decisions are this session's.`,
-    // Its hooks tell nod where it takes the project's notices, and nod's MCP server is for it.
+    // Its hooks tell nod where it takes the project's notices, and nod's MCP server is for it, and
+    // it has the board, which shows where nod board says.
     '--settings',
     openSettings(),
     ...openMcp(session),
+    '--plugin-dir',
+    BOARD,
   ]
 
   const first = open(false, here)
@@ -713,14 +717,15 @@ for (const role of OPEN_ROLES) {
       openSession(todos, 'north', fresh, cwd, config, r)
     const key = (): string => todos.latestNamed('north')?.sessionKey ?? ''
     // A relay hears of no decision and asks the person nothing, so it gets no MCP server of nod's
-    // and no hook on its question dialogs. An orchestrator alone gets the ledger's pane.
+    // and no hook on its question dialogs. Every role gets the board, which shows where nod board says.
     const told = (session: string) => [
       '--append-system-prompt',
       expect.stringContaining(`nod open opened this session as the ${role} north: `),
       '--settings',
       openSettings(role === 'relay'),
       ...(role === 'relay' ? [] : openMcp(session)),
-      ...(role === 'orchestrator' ? ['--plugin-dir', BOARD] : []),
+      '--plugin-dir',
+      BOARD,
     ]
     // An orchestrator says its name, whose helpers nod open opens beside it.
     const leads = role === 'orchestrator' ? { orchestrator: 'north' } : {}
@@ -792,6 +797,8 @@ test("nod open <name> --role helper --project opens a project's helper beside it
     '--settings',
     openSettings(),
     ...openMcp(session),
+    '--plugin-dir',
+    BOARD,
   ]
 
   expect(() => open('review', false, here, 'helper')).toThrow(
@@ -925,25 +932,54 @@ test("nod open tells a helper's Claude what it is for, opened anew or resumed: t
   expect(told(docs)).not.toContain('The work this helper takes on')
 })
 
-test("nod open gives the ledger's pane, the mod in the folder nod runs from, to an orchestrator session alone, and none while that folder is not there", () => {
+test('nod open gives the board, the mod in the folder nod runs from, to every session it opens, and none while that folder is not there', () => {
   const { todos, config, here, keep, said } = opener()
   const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
   const boards = (argv: string[]): string[] =>
     argv.flatMap((arg, i) => (argv[i - 1] === '--plugin-dir' ? [arg] : []))
-  const open = (ref: string, role?: NamedRole, project?: string) =>
-    boards(openSession(todos, ref, false, here, config, role, project).argv)
+  const open = (ref: string, role?: NamedRole, project?: string, orchestrator?: string) =>
+    boards(
+      openSession(todos, ref, false, here, config, role, project, undefined, orchestrator).argv,
+    )
 
   expect(BOARD).toBe(resolve(import.meta.dir, '..', 'mods', 'nod-board'))
   expect(existsSync(join(BOARD, '.claude-plugin', 'plugin.json'))).toBe(true)
-  expect(open('north', 'orchestrator')).toEqual([BOARD])
+  expect(open('orch', 'orchestrator')).toEqual([BOARD])
   // Resumed, by its name alone too.
-  keep(todos.latestNamed('north')?.sessionKey ?? '', here, said)
-  expect(openSession(todos, 'north', false, here, config).argv[1]).toBe('--resume')
-  expect(open('north')).toEqual([BOARD])
-  expect(open(`p${p.id}`)).toEqual([])
-  expect(open('review', 'helper', `p${p.id}`)).toEqual([])
-  expect(open('east', 'relay')).toEqual([])
+  keep(todos.latestNamed('orch')?.sessionKey ?? '', here, said)
+  expect(openSession(todos, 'orch', false, here, config).argv[1]).toBe('--resume')
+  expect(open('orch')).toEqual([BOARD])
+  expect(open('orch-helper', 'helper', undefined, 'orch')).toEqual([BOARD])
+  expect(open(`p${p.id}`)).toEqual([BOARD])
+  expect(open('review', 'helper', `p${p.id}`)).toEqual([BOARD])
+  expect(open('east', 'relay')).toEqual([BOARD])
   expect(openBoard(join(here, 'gone'))).toEqual([])
+})
+
+test("nod board picks the session that shows the board, a project's by p<n> or a named one by its name, and '' none, each orchestrator's", () => {
+  const { todos } = opener()
+  const p = todos.addProject({ title: 'Release', outcome: null }, 'human')
+  todos.addSession({ role: 'orchestrator', name: 'orch' }, 'key-orch', '/w')
+  todos.addSession({ role: 'helper', name: 'orch-helper', orchestrator: 'orch' }, 'key-h', '/w')
+  const none =
+    "no session is picked: each orchestrator's session shows the board (nod board <session> picks one)"
+
+  expect(boardLine(todos)).toBe(none)
+  expect(todos.boardSeat()).toBeNull()
+  expect(boardLine(todos, 'orch-helper')).toStartWith(
+    'the helper orch-helper shows the board from now on: ',
+  )
+  expect(todos.boardSeat()).toBe('orch-helper')
+  expect(boardLine(todos)).toBe("the helper orch-helper shows the board (nod board '' picks none)")
+  // A project by any name nod open takes for it, kept as p<n>; one seat at a time.
+  expect(boardLine(todos, 'Release')).toStartWith(
+    `the sessions of p${p.id} Release show the board from now on: `,
+  )
+  expect(todos.boardSeat()).toBe(`p${p.id}`)
+  expect(() => boardLine(todos, 'nobody')).toThrow('no project or session named nobody')
+  expect(todos.boardSeat()).toBe(`p${p.id}`)
+  expect(boardLine(todos, '')).toBe(none)
+  expect(todos.boardSeat()).toBeNull()
 })
 
 test('orchestrators of two names each go back to their own session, side by side, and a new one of a name leaves the other as it is', () => {

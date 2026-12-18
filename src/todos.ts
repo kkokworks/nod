@@ -232,6 +232,7 @@ type Tables = {
   orchestratorHelpers: { sessionId: number; orchestrator: string }
   orchestratorHelperDescriptions: { orchestrator: string; name: string; description: string }
   rootSockets: { sessionKey: string; socket: string | null }
+  boardSeat: { id: number; seat: string }
 }
 
 const q = queryBuilder<Tables>()
@@ -900,6 +901,36 @@ export class Todos {
         .where('orchestrator', '=', orchestrator)
         .orderBy('projects.id'),
     )
+  }
+
+  // The session the person picked to show the board (nod board, mods/nod-board): a named session's
+  // name, or p<n> for a project's sessions; null for none, when each orchestrator's shows it.
+  boardSeat(): string | null {
+    return this.first(q.selectFrom('boardSeat').select('seat'))?.seat ?? null
+  }
+
+  // Picks the session `ref` names to show the board, as nod open finds one: a project (its sessions,
+  // as p<n>) first, else the latest session of that name; null picks none. Returns what it keeps.
+  setBoardSeat(ref: string | null): string | null {
+    if (ref === null) {
+      this.run(q.deleteFrom('boardSeat'))
+      return null
+    }
+    const seat = this.namesProject(ref)
+      ? `p${this.findProject(ref).id}`
+      : (this.latestNamed(ref)?.name ?? null)
+    if (seat === null) {
+      throw new Error(
+        `no project or session named ${ref}: nod board <session> takes a project (p<n>) or the name of a session nod open opened`,
+      )
+    }
+    this.run(
+      q
+        .insertInto('boardSeat')
+        .values({ id: 1, seat })
+        .onConflict((c) => c.column('id').doUpdateSet({ seat })),
+    )
+    return seat
   }
 
   // ── sessions (nod open) ──

@@ -12,18 +12,23 @@ import type {
   TodoRow,
 } from '../types'
 import {
+  bind,
   isLive,
   kinds,
+  leadOf,
   type OrchestratorRead,
   pidOf,
   readsOften,
+  type SeatRead,
   type SessionRead,
+  seatName,
   sessionRows,
+  showsBoard,
   statusOf,
-  withSession,
 } from './shape'
 
-// nod open 이 오케스트레이터 세션을 띄울 때만 이 모드를 붙인다(--plugin-dir, src/settings.ts 의 openBoard).
+// nod open 은 띄우는 세션마다 이 모드를 붙인다(--plugin-dir, src/settings.ts 의 openBoard). 창은 사람이 고른 보드
+// 자리(nod board, /nod-board)인 세션만 띄우고, 다른 세션은 그 자리만 가볍게 읽는다(follow).
 const PANE = 'nod-board'
 // PATH 의 nod. 장부는 nod 처럼 NOD_HOME, 없으면 ~/.nod 에 있다(src/ledger.ts 의 nodHome).
 const NOD = 'nod'
@@ -102,10 +107,9 @@ const SQL = `select json_object(
                      and k.status in ('queued', 'running', 'needs_decision', 'error')
                      and (k.status != 'error' or d.status in ('inbox', 'next', 'waiting'))))))
     from (select * from projects where status = 'active' order by id) p)),
-  -- 이 보드를 띄운 세션(세션 ID 가 load 가 넣는 값인 행)이 오케스트레이터일 때 그 세션과 보조. 보조는
-  -- 이름마다 그 이름의 최신 세션이 아직 이 오케스트레이터의 보조일 때만(nod 의 helperSessions).
-  -- 이 세션이 그 이름의 옛 세션이면 그 이름의 최신 세션도 아직 오케스트레이터일 때만(nod 의 namedSessions):
-  -- 최신 세션이 보조로 옮겨 간 이름은 오케스트레이터가 아니다.
+  -- 보드가 보일 오케스트레이터(load 가 넣는 이름, shape.ts 의 leadOf)의 최신 세션과 그 보조. 그 이름의
+  -- 최신 세션이 오케스트레이터가 아니면(보조로 옮겨 감) 없다(nod 의 namedSessions). 보조는 이름마다 그 이름의
+  -- 최신 세션이 아직 이 오케스트레이터의 보조일 때만(nod 의 helperSessions).
   'orchestrator', json((select json_object('name', o.name, 'socket', o.socket,
     'helpers', json((select json_group_array(json_object('name', h.name, 'socket', h.socket,
       -- 그 보조 몫의 끝나지 않은 작업(nod 의 noProjectWork): nod hand 로 넘긴 것은 넘긴 이름이
@@ -138,9 +142,8 @@ const SQL = `select json_object(
               and s.id = (select max(n.id) from sessions n
                           where n.name = s.name and n.role != 'project')
             order by s.name) h)))
-    from sessions o where o.session_key = :me and o.role = 'orchestrator'
-      and (select n.role from sessions n where n.name = o.name and n.role != 'project'
-           order by n.id desc limit 1) = 'orchestrator')),
+    from sessions o where o.role = 'orchestrator'
+      and o.id = (select max(n.id) from sessions n where n.name = :lead and n.role != 'project'))),
   -- 릴레이는 이름마다 그 이름의 최신 세션이 아직 릴레이일 때 그 세션(nod 의 namedSessions).
   'relays', json((select json_group_array(json_object('name', s.name, 'socket', s.socket))
                   from (select s.name, s.socket from sessions s
@@ -160,6 +163,25 @@ const SQL = `select json_object(
           from notices n join tasks k on k.id = n.task_id left join todos d on d.id = k.todo_id
           where n.event in ('succeeded', 'error', 'decision')
           order by n.id desc limit 5) r)))`
+
+// 가벼운 읽기: 사람이 고른 보드 자리와 이 세션의 자리. 창을 띄우지 않는 세션도 시계마다 읽어, 무거운 읽기는
+// 창을 띄울 세션만 한다.
+const SEAT_SQL = `select json_object(
+  -- nod board 가 적은 자리: 이름 있는 세션의 이름이나 p<n>. 아무도 고르지 않았으면 null.
+  'seat', (select seat from board_seat),
+  -- 이 세션(세션 ID 가 readSeat 가 넣는 값인 행)의 자리. 이름 있는 세션은 그 이름의 최신 세션이 그 자리다(nod 의 latestNamed).
+  'me', json((select json_object('role', l.role, 'name', l.name, 'project', ps.project_id,
+                                 'orchestrator', oh.orchestrator, 'charge', po.orchestrator)
+              from sessions s
+              join sessions l on l.id = case when s.role = 'project' then s.id
+                                             else (select max(n.id) from sessions n
+                                                   where n.name = s.name and n.role != 'project') end
+              left join project_sessions ps on ps.session_id = l.id
+              left join orchestrator_helpers oh on oh.session_id = l.id
+              left join project_orchestrators po on po.project_id = ps.project_id
+              where s.session_key = :me)))`
+
+type SeatResult = { seat: string | null; me: SeatRead | null }
 
 type DbResult = {
   focus: TodoRow[]
@@ -191,6 +213,8 @@ type CheckResult = {
   untold: { project: { id: number }; count: number }[]
 }
 
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
 async function run($: EngineInterface, argv: string[]): Promise<string> {
   const ran = await $.process.run(argv)
   if (ran.exitCode !== 0) {
@@ -217,15 +241,39 @@ async function ledgerPath($: EngineInterface): Promise<string> {
   return `${home}/nod.db`
 }
 
+// 마지막으로 장부에서 찾은 이 세션의 자리. /clear 는 대화를 새 세션 ID 로 이어 가 장부가 그 ID 를 모르게 되지만
+// (nod session claim 전까지) 창은 같은 자리에 있으니, 그동안 이 값을 쓴다.
+let known: SeatRead | null = null
+
+async function readSeat($: EngineInterface): Promise<SeatResult> {
+  // 엔진이 세션 ID 를 주지 못하면 장부의 어느 행과도 맞지 않는 빈 값으로 읽어, 이 세션의 자리는 없다.
+  const me = await $.session.id().catch(() => '')
+  const read: SeatResult = JSON.parse(
+    await run($, ['/usr/bin/sqlite3', '-readonly', await ledgerPath($), bind(SEAT_SQL, 'me', me)]),
+  )
+  known = read.me ?? known
+  return { seat: read.seat, me: known }
+}
+
+// 이 세션이 보드 자리인지 마지막으로 본 값(null: 아직 못 봄)과, 보드가 보일 오케스트레이터.
+let shown: boolean | null = null
+let lead: string | null = null
+
+// 보드 자리를 읽어, 이 세션이 그 자리가 되면 창을 열고 떠나면 닫는다. 자리인 동안 사람이 닫은 창은 다시 열지
+// 않는다(/nod-board 로 연다). 닫기는 열린 창이 없으면 아무것도 하지 않아, 모듈을 다시 읽어 shown 을 모를 때도 닫는다.
+async function follow($: EngineInterface): Promise<boolean> {
+  const { seat, me } = await readSeat($)
+  const shows = showsBoard(seat, me)
+  lead = leadOf(me)
+  if (shows && shown !== true) void $.ui.open({ id: PANE, title: 'nod' })
+  if (!shows && shown !== false) await $.ui.close({ id: PANE })
+  shown = shows
+  return shows
+}
+
 async function load($: EngineInterface): Promise<Snapshot> {
   const [dbText, checkText, at, readAt] = await Promise.all([
-    run($, [
-      '/usr/bin/sqlite3',
-      '-readonly',
-      await ledgerPath($),
-      // 엔진이 세션 ID 를 주지 못하면 장부의 어느 행과도 맞지 않는 빈 값으로 읽어, 오케스트레이터 줄만 빠진다.
-      withSession(SQL, await $.session.id().catch(() => '')),
-    ]),
+    run($, ['/usr/bin/sqlite3', '-readonly', await ledgerPath($), bind(SQL, 'lead', lead)]),
     run($, [NOD, 'todo', 'check', '--json']),
     run($, ['/bin/date', '+%H:%M']),
     $.clock.now(),
@@ -300,8 +348,7 @@ async function refresh($: EngineInterface): Promise<void> {
     if (mine < valueAt || mine < errorAt) return
     errorAt = mine
     // 지난 값은 두고 실패를 창에 그대로 보인다.
-    const message = error instanceof Error ? error.message : String(error)
-    await update($, board, (prev) => ({ ...prev, error: message }))
+    await update($, board, (prev) => ({ ...prev, error: messageOf(error) }))
   }
 }
 
@@ -316,28 +363,54 @@ async function reload($: EngineInterface): Promise<void> {
   await refresh($)
 }
 
-// 시계는 BUSY_MS 마다 울리고, 도는 작업이 없으면(readsOften) IDLE_MS 가 지났을 때만 읽는다.
-// 시계가 조금 일찍 울려도 한 번 거르지 않게 반 칸 여유를 둔다.
+// 시계는 BUSY_MS 마다 울린다. 울릴 때마다 보드 자리를 가볍게 읽고(follow), 이 세션이 그 자리일 때만 장부를
+// 읽는다: 막 자리가 됐으면 바로, 아니면 도는 작업이 없는 동안(readsOften) IDLE_MS 가 지났을 때만. 시계가 조금
+// 일찍 울려도 한 번 거르지 않게 반 칸 여유를 둔다. 자리를 읽지 못하면 지난 판정대로 두고, 창이 떠 있으면 그
+// 실패를 창에 보인다.
 async function tick($: EngineInterface): Promise<void> {
+  const wasShown = shown
+  try {
+    if (!(await follow($))) return
+  } catch (error) {
+    if (shown === true) await update($, board, (prev) => ({ ...prev, error: messageOf(error) }))
+    return
+  }
   // 읽기가 걸려 값이 바뀌지 않아도 창을 다시 그려, 읽은 지 오래된 것을 호박색으로 보이게 한다.
   $.ui.invalidate('ui.render')
   const [{ snapshot }, now] = await Promise.all([read($, board), $.clock.now()])
-  if (!readsOften(snapshot, isStarting(now)) && now - tried < IDLE_MS - BUSY_MS / 2) return
+  const isDue = !readsOften(snapshot, isStarting(now)) && now - tried < IDLE_MS - BUSY_MS / 2
+  if (wasShown === true && isDue) return
   await reload($)
 }
 
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'nod-board', description: 'nod 장부 창을 열고 새로 읽는다' })
-    void $.ui.open({ id: PANE, title: 'nod' })
+    await $.command.register({
+      name: 'nod-board',
+      description: 'nod 보드를 이 세션으로 옮겨 장부 창을 열고 새로 읽는다',
+    })
     startedAt = await $.clock.now()
-    void reload($)
+    void tick($)
     $.clock.every(BUSY_MS, () => void tick($))
 
     return next(e)
   })
 
   on('command.run', { command: 'nod-board' }, async ($, e) => {
+    // 이 세션을 보드 자리로 삼는다(nod board <자리>). 창을 띄우던 다른 세션은 제 다음 시계에 창을 닫는다.
+    let seat: string | null
+    try {
+      seat = seatName((await readSeat($)).me)
+      if (seat !== null) await run($, [NOD, 'board', seat])
+    } catch (error) {
+      return { text: `nod 보드를 이 세션으로 옮기지 못했습니다: ${messageOf(error)}` }
+    }
+    if (seat === null) {
+      return {
+        text: 'nod 장부가 이 세션을 몰라 보드를 옮기지 못했습니다. nod open 으로 연 세션이나 nod session claim 으로 자리를 받은 세션에서 /nod-board 를 칩니다.',
+      }
+    }
+    shown = true
     // 오른쪽 자리는 창 하나만 앞에 보이고 나머지는 탭으로 뒤에 깔린다. focus 로 nod 창을 앞으로 올린다.
     const opened = await $.ui.open({ id: PANE, title: 'nod', focus: true })
     await reload($)
@@ -348,8 +421,8 @@ export const register: Register = (on) => {
 
     return {
       text: opened.isPlaced
-        ? `nod 창을 새로 읽었습니다 (${screen}).`
-        : `nod 창을 열지 못했습니다: ${opened.reason} (${screen})`,
+        ? `nod 보드를 이 세션(${seat})으로 옮기고 새로 읽었습니다 (${screen}).`
+        : `nod 보드를 이 세션(${seat})으로 옮겼지만 창을 열지 못했습니다: ${opened.reason} (${screen})`,
     }
   })
 

@@ -943,6 +943,15 @@ export const MIGRATIONS = [
     closed_by text
   );
   `,
+  // v46: the session the person picked to show the board (nod board, /nod-board in mods/nod-board),
+  // one row at most: a named session's name, or p<n> for a project's sessions. No row: none picked,
+  // and each orchestrator's session shows it.
+  `
+  create table board_seat (
+    id integer primary key check (id = 1),
+    seat text not null
+  );
+  `,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version

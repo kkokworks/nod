@@ -1,6 +1,17 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import { isLive, kinds, pidOf, readsOften, sessionRows, withSession } from './hooks/shape'
+import {
+  bind,
+  isLive,
+  kinds,
+  leadOf,
+  pidOf,
+  readsOften,
+  type SeatRead,
+  seatName,
+  sessionRows,
+  showsBoard,
+} from './hooks/shape'
 
 const PANE = {
   plugin: 'nod-board',
@@ -142,8 +153,17 @@ function ran(stdout: string, exitCode = 0) {
   }
 }
 
+// 장부가 아는 이 세션의 자리: 오케스트레이터 lead.
+const LEAD_ME: SeatRead = {
+  role: 'orchestrator',
+  name: 'lead',
+  project: null,
+  orchestrator: null,
+  charge: null,
+}
+
 type Host = {
-  // null 이면 엔진이 세션 ID 를 주지 못한다.
+  // null 이면 엔진이 세션 ID 를 주지 못한다(장부가 이 세션을 모른다).
   session?: string | null
   dbExit?: number
   env?: Record<string, string>
@@ -158,12 +178,17 @@ function fakeHost(on: On, host: Host = {}) {
     opened: 0,
     ledgers: [] as string[],
     sqls: [] as string[],
+    seats: 0,
+    boards: [] as string[],
+    closed: 0,
     fills: [] as unknown[],
   }
   // 시험 도중에 바꿀 수 있게: 장부 읽기의 종료 코드, date 가 답하는 시각, 그리고 isHeld 인 동안
   // 시작한 장부 읽기는 release 까지 붙잡는다(그 답은 시작할 때의 값으로).
   const held: (() => void)[] = []
   const state = {
+    // nod board 가 고른 자리(null: 아무도 고르지 않음).
+    seat: null as string | null,
     dbExit: host.dbExit ?? 0,
     at: '10:42',
     isHeld: false,
@@ -182,6 +207,10 @@ function fakeHost(on: On, host: Host = {}) {
     calls.opened++
     return { value: { isPlaced: true } }
   })
+  on('ui.close', () => {
+    calls.closed++
+    return { value: undefined }
+  })
   on('ui.panes', () => ({
     value: [{ id: 'nod-board', title: 'nod', isShown: true, isFocused: false, isPlaced: true }],
   }))
@@ -199,6 +228,18 @@ function fakeHost(on: On, host: Host = {}) {
   })
   on('process.run', (_, e) => {
     const [bin, first, ledger] = e.argv
+    // 보드 자리를 가볍게 읽기(SEAT_SQL). 장부 읽기의 실패(dbExit)는 무거운 읽기에만.
+    if (bin === '/usr/bin/sqlite3' && (e.argv[3] ?? '').includes('board_seat')) {
+      calls.seats++
+      calls.sqls.push(e.argv[3] ?? '')
+      const me = host.session === null ? null : LEAD_ME
+      return ran(JSON.stringify({ seat: state.seat, me }))
+    }
+    if (bin === 'nod' && first === 'board') {
+      calls.boards.push(e.argv[2] ?? '')
+      state.seat = e.argv[2] ?? null
+      return ran('')
+    }
     if (bin === '/usr/bin/sqlite3') {
       calls.ledgers.push(ledger ?? '')
       calls.sqls.push(e.argv[3] ?? '')
@@ -710,19 +751,33 @@ test('세션 줄: 오케스트레이터와 보조(이름 순)에 켜짐·꺼짐�
   expect(sessionRows(null, [], alive)).toEqual({ orchestrator: null, relays: [] })
 })
 
-test('도는 작업이 있거나, 막 떴는데 이 오케스트레이터 줄이 꺼짐일 때만 짧은 간격으로 읽는다', () => {
-  const lead = (isLive: boolean) => ({ name: 'lead', isLive, helpers: [] })
+test('도는 작업이 있거나, 막 떴는데 이 오케스트레이터 줄이나 그 보조 줄이 꺼짐일 때만 짧은 간격으로 읽는다', () => {
+  const lead = (isLive: boolean, ...helpers: boolean[]) => ({
+    name: 'lead',
+    isLive,
+    helpers: helpers.map((on, i) => ({ name: `h${i}`, isLive: on, tasks: [] })),
+  })
   expect(readsOften(null, true)).toBe(false)
   expect(readsOften({ running: 0, orchestrator: null }, true)).toBe(false)
   expect(readsOften({ running: 0, orchestrator: lead(true) }, true)).toBe(false)
   expect(readsOften({ running: 0, orchestrator: lead(false) }, true)).toBe(true)
   expect(readsOften({ running: 0, orchestrator: lead(false) }, false)).toBe(false)
   expect(readsOften({ running: 2, orchestrator: lead(true) }, false)).toBe(true)
+  // 보조에서 뜬 보드: 시작 훅이 그 보조의 소켓을 적기 전.
+  expect(readsOften({ running: 0, orchestrator: lead(true, true, false) }, true)).toBe(true)
+  expect(readsOften({ running: 0, orchestrator: lead(true, true, false) }, false)).toBe(false)
+  expect(readsOften({ running: 0, orchestrator: lead(true, true, true) }, true)).toBe(false)
 })
 
 test('이 오케스트레이터 줄이 꺼짐이면 도는 작업이 없어도 10초마다 읽고, 켜지면 2분마다로 돌아간다', async ($, on) => {
-  // 보드가 nod 의 시작 훅보다 먼저 읽어 이 세션의 소켓이 장부에 아직 없다.
-  const quiet = { ...SESSIONS_DB, running: 0 }
+  // 보드가 nod 의 시작 훅보다 먼저 읽어 이 세션의 소켓이 장부에 아직 없다. 보조는 켜진 것만: 꺼진 보조도
+  // 막 뜬 동안은 자주 읽게 한다.
+  const lead = SESSIONS_DB.orchestrator
+  const quiet = {
+    ...SESSIONS_DB,
+    running: 0,
+    orchestrator: { ...lead, helpers: lead.helpers.filter((h) => h.socket !== null) },
+  }
   const host: Host = { db: { ...quiet, orchestrator: { ...quiet.orchestrator, socket: null } } }
   const { calls, clock } = fakeHost(on, host)
   await $.session.start(START)
@@ -775,27 +830,76 @@ test('이 오케스트레이터 줄이 꺼짐이라 10초마다 읽는 동안은
   await ui.unmount()
 })
 
-test('엔진이 세션 ID 를 주지 못하면 오케스트레이터 줄만 빼고 나머지를 보인다', async ($, on) => {
-  const { calls } = fakeHost(on, { session: null, db: SESSIONS_DB })
+test('장부가 모르는 세션(엔진이 세션 ID 를 주지 못함)은 창을 띄우지 않고 장부도 읽지 않으며, /nod-board 는 옮기지 못한다고 답한다', async ($, on) => {
+  const { calls, clock } = fakeHost(on, { session: null, db: SESSIONS_DB })
   await $.session.start(START)
-  await $.command.run(RUN)
-  expect(calls.sqls.at(-1)).toContain("o.session_key = ''")
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const texts = await textsOf(ui)
-  expect(await ui.find({ type: 'Text', text: /읽기 실패/ })).toBeUndefined()
-  expect(texts).toContain('p15 web-app')
-  await ui.unmount()
+  await clock.advance(30_000)
+  expect(calls.sqls.at(-1)).toContain("s.session_key = ''")
+  const result = await $.command.run(RUN)
+  expect(result?.text).toContain('nod 장부가 이 세션을 몰라')
+  expect([calls.opened, calls.ledgers.length, calls.boards]).toEqual([0, 0, []])
 })
 
-test('장부를 읽는 SQL 에 이 세션의 ID 를 SQL 문자열로 넣는다', async ($, on) => {
-  expect(withSession('where a = :me or b = :me', "it's")).toBe("where a = 'it''s' or b = 'it''s'")
-  expect(withSession('where a = :me', '$&')).toBe("where a = '$&'")
+test('자리 읽기에는 이 세션의 ID 를, 장부 읽기에는 보드가 보일 오케스트레이터 이름을 SQL 문자열로 넣는다', async ($, on) => {
+  expect(bind('where a = :me or b = :me', 'me', "it's")).toBe("where a = 'it''s' or b = 'it''s'")
+  expect(bind('where a = :me', 'me', '$&')).toBe("where a = '$&'")
+  expect(bind('where a = :lead', 'lead', null)).toBe('where a = null')
 
   const { calls } = fakeHost(on, { session: 'key-lead' })
   await $.session.start(START)
   await $.command.run(RUN)
-  expect(calls.sqls.at(-1)).toContain("o.session_key = 'key-lead'")
-  expect(calls.sqls.at(-1)).not.toContain(':me')
+  const [seatSql, sql] = [calls.sqls.find((q) => q.includes('board_seat')), calls.sqls.at(-1)]
+  expect(seatSql).toContain("s.session_key = 'key-lead'")
+  expect(sql).toContain("n.name = 'lead'")
+  expect([seatSql, sql].some((q) => q?.includes(':me') || q?.includes(':lead'))).toBe(false)
+})
+
+test('보드 자리 판정: 고른 자리가 이 세션의 자리일 때만, 아무도 고르지 않았으면 오케스트레이터마다', () => {
+  const seat = (role: string, name: string, more: Partial<SeatRead> = {}): SeatRead => ({
+    role,
+    name,
+    project: null,
+    orchestrator: null,
+    charge: null,
+    ...more,
+  })
+  const orch = seat('orchestrator', 'orch')
+  const helper = seat('helper', 'orch-helper', { orchestrator: 'orch' })
+  const project = seat('project', 'Site', { project: 3, charge: 'orch' })
+  const projectHelper = seat('helper', 'review', { project: 3, charge: 'orch' })
+  const relay = seat('relay', 'gate')
+  const all = [orch, helper, project, projectHelper, relay]
+
+  expect(all.map(seatName)).toEqual(['orch', 'orch-helper', 'p3', 'review', 'gate'])
+  expect(all.map((me) => showsBoard(null, me))).toEqual([true, false, false, false, false])
+  expect(all.map((me) => showsBoard('orch-helper', me))).toEqual([false, true, false, false, false])
+  expect(all.map((me) => showsBoard('p3', me))).toEqual([false, false, true, false, false])
+  expect(showsBoard(null, null)).toBe(false)
+  // 어느 세션에서 떠도 같은 오케스트레이터, 찾지 못하면 null.
+  expect([...all, null].map(leadOf)).toEqual(['orch', 'orch', 'orch', 'orch', null, null])
+})
+
+test('nod board 로 자리가 옮겨 가면 다음 시계에 창을 닫고 장부를 더 읽지 않으며, 돌아오면 다시 연다', async ($, on) => {
+  const { calls, clock, state } = fakeHost(on)
+  await $.session.start(START)
+  await clock.settle()
+  expect([calls.opened, calls.ledgers.length, calls.closed]).toEqual([1, 1, 0])
+  state.seat = 'orch-helper'
+  await clock.advance(10_000)
+  expect(calls.closed).toBe(1)
+  await clock.advance(300_000)
+  expect(calls.ledgers).toHaveLength(1)
+  state.seat = 'lead'
+  await clock.advance(10_000)
+  expect([calls.opened, calls.ledgers.length]).toEqual([2, 2])
+})
+
+test('/nod-board 는 이 세션의 자리로 nod board 를 돌리고 창을 연다', async ($, on) => {
+  const { calls } = fakeHost(on)
+  await $.session.start(START)
+  const result = await $.command.run(RUN)
+  expect(calls.boards).toEqual(['lead'])
+  expect(result?.text).toContain('nod 보드를 이 세션(lead)으로 옮기고')
 })
 
 test('세션 패널은 최근 기록과 프로젝트 사이에 이 오케스트레이터, 그 아래 보조와 작업, 꺼진 릴레이부터 릴레이를 보인다', async ($, on) => {

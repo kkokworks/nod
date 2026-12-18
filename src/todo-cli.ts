@@ -384,7 +384,8 @@ export function openSession(
   // resume until it compacts, so a resume passes it too. Its hooks tell nod where it takes its
   // notices (inbox.ts), and but for a relay's keep its question dialogs from hiding a draft
   // (onAsk). Nod's MCP server (mcp.ts), for the session's ID, in every role but a relay's, which
-  // hears of no decision. An orchestrator's has the ledger in a pane beside it too (openBoard).
+  // hears of no decision. And, in every role, the board (openBoard), which shows its pane in the
+  // session the person picked (nod board) alone.
   const relays = typeof owner === 'object' && owner.role === 'relay'
   const orchestrates = typeof owner === 'object' && owner.role === 'orchestrator'
   const told = (key: string): string[] => [
@@ -393,7 +394,7 @@ export function openSession(
     '--settings',
     openSettings(relays),
     ...(relays ? [] : openMcp(key)),
-    ...(orchestrates ? openBoard() : []),
+    ...openBoard(),
   ]
   const last = fresh ? null : latest
   const { kept, said, again } = goingBack(config, last)
@@ -424,6 +425,23 @@ export function openSession(
   const key = session.sessionKey
   const argv = ['claude', '--name', name, '--session-id', key, ...told(key)]
   return { argv, cwd: session.cwd, ...leads }
+}
+
+// `nod board`: the session that shows the board (mods/nod-board), or with `ref`, the session to show
+// it from now on, '' none, when each orchestrator's session does.
+export function boardLine(todos: Todos, ref?: string): string {
+  const seat = ref === undefined ? todos.boardSeat() : todos.setBoardSeat(cleared(ref) ?? null)
+  if (seat === null) {
+    return "no session is picked: each orchestrator's session shows the board (nod board <session> picks one)"
+  }
+  const project = /^p(\d+)$/.exec(seat)?.[1]
+  const who =
+    project === undefined
+      ? `the ${todos.latestNamed(seat)?.role ?? 'session'} ${clean(seat)}`
+      : `the sessions of p${project} ${todos.project(Number(project)).title}`
+  return ref === undefined
+    ? `${who} show${project === undefined ? 's' : ''} the board (nod board '' picks none)`
+    : `${who} show${project === undefined ? 's' : ''} the board from now on: in a session nod open opened, it opens its pane within 10 s, and the one that showed it closes its own`
 }
 
 // `nod open <name> ... --split`: the orchestrator's helper nod open would open (opening), to open by
