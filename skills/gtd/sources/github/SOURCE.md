@@ -23,6 +23,7 @@
 
 - PR 이 머지됐거나 닫혔으면(`gh pr view <url> --json state`) 그 PR 을 기다리던 할 일이나 리뷰 할 일은 끝난 것입니다.
 - PR 리뷰를 기다리는 대기는 놓기 전과 훑을 때마다 아래를 봅니다. 기다릴 것이 없으면 대기를 그 다음 행동으로 바꾸자고 제안합니다(ledger.md 의 "명료화" 3번).
-  - `gh pr view <url> --json mergeable,reviewDecision` 과 `gh pr checks <url>` 을 봅니다.
+  - `gh pr view <url> --json mergeable,reviewDecision,latestReviews` 와 `gh pr checks <url>` 을 봅니다.
   - `mergeable` 이 `CONFLICTING` 이거나 `gh pr checks` 에 `fail` 이 있으면 rebase·수정이 다음 행동입니다. `mergeable` 이 `UNKNOWN` 이면 GitHub 가 아직 계산 중이니 잠시 뒤 다시 봅니다.
-  - `reviewDecision` 은 레포 보호 규칙이 요구하는 승인을 받았는지입니다. `REVIEW_REQUIRED` 면 승인이 모자라 리뷰 대기입니다. 비었거나(보호 규칙이 승인을 요구하지 않음) `APPROVED` 면 머지가, `CHANGES_REQUESTED` 면 리뷰 반영이 다음 행동입니다.
+  - `latestReviews` 에 `state` 가 `CHANGES_REQUESTED` 인 리뷰가 있으면 리뷰 반영이 다음 행동입니다.
+  - `reviewDecision` 은 레포 보호 규칙이 요구하는 승인을 받았는지입니다. `REVIEW_REQUIRED` 면 승인이 모자라 리뷰 대기입니다. 비었거나(보호 규칙이 승인을 요구하지 않음) `APPROVED` 면 머지가 다음 행동입니다. 다만 `gh repo view <owner/repo> --json viewerPermission` 이 `ADMIN`·`MAINTAIN`·`WRITE` 가 아니면 머지할 권한이 없으니 머지할 사람을 기다리는 대기입니다.

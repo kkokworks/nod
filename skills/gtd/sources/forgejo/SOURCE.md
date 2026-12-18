@@ -27,5 +27,5 @@ Forgejo(또는 Gitea)의 PR 과 내가 맡은 레포의 CI 를 `tea` CLI 로 읽
 - PR 리뷰를 기다리는 대기는 놓기 전과 훑을 때마다 아래를 봅니다. 기다릴 것이 없으면 대기를 그 다음 행동으로 바꾸자고 제안합니다(ledger.md 의 "명료화" 3번).
   - `tea api repos/<owner>/<repo>/pulls/<번호>`: `mergeable` 이 false 면 충돌(또는 충돌 확인 중이거나 제목이 WIP)입니다. 충돌이면 rebase 가 다음 행동입니다. 아래에서 `base.ref`·`head.sha` 를 씁니다.
   - `tea api repos/<owner>/<repo>/commits/<head.sha>/status`: `state` 가 `failure`·`error` 면 수정이 다음 행동입니다.
-  - `tea api repos/<owner>/<repo>/branches/<base.ref>`: `required_approvals` 가 레포 보호 규칙이 요구하는 승인 수입니다.
-  - `tea api repos/<owner>/<repo>/pulls/<번호>/reviews`: `state` 가 `APPROVED` 이고 `official` 이 true, `dismissed` 가 false 인 리뷰가 받은 승인입니다. 받은 승인이 요구하는 수 이상이면(0건을 요구하면 바로) 머지가 다음 행동이고, 모자랄 때만 리뷰 대기입니다.
+  - `tea api repos/<owner>/<repo>/branches/<base.ref>`: `required_approvals` 가 레포 보호 규칙이 요구하는 승인 수이고, `user_can_merge` 는 내가 머지할 수 있는지입니다.
+  - `tea api repos/<owner>/<repo>/pulls/<번호>/reviews`: 리뷰어마다 마지막 리뷰의 `state` 가 `REQUEST_CHANGES` 이고 `dismissed` 가 false 면 리뷰 반영이 다음 행동입니다. `state` 가 `APPROVED` 이고 `official` 이 true, `dismissed` 가 false 인 리뷰가 받은 승인입니다. 받은 승인이 요구하는 수 이상이면(0건을 요구하면 바로) 머지가 다음 행동이고(`user_can_merge` 가 false 면 머지할 사람을 기다리는 대기), 모자랄 때만 리뷰 대기입니다.
