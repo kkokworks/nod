@@ -237,5 +237,6 @@ export function setupDrift(
 // The Claude Code mod that shows the ledger in a pane beside the chat (mods/nod-board), in the
 // folder this nod runs from.
 export const BOARD = join(import.meta.dirname, '..', 'mods', 'nod-board')
-// What `nod open` gives an orchestrator session besides: that mod, when `dir` is there.
+// What `nod open` gives every session besides: that mod, when `dir` is there. Each shows its pane
+// only in the session the person picked to show the board (nod board).
 export const openBoard = (dir = BOARD): string[] => (existsSync(dir) ? ['--plugin-dir', dir] : [])

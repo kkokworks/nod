@@ -19,10 +19,36 @@ export function kinds(statuses: string[]): { status: string; count: number }[] {
     .map((status) => ({ status, count: statuses.filter((s) => s === status).length }))
 }
 
-// 장부를 읽는 SQL 의 이 세션 ID 자리(:me)에 값을 SQL 문자열로 넣는다(작은따옴표는 겹쳐 씀). 세션 ID 는
-// Claude Code 가 주는 것으로, 장부의 sessions.session_key 와 같다(nod open 이 --session-id 로 넘김).
-export const withSession = (sql: string, session: string): string =>
-  sql.replaceAll(':me', () => `'${session.replaceAll("'", "''")}'`)
+// 장부를 읽는 SQL 의 :<name> 자리에 값을 SQL 문자열로 넣는다(작은따옴표는 겹쳐 씀, null 은 null). 이 세션의
+// ID(:me)는 Claude Code 가 주는 것으로, 장부의 sessions.session_key 와 같다(nod open 이 --session-id 로 넘김).
+export const bind = (sql: string, name: string, value: string | null): string =>
+  sql.replaceAll(`:${name}`, () => (value === null ? 'null' : `'${value.replaceAll("'", "''")}'`))
+
+// 장부가 준 이 세션의 자리(register.tsx 의 SEAT_SQL 의 me). 이름 있는 세션은 그 이름의 최신 세션의 것(nod 의
+// latestNamed). project: 프로젝트 세션과 프로젝트 보조의 프로젝트, orchestrator: 오케스트레이터 보조가 돕는
+// 오케스트레이터, charge: 그 프로젝트를 맡은 오케스트레이터.
+export type SeatRead = {
+  role: string
+  name: string
+  project: number | null
+  orchestrator: string | null
+  charge: string | null
+}
+
+// 이 세션의 보드 자리 이름, nod board 가 받는 꼴: 프로젝트 세션은 p<n>, 그 밖에는 이름. 장부가 모르는 세션은 null.
+export const seatName = (me: SeatRead | null): string | null =>
+  me === null ? null : me.role === 'project' ? `p${me.project}` : me.name
+
+// 이 세션이 보드 창을 띄울지: 사람이 고른 자리(seat, nod board·/nod-board)가 이 세션의 자리일 때. 아무도 고르지
+// 않았으면 오케스트레이터 세션마다(nod board 전의 동작). 장부가 모르는 세션은 띄우지 않는다.
+export const showsBoard = (seat: string | null, me: SeatRead | null): boolean =>
+  me !== null && (seat === null ? me.role === 'orchestrator' : seat === seatName(me))
+
+// 보드가 보일 오케스트레이터의 이름: 어느 세션에서 떠도 같은 오케스트레이터를 보인다. 오케스트레이터는 자신,
+// 오케스트레이터 보조는 돕는 오케스트레이터, 프로젝트 세션과 프로젝트 보조는 그 프로젝트를 맡은 오케스트레이터.
+// 찾지 못하면(릴레이, 맡은 오케스트레이터가 없는 프로젝트, 장부가 모르는 세션) null: 오케스트레이터 줄이 빠진다.
+export const leadOf = (me: SeatRead | null): string | null =>
+  me === null ? null : me.role === 'orchestrator' ? me.name : (me.orchestrator ?? me.charge)
 
 // Claude Code 는 수신 소켓을 제 pid 로 이름 짓는다(<pid>.sock).
 export function pidOf(socket: string): string | null {
@@ -34,18 +60,22 @@ export const isLive = (alive: ReadonlySet<string>, socket: string | null): boole
   socket !== null && alive.has(pidOf(socket) ?? '')
 
 // 쉴 때의 긴 간격 대신 작업이 돌 때의 짧은 간격으로 읽을지: 도는 작업이 있거나, 보드가 막 떴고
-// (isStarting) 이 오케스트레이터 줄이 꺼짐일 때. 보드는 nod 의 시작 훅이 이 세션의 소켓을 장부에 적기
-// 전에 처음 읽을 수 있어, 그대로 두면 제가 도는 세션을 다음 읽기(2분 뒤)까지 꺼짐으로 보인다. 막 뜬
-// 때로 한정해, 켜짐 판정이 늘 거짓인 곳(훅이 돌지 않아 소켓이 없는 세션 등)에서 줄곧 자주 읽지 않는다.
+// (isStarting) 이 오케스트레이터 줄이나 그 보조 줄 가운데 꺼짐이 있을 때. 보드는 nod 의 시작 훅이 이 세션의
+// 소켓을 장부에 적기 전에 처음 읽을 수 있어, 그대로 두면 제가 도는 세션(오케스트레이터나 그 보조)을 다음
+// 읽기(2분 뒤)까지 꺼짐으로 보인다. 막 뜬 때로 한정해, 켜짐 판정이 늘 거짓인 곳(훅이 돌지 않아 소켓이 없는
+// 세션, 닫힌 보조 등)에서 줄곧 자주 읽지 않는다.
 export const readsOften = (
   snapshot: Pick<Snapshot, 'running' | 'orchestrator'> | null,
   isStarting: boolean,
-): boolean =>
-  (snapshot?.running ?? 0) > 0 || (isStarting && snapshot?.orchestrator?.isLive === false)
+): boolean => {
+  const lead = snapshot?.orchestrator ?? null
+  const rows = lead === null ? [] : [lead, ...lead.helpers]
+  return (snapshot?.running ?? 0) > 0 || (isStarting && rows.some((row) => !row.isLive))
+}
 
 // 장부가 준 세션 한 줄: 이름과 수신 소켓(없으면 null).
 export type SessionRead = { name: string; socket: string | null }
-// 이 보드를 띄운 오케스트레이터와 그 보조(이름 순). 보조의 tasks 는 그 보조 몫의 끝나지 않은 작업의 상태.
+// 보드가 보일 오케스트레이터(leadOf)와 그 보조(이름 순). 보조의 tasks 는 그 보조 몫의 끝나지 않은 작업의 상태.
 export type OrchestratorRead = SessionRead & { helpers: (SessionRead & { tasks: string[] })[] }
 
 // 오케스트레이터(없으면 null)와 그 보조(이름 순), 릴레이를 켜짐·꺼짐으로. 릴레이는 꺼진 것부터, 같은

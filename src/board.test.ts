@@ -2,20 +2,37 @@ import { Database } from 'bun:sqlite'
 import { afterAll, expect, setSystemTime, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { leadOf, type SeatRead, showsBoard } from '../mods/nod-board/hooks/shape'
 import { tempDirs } from '../test/tmp'
 import { Ledger, type NewTask } from './ledger'
 import { BOARD } from './settings'
 import { type TodoEdit, Todos } from './todos'
 
-// The nod-board mod (mods/nod-board) reads the ledger with one SQL statement of its own, which its
-// own tests (claude plugin test) only fake. This runs it on a ledger nod built, as the mod does:
-// read-only. The mod puts the ID of the session it runs in where the statement has :me
-// (withSession), which bun binds here; unbound, it is null, a session of none.
+// The nod-board mod (mods/nod-board) reads the ledger with SQL statements of its own, which its own
+// tests (claude plugin test) only fake. This runs them on a ledger nod built, as the mod does:
+// read-only. The mod puts the ID of the session it runs in where SEAT_SQL has :me, and the name of
+// the orchestrator it shows (leadOf) where SQL has :lead (bind), which bun binds here; unbound,
+// either is null.
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
 
 const source = readFileSync(join(BOARD, 'hooks', 'register.tsx'), 'utf8')
 const SQL = /const SQL = `([^`]*)`/.exec(source)?.[1] ?? ''
+const SEAT_SQL = /const SEAT_SQL = `([^`]*)`/.exec(source)?.[1] ?? ''
+
+// What the board in the session `me` does, as the mod does it: reads where the board is and this
+// session's seat (SEAT_SQL), so whether it shows its pane (showsBoard), then the ledger of the
+// orchestrator leadOf finds.
+function boardIn(home: string, me: string | null): { shows: boolean; board: Board } {
+  const db = new Database(join(home, 'nod.db'), { readonly: true })
+  const seat: { seat: string | null; me: SeatRead | null } = JSON.parse(
+    String(db.query(SEAT_SQL).values({ ':me': me })[0]?.[0]),
+  )
+  const lead = leadOf(seat.me)
+  const board: Board = JSON.parse(String(db.query(SQL).values({ ':lead': lead })[0]?.[0]))
+  db.close()
+  return { shows: showsBoard(seat.seat, seat.me), board }
+}
 
 const brief = (text: string): NewTask => ({
   brief: text,
@@ -229,13 +246,15 @@ test("the board's SQL reads the orchestrator it runs in, that one's helpers with
   todos.setSocket('key-gate-2', '/socks/202.sock')
   todos.addSession({ role: 'relay', name: 'bridge' }, 'key-bridge', '/w')
 
-  const db = new Database(join(home, 'nod.db'), { readonly: true })
-  const read = (me: string | null): Board =>
-    JSON.parse(String(db.query(SQL).values({ ':me': me })[0]?.[0]))
+  const read = (me: string | null): Board => boardIn(home, me).board
   const board = read(LEAD)
-  // In other sessions, a helper or one nod does not know, there is no orchestrator to show.
-  const others = [read(NOTES), read('key-unknown'), read(null)].map((b) => b.orchestrator)
-  db.close()
+  // In a helper of an orchestrator, the orchestrator it helps: what lead's own shows.
+  const [notes, far] = [read(NOTES), read('key-far')].map((b) => b.orchestrator)
+  // In a relay, a helper of a project no orchestrator is in charge of, and a session nod does not
+  // know, there is no orchestrator to show.
+  const others = [read('key-gate-2'), read('key-gone'), read('key-unknown'), read(null)].map(
+    (b) => b.orchestrator,
+  )
 
   expect(board.orchestrator).toEqual({
     name: 'lead',
@@ -245,8 +264,14 @@ test("the board's SQL reads the orchestrator it runs in, that one's helpers with
       { name: 'notes', socket: '/socks/102.sock', tasks: expect.any(Array) },
     ],
   })
-  const notes = board.orchestrator?.helpers[1]?.tasks ?? []
-  expect([...notes].sort()).toEqual(['needs_decision', 'queued', 'queued'])
+  expect(notes).toEqual(board.orchestrator)
+  expect(far).toEqual({
+    name: 'north',
+    socket: null,
+    helpers: [{ name: 'far', socket: null, tasks: ['queued'] }],
+  })
+  const notesWork = board.orchestrator?.helpers[1]?.tasks ?? []
+  expect([...notesWork].sort()).toEqual(['needs_decision', 'queued', 'queued'])
   // The helpers and their unfinished work, as nod project shows them.
   expect(
     todos.helpers('lead').map((h) => [h.session.name, h.session.socket, h.unfinished]),
@@ -257,7 +282,7 @@ test("the board's SQL reads the orchestrator it runs in, that one's helpers with
       { orchestrator: 'lead', helper: 'notes' },
     ],
   )
-  expect(others).toEqual([null, null, null])
+  expect(others).toEqual([null, null, null, null])
 
   // Each relay once, by its latest session, by name; as nod lists the relays.
   expect(board.relays).toEqual([
@@ -272,7 +297,7 @@ test("the board's SQL reads the orchestrator it runs in, that one's helpers with
   ).toEqual(['bridge', 'gate'])
 })
 
-test("the board's SQL shows an older session of an orchestrator its name's helpers, and none in an older session of a name whose latest became a helper", () => {
+test("the board's SQL reads each session of a name as its latest: an orchestrator's older session its helpers, and both sessions of a name whose latest became a helper the orchestrator it helps", () => {
   const home = tmp.make('nod-board-')
   const ledger = new Ledger(home)
   const todos = new Todos(ledger)
@@ -285,20 +310,77 @@ test("the board's SQL shows an older session of an orchestrator its name's helpe
   todos.delegateNew({ ...brief('do it'), rootSession: 'key-boss' }, null, 'human')
   todos.claimSession({ role: 'helper', name: 'boss', orchestrator: 'lead' }, 'key-boss-2', '/w')
 
-  const db = new Database(join(home, 'nod.db'), { readonly: true })
-  const read = (me: string): Board['orchestrator'] =>
-    JSON.parse(String(db.query(SQL).values({ ':me': me })[0]?.[0])).orchestrator
+  const read = (me: string) => boardIn(home, me)
   const lead = {
     name: 'lead',
     socket: null,
     helpers: [{ name: 'boss', socket: null, tasks: ['queued'] }],
   }
-  const seen = [read('key-lead'), read('key-lead-2'), read('key-boss'), read('key-boss-2')]
-  db.close()
+  const seen = ['key-lead', 'key-lead-2', 'key-boss', 'key-boss-2'].map(read)
 
-  expect(seen).toEqual([lead, lead, null, null])
+  // The name's latest session stands for it: boss's, older too, is lead's helper now, shows lead and,
+  // with no session picked, no pane.
+  expect(seen.map((s) => s.board.orchestrator)).toEqual([lead, lead, lead, lead])
+  expect(seen.map((s) => s.shows)).toEqual([true, true, false, false])
   expect(todos.helpers('lead').map((h) => [h.session.name, h.unfinished])).toEqual([['boss', 1]])
   expect(todos.namedSessions('orchestrator').map((s) => s.name)).toEqual(['lead'])
+})
+
+test("the board's pane shows in the session nod board picked, by its seat, in each orchestrator's while none is, and the same orchestrator from any session", () => {
+  const home = tmp.make('nod-board-')
+  const todos = new Todos(new Ledger(home))
+  todos.addSession({ role: 'orchestrator', name: 'orch' }, 'key-orch', '/w')
+  todos.addSession({ role: 'orchestrator', name: 'north' }, 'key-north', '/w')
+  todos.addSession({ role: 'helper', name: 'orch-helper', orchestrator: 'orch' }, 'key-oh', '/w')
+  const p = todos.addProject({ title: 'Site', outcome: null }, 'human')
+  const q = todos.addProject({ title: 'Docs', outcome: null }, 'human')
+  todos.setProject(p.id, { orchestrator: 'orch' }, 'human')
+  todos.addSession(p.id, 'key-p', '/w')
+  todos.addSession(p.id, 'key-p-2', '/w')
+  todos.addSession({ role: 'helper', name: 'site-helper', project: p.id }, 'key-ph', '/w')
+  todos.addSession(q.id, 'key-q', '/w')
+  todos.addSession({ role: 'relay', name: 'gate' }, 'key-gate', '/w')
+  const keys = [
+    'key-orch',
+    'key-north',
+    'key-oh',
+    'key-p',
+    'key-p-2',
+    'key-ph',
+    'key-q',
+    'key-gate',
+  ]
+  const shown = () => keys.filter((key) => boardIn(home, key).shows)
+
+  // None picked: each orchestrator's, as before nod board.
+  expect(shown()).toEqual(['key-orch', 'key-north'])
+  todos.setBoardSeat('orch-helper')
+  expect(shown()).toEqual(['key-oh'])
+  // A project's sessions, older ones too; not its helper's.
+  todos.setBoardSeat(`p${p.id}`)
+  expect(shown()).toEqual(['key-p', 'key-p-2'])
+  todos.setBoardSeat('gate')
+  expect(shown()).toEqual(['key-gate'])
+  todos.setBoardSeat(null)
+  expect(shown()).toEqual(['key-orch', 'key-north'])
+
+  // Of orch from its helper and from the project in its charge and that one's helper; of none from a
+  // project no orchestrator is in charge of, a relay, or a session nod does not know.
+  const orch = boardIn(home, 'key-orch').board.orchestrator
+  expect(orch).toEqual({
+    name: 'orch',
+    socket: null,
+    helpers: [{ name: 'orch-helper', socket: null, tasks: [] }],
+  })
+  expect(['key-oh', 'key-p', 'key-ph'].map((k) => boardIn(home, k).board.orchestrator)).toEqual([
+    orch,
+    orch,
+    orch,
+  ])
+  expect(
+    ['key-q', 'key-gate', 'key-unknown'].map((k) => boardIn(home, k).board.orchestrator),
+  ).toEqual([null, null, null])
+  expect(boardIn(home, 'key-north').board.orchestrator?.name).toBe('north')
 })
 
 test("the board's SQL counts a project's task handed to a helper of the project, whose todo left the project once that helper went to the orchestrator that added it, as nod does", () => {
@@ -314,9 +396,7 @@ test("the board's SQL counts a project's task handed to a helper of the project,
   todos.claimSession({ role: 'helper', name: 'x', orchestrator: 'lead' }, 'key-x', '/w')
   todos.set(ledger.get(id).todoId ?? 0, { projectId: null }, 'human')
 
-  const db = new Database(join(home, 'nod.db'), { readonly: true })
-  const board: Board = JSON.parse(String(db.query(SQL).values({ ':me': 'key-lead' })[0]?.[0]))
-  db.close()
+  const { board } = boardIn(home, 'key-lead')
 
   expect(todos.noProjectWork(ledger.get(id))).toEqual({ orchestrator: 'lead', helper: 'x' })
   expect(todos.helpers('lead').map((h) => [h.session.name, h.unfinished])).toEqual([['x', 1]])
