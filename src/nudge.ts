@@ -265,10 +265,12 @@ function nudgeIn(ledger: Ledger, now: Date, slot: Slot, unsent: UnsentTask[]): v
     const refs = rows.map((r) => ({ kind: slot, ref: r.todo.id }))
     ledger.addNudge({ ...toFields(to), note: dueText(rows, slot, to, now) }, refs, at)
   }
-  // Each again as of the told read in this transaction: another tick may have told of it since git
-  // was read.
+  // Each again as the ledger stands in this transaction: since git was read, another tick may have
+  // told of it, or it was linked, collected or sent on.
   for (const { task, kind, pushed } of unsent) {
     if (!tellsUnsent(task, toldAt(told, 'unsent', task.id), now)) continue
+    const { status, collectedAt } = ledger.get(task.id)
+    if (status !== 'succeeded' || collectedAt !== null || ledger.links(task.id).length > 0) continue
     const note = unsentText(task, kind, pushed, task.todoId)
     const refs = [{ kind: 'unsent' as const, ref: task.id }]
     ledger.addNudge({ taskId: task.id, projectId: null, helper: null, note }, refs, at)
