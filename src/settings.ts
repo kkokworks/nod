@@ -104,8 +104,9 @@ const homeHook = (home: string, event: string): string =>
 
 // The outbox guard (guardHook in cli.ts, guardMatch in outbox.ts): before each Bash command (and
 // Monitor's, which a Bash matcher gets as Bash calls, 2.1.314 docs) and each MCP tool, so a call
-// the person registered as a send stops in any session but an orchestrator's. Two matchers, as
-// docs say only `Bash`-like ones get Monitor's; a call matches one of them, so the hook runs once.
+// the person registered as a send stops in any session but an orchestrator's or its helper's
+// (sendsOutside in outbox.ts). Two matchers, as docs say only `Bash`-like ones get Monitor's; a
+// call matches one of them, so the hook runs once.
 const guardHooks = (home: string) =>
   ['Bash', 'mcp__.*'].map((matcher) => ({
     matcher,

@@ -71,9 +71,11 @@ import {
   guardMatch,
   guardRegExp,
   guardsWith,
+  marksSent,
   Outbox,
   type OutboxItem,
   readGuards,
+  type Sender,
   writeGuards,
 } from './outbox'
 import { branchOf, sessionName } from './place'
@@ -127,7 +129,6 @@ import {
   parseRef,
   SELF,
   type Session,
-  type SessionRole,
   seatHelps,
   Todos,
 } from './todos'
@@ -390,28 +391,35 @@ const USAGE = `usage:
                                    review), so ls and show list it next to the task. Until then
                                    they list the remote branches that hold the task's own
                                    commits, none for a task that made none
-  nod outbox [--all] [--json]      the messages to go outside (a messenger post or reply) that
+  nod outbox [--all] [--json]      the messages to go outside (a messenger post or reply, a code
+                                   review, a comment on a pull request or an issue) that
                                    sessions put in and that are neither sent nor dropped yet,
                                    oldest first, each with its body whole (--all: those too;
-                                   --json: a JSON line each). Only the orchestrator session sends:
-                                   it reads these, asks the person, sends them with the person's
-                                   own tools and marks each sent. nod sends nothing itself
+                                   --json: a JSON line each). The orchestrator reads these, asks
+                                   the person, sends them with the person's own tools and marks
+                                   each sent; it and its helpers alone send, a helper what the
+                                   person saw whole in its window. nod sends nothing itself
   nod outbox add --to <place> [--for <user ID,...>]... --by <who wants it> --why <one line>
                  [--source <link>] [--after o<n>] [--project <project>] <body... | ->
                                    put a message in as o<n>, instead of sending it: --to where it
                                    goes (a channel, the thread's first message's link, a message's
-                                   link), --for the messenger user IDs it is for, --by who wanted
-                                   it, --why what it is for, --source what it comes from; - reads
-                                   the body from stdin. The Claude session that runs it and its
-                                   project are kept with it (--project: for a session of no
-                                   project). Refused while one to the same place for the same
-                                   user IDs is added, or was sent in the last 24 hours, naming it:
+                                   link, a pull request's or an issue's link), --for the messenger
+                                   user IDs it is for, --by who wanted it, --why what it is for
+                                   (a review's kind too), --source what it comes from, the same
+                                   link for what one piece of work puts in (a review and the
+                                   reply that tells of it); - reads the body from stdin. The
+                                   Claude session that runs it and its project are kept with it
+                                   (--project: for a session of no project). Refused while one
+                                   to the same place for the same user IDs is added, or was
+                                   sent in the last 24 hours, naming it:
                                    a reply that follows it on purpose (a result after "I'll check")
                                    names the latest with --after; one that replaces it goes in once
                                    it is dropped
   nod outbox sent <o<n>> <link>    mark it sent, where it went, one dropped meanwhile too (it keeps
-                                   why): only from the orchestrator session or a shell, not
-                                   another session or a worker
+                                   why): only from the orchestrator's session, its helper's, or
+                                   a shell, not another session or a worker. One sent without
+                                   the outbox goes in first (add), then is marked sent, so a
+                                   message to the same place and people is still refused
   nod outbox drop <o<n>> [--reason <text>]
                                    mark it dropped, not to be sent. Who marked either and when
                                    stay with it; one sent stays so
@@ -421,8 +429,9 @@ const USAGE = `usage:
                                    anywhere in it, . taking line breaks too, or, starting with
                                    mcp__, one an MCP tool's whole
                                    name must match. nod's PreToolUse hook (nod hook guard) stops
-                                   such a call in every session but an orchestrator's (a project's,
-                                   a helper's, a relay's, a worker's, one nod does not know), with
+                                   such a call in every session but an orchestrator's and its
+                                   helpers' (a project's, a project helper's, a relay's, a
+                                   worker's, one nod does not know), with
                                    how to put it in the outbox instead. With none, it stops
                                    nothing. One that matches any command (it matches empty
                                    text), nod outbox add or nod's decide tool is refused. Only a
@@ -570,7 +579,7 @@ const USAGE = `usage:
                                    written before it: the same questions asked again in the same
                                    prompt show. guard, before each Bash command and MCP tool, a
                                    worker's too, stops what nod outbox guard lists but in an
-                                   orchestrator's session.
+                                   orchestrator's session or its helper's.
                                    permission allows a worker's
                                    command that only touches what its folder can make again:
                                    rm -rf of paths holding no uncommitted work in its worktree,
@@ -1155,9 +1164,7 @@ async function outboxCommand([sub, ...args]: string[]): Promise<void> {
       actorFromEnv(),
     )
     printOutbox(added)
-    console.log(
-      `o${added.id} waits in the outbox: the orchestrator asks the person and sends it, as no other session does`,
-    )
+    console.log(`o${added.id} waits in the outbox: the orchestrator asks the person and sends it`)
     return
   }
   if (sub === 'sent' || sub === 'drop') {
@@ -1176,13 +1183,13 @@ async function outboxCommand([sub, ...args]: string[]): Promise<void> {
       printOutbox(box.close(id, { status: 'dropped', note: values.reason ?? null }, actorFromEnv()))
       return
     }
-    // Only the orchestrator sends, so a session that is not one, a worker too, marks nothing sent.
-    // By CLAUDECODE, as nod outbox guard rm goes: NOD_ACTOR makes no Claude session a shell here.
+    // Only the orchestrator and its helpers send, so another session, a worker too, marks nothing
+    // sent. By CLAUDECODE, as nod outbox guard rm goes: NOD_ACTOR makes no Claude session a shell.
     const session = process.env.CLAUDE_CODE_SESSION_ID
-    const role = session ? (new Todos(ledger).session(session)?.role ?? null) : null
-    if (process.env.NOD_TASK !== undefined || (process.env.CLAUDECODE && role !== 'orchestrator')) {
+    const sender = session ? senderOf(new Todos(ledger), session) : null
+    if (!marksSent(sender, Boolean(process.env.CLAUDECODE), process.env.NOD_TASK !== undefined)) {
       throw new Error(
-        'only the orchestrator sends, so only its session, or you from a shell, marks a message sent',
+        'only the orchestrator and its helpers send, so only their sessions, or you from a shell, mark a message sent',
       )
     }
     printOutbox(box.close(id, { status: 'sent', url: url ?? '' }, actorFromEnv()))
@@ -1700,25 +1707,32 @@ async function askHook(): Promise<never> {
   process.exit(0)
 }
 
+// The session of that Claude ID as the outbox weighs it (outbox.ts Sender); null for one nod open
+// did not open.
+function senderOf(todos: Todos, sessionKey: string): Sender {
+  const s = todos.session(sessionKey)
+  return s === null ? null : { role: s.role, helps: todos.helps(s.id) }
+}
+
 // `nod hook guard`: the outbox guard (outbox.ts), before each Bash command and MCP tool of a
 // session with nod's hooks. It prints the deny alone, for a call that matches a guard the person
-// registered in a session that is no orchestrator's, and nothing else; it exits 0 whatever goes
-// wrong. With no guard, or none matching, it reads no ledger. A call that matched in a session
-// whose role the ledger could not give (busy, say) is stopped as any other's: it goes to the
-// outbox, or is tried again.
+// registered in a session that is no orchestrator's nor its helper's (sendsOutside), and nothing
+// else; it exits 0 whatever goes wrong. With no guard, or none matching, it reads no ledger. A
+// call that matched in a session whose role the ledger could not give (busy, say) is stopped as
+// any other's: it goes to the outbox, or is tried again.
 async function guardHook(): Promise<never> {
   console.log = console.error
   try {
     const event = GuardEvent.parse(JSON.parse(await Bun.stdin.text()))
     const guard = guardMatch(readGuards(home), event.tool_name, event.tool_input)
     if (guard !== null) {
-      let role: SessionRole | null = null
+      let sender: Sender = null
       try {
-        role = new Todos(new Ledger(home)).session(event.session_id)?.role ?? null
+        sender = senderOf(new Todos(new Ledger(home)), event.session_id)
       } catch (error) {
         console.error(`nod: could not read this session's role: ${message(error)}`)
       }
-      const deny = guardDeny(guard, role, process.env.NOD_TASK !== undefined)
+      const deny = guardDeny(guard, sender, process.env.NOD_TASK !== undefined)
       if (deny !== null) await Bun.write(Bun.stdout, `${JSON.stringify(deny)}\n`)
     }
   } catch (error) {

@@ -4,24 +4,26 @@ import { dirname, join } from 'node:path'
 import type { Compilable, Generated } from 'kysely'
 import { z } from 'zod'
 import { type Ledger, now, queryBuilder, runQuery } from './ledger'
-import type { SessionRole } from './todos'
+import type { Seat } from './todos'
 import { clean } from './view'
 
-// The outbox: what a session wants sent outside (a messenger post or reply), kept in the ledger
-// until the orchestrator, the one session that sends, has asked the person and sent it, or it is
-// dropped. So the person approves in one place, and nothing sent or waiting is lost between
-// sessions. nod sends nothing itself: the orchestrator sends with the person's own tools, then
-// records where it went (`nod outbox sent`). The guard (guardMatch, guardDeny) is a PreToolUse
-// hook of nod's (settings.ts) that stops any other session running what the person registered as
-// a send. What decides is pure here; cli.ts reads and prints.
+// The outbox: what a session wants sent outside (a messenger post or reply, a code review or a
+// comment on a pull request or an issue), kept in the ledger until the orchestrator, which with
+// its helpers alone sends (sendsOutside), has asked the person and sent it, or it is dropped. So
+// the person approves in one place, and nothing sent or waiting is lost between sessions. nod sends
+// nothing itself: the orchestrator or its helper sends with the person's own tools, then records
+// where it went (`nod outbox sent`). The guard (guardMatch, guardDeny) is a PreToolUse hook of
+// nod's (settings.ts) that stops any other session running what the person registered as a send.
+// What decides is pure here; cli.ts reads and prints.
 
 export const OUTBOX_STATUSES = ['added', 'sent', 'dropped'] as const
 export type OutboxStatus = (typeof OUTBOX_STATUSES)[number]
 
-// `place`: where it goes, as the session wrote it: a channel, a thread, a message's link; broad, so
-// a code review's comment could go here too. `recipients`: the messenger's user IDs it is for,
-// each once, sorted (recipientsOf); none for a post to a channel. `requester`: who wanted it sent,
-// `purpose`: what it is for, one line, `source`: a link to what it comes from. `afterId`: the
+// `place`: where it goes, as the session wrote it: a channel, a thread, a message's link, a pull
+// request's or an issue's link. `recipients`: the messenger's user IDs it is for, each once, sorted
+// (recipientsOf); none for a post to a channel or a comment on a pull request. `requester`: who
+// wanted it sent, `purpose`: what it is for, one line, `source`: a link to what it comes from, the
+// same for what one piece of work puts in (a review and the reply that tells of it). `afterId`: the
 // message it follows on purpose (--after). `sessionKey`: the Claude session that added it, null
 // for a shell; `projectId`: that session's project, or the one given. `actor`: who added it, as a
 // todo's change records (actorFromEnv). `sentUrl`: where it went once sent; `note`: why it was
@@ -326,27 +328,42 @@ export function guardsWith(guards: readonly string[], guard: string): string[] {
   return guards.includes(guard) ? [...guards] : [...guards, guard]
 }
 
-// The hook's answer to a call that matched `guard` in a session of `role` (null: one nod knows by
-// no role, a worker's or one nod open did not open among them): none for an orchestrator's, which
-// sends; a deny for any other's, whose reason Claude Code gives the model as the call's result.
-// `worker`: the hook runs in a nod worker (NOD_TASK), which cannot reach the outbox.
-export function guardDeny(guard: string, role: SessionRole | null, worker = false) {
-  if (role === 'orchestrator') return null
+// A session as the outbox weighs it: its role and whom it helps (an orchestrator by its name, a
+// project by its id); null for one nod knows by no role, a worker's or one nod open did not open
+// among them.
+export type Sender = Pick<Seat, 'role' | 'helps'> | null
+
+// That a session sends outside: an orchestrator's, or a helper's of an orchestrator, which the
+// person has beside it; not a project's own, its helper's, a relay's or one of no role.
+export const sendsOutside = (s: Sender): boolean =>
+  s !== null && (s.role === 'orchestrator' || (s.role === 'helper' && typeof s.helps === 'string'))
+
+// That nod outbox sent may mark a message sent: from a shell, or from a session that sends; never
+// from a worker (`worker`: NOD_TASK), whatever session it runs in. `claude`: a Claude session runs
+// it (CLAUDECODE), `s` that session.
+export const marksSent = (s: Sender, claude: boolean, worker: boolean): boolean =>
+  !worker && (!claude || sendsOutside(s))
+
+// The hook's answer to a call that matched `guard` in session `s`: none for one that sends
+// (sendsOutside); a deny for any other's, whose reason Claude Code gives the model as the call's
+// result. `worker`: the hook runs in a nod worker (NOD_TASK), which cannot reach the outbox.
+export function guardDeny(guard: string, s: Sender, worker = false) {
+  if (sendsOutside(s)) return null
   if (worker) {
     return {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there. Do not send it another way. A nod worker cannot reach nod's outbox: put the draft in your final report, with where it goes and who it is for, and the session that hears of your task puts it in the outbox.`,
+        permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session and its helpers send messages outside, once the person has approved them there. Do not send it another way. A nod worker cannot reach nod's outbox: put the draft in your final report, with where it goes and who it is for, and the session that hears of your task puts it in the outbox.`,
       },
     }
   }
-  const who = role === null ? 'a session nod knows by no role' : `a ${role} session`
+  const who = s === null ? 'a session nod knows by no role' : `a ${s.role} session`
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session sends messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread or message link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox.`,
+      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session and its helpers send messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread, message, pull request or issue link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox.`,
     },
   }
 }
