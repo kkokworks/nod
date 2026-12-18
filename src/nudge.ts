@@ -102,7 +102,7 @@ export type SentState = {
   linked: boolean
   // nod lands it (lands in done.ts), merged it, or its landing was stopped.
   landing: boolean
-  // A task waits to start from it, which its work goes on in.
+  // A task comes after it, not cancelled, which its work goes on in.
   followed: boolean
   // Someone but nod and its workers changed the task's todo since the task ended (dealtWith): its
   // session took it on, told the person or noted why it waits.
@@ -203,7 +203,7 @@ export function age(since: string, now: Date): string {
 // What the orchestrator hears of the messages the outbox has held unsent.
 export function outboxText(items: OutboxItem[], now: Date): string {
   return [
-    'in the outbox, added and not sent:',
+    `in the outbox, added and not sent, as of ${localTime(now)}:`,
     ...items.map(
       (i) =>
         `o${i.id} ${clean(oneLine(i.place, 60))} · ${forWhom(i)} · ${clean(oneLine(i.purpose, 80))} · ${age(i.createdAt, now)}`,
@@ -242,6 +242,10 @@ function nudgeIn(ledger: Ledger, now: Date, slot: Slot, unsent: UnsentTask[]): v
   const today = localDay(now)
   const since = dayStart(now)
   const told = ledger.nudgedSince(since)
+  // What a notice still waits to tell, as its session is off, is not told of again meanwhile: it
+  // would come all at once as the session opens.
+  const unsentKeys = new Set(ledger.nudgesUnsent().map((n) => `${n.kind}:${n.ref}`))
+  const waits = (kind: NudgeKind, ref: number): boolean => unsentKeys.has(`${kind}:${ref}`)
   const at = now.toISOString()
   const changes = todos.changesSince(since)
   const groups = new Map<string, { to: Target; rows: DueRow[] }>()
@@ -249,6 +253,7 @@ function nudgeIn(ledger: Ledger, now: Date, slot: Slot, unsent: UnsentTask[]): v
     const tasks = ledger.tasksOf(t.id).map((task) => task.status)
     const isTouched = touched(tasks, changes.get(t.id) ?? [])
     if (!dueUntold(t, today, isTouched, toldAt(told, slot, t.id).length > 0)) continue
+    if (waits(slot, t.id)) continue
     const hasSession = t.projectId !== null && todos.latestSession(t.projectId) !== null
     const to = dueTarget(t, slot, hasSession, todos.orchestratorFor(t.projectId))
     if (to === null) continue
@@ -268,7 +273,9 @@ function nudgeIn(ledger: Ledger, now: Date, slot: Slot, unsent: UnsentTask[]): v
   // Each again as the ledger stands in this transaction: since git was read, another tick may have
   // told of it, or it was linked, collected or sent on.
   for (const { task, kind, pushed } of unsent) {
-    if (!tellsUnsent(task, toldAt(told, 'unsent', task.id), now)) continue
+    if (!tellsUnsent(task, toldAt(told, 'unsent', task.id), now) || waits('unsent', task.id)) {
+      continue
+    }
     const { status, collectedAt } = ledger.get(task.id)
     if (status !== 'succeeded' || collectedAt !== null || ledger.links(task.id).length > 0) continue
     const note = unsentText(task, kind, pushed, task.todoId)
@@ -278,6 +285,7 @@ function nudgeIn(ledger: Ledger, now: Date, slot: Slot, unsent: UnsentTask[]): v
   const waiting = new Map<string, OutboxItem[]>()
   for (const item of new Outbox(ledger).list(['added'])) {
     if (!tellAgain(item.createdAt, toldAt(told, 'outbox', item.id), now, OUTBOX_FIRST_MS)) continue
+    if (waits('outbox', item.id)) continue
     const to = todos.orchestratorFor(item.projectId)
     if (to !== null) waiting.set(to, [...(waiting.get(to) ?? []), item])
   }
@@ -320,7 +328,7 @@ export async function unsentTasks(
       retro: false,
       linked: false,
       landing: lands(ledger, task) || landing?.mergedAt != null || landing?.stopped != null,
-      followed: ledger.waiting(task.id).length > 0,
+      followed: ledger.followers(task.id).length > 0,
       dealt:
         task.todoId !== null &&
         task.finishedAt !== null &&

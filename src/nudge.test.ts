@@ -26,6 +26,7 @@ import {
   UNSENT_FIRST_MS,
   type Unsent,
   unsentKind,
+  unsentTasks,
   unsentText,
 } from './nudge'
 import { Outbox, type OutboxItem } from './outbox'
@@ -509,6 +510,39 @@ test('a repo task goes as not pushed while its commits are on no remote, then as
   ])
   ledger.link(id, ['https://example.com/pr/2'])
   expect(await said(at(10))).toEqual([])
+})
+
+test('a task another comes after is not told of while that one goes on, and is once it is cancelled', async () => {
+  const { ledger, todos, p } = setup()
+  const first = todos.delegateNew(brief('Draft the report'), p.id, 'human')
+  ledger.succeed(first)
+  const next = todos.delegateNew({ ...brief('Finish the report'), after: [first] }, p.id, 'human')
+  ledger.setRunning(next, tmp.make('nod-nudge-ws-'))
+  const kinds = async () =>
+    (await unsentTasks(ledger, () => true)).map((u) => [u.task.id, u.kind] as const)
+  expect(await kinds()).toEqual([])
+  ledger.cancel(next, 'human: not needed')
+  expect(await kinds()).toEqual([[first, 'untold']])
+})
+
+test('while the session to tell is off, nod keeps one notice of a thing waiting, not one a telling', async () => {
+  const { ledger, todos, at, tick, sent } = setup()
+  const q = todos.addProject({ title: 'Health', outcome: null }, 'human')
+  todos.addSession(q.id, D, '/work/q')
+  const report = todos.delegateNew(brief('Look into the slow page'), q.id, 'human')
+  ledger.succeed(report)
+  const waiting = () =>
+    ledger.unsentNotices().filter((n) => n.event === 'nudge' && n.taskId === report)
+  for (const when of [at(9), at(9, 30), at(10), at(9, 0, 2), at(9, 30, 2)]) await tick(when)
+  expect(waiting()).toHaveLength(1)
+  expect(sent.some((s) => s.content.includes(`n${report} `))).toBe(false)
+  todos.setSocket(D, '/socks/q')
+  const told = async (when: Date) =>
+    (await tick(when)).filter((s) => s.content.includes(`n${report} Look into`))
+  const opened = await told(at(9, 31, 2))
+  expect(opened.map((s) => s.socket)).toEqual(['/socks/q'])
+  expect(opened[0]?.content.match(/nobody has marked/g)).toHaveLength(1)
+  expect(await told(at(10, 1, 2))).toHaveLength(1)
 })
 
 test('a message the outbox held unsent goes to the orchestrator of its project, or the one opened last', async () => {
