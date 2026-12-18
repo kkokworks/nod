@@ -256,7 +256,7 @@ test('what a session hears of a task whose result went nowhere says how, and wha
   expect(next).toContain('nod todo set t3 --add-note')
   const unlinked = unsentText(task, 'unlinked', ['origin/feat/export'], 3)
   expect(unlinked).toContain('its branch is on origin/feat/export, but nod has no link')
-  expect(unlinked).toContain('next: nod link n9 <pull request url>')
+  expect(unlinked).toContain('next: nod link n9 <its pull request url, or wherever it went>')
   const untold = unsentText(task, 'untold', [], 3)
   expect(untold).toContain('a report nobody has marked as told to the person')
   expect(untold).toContain("then mark it told with nod todo set t3 --add-note '")
@@ -604,6 +604,25 @@ test('a decision only a person answers that a session answered is told to the or
   )
   expect(north[0]).not.toContain('question')
   expect(sent.filter((s) => s.socket === '/socks/south')).toEqual([])
+})
+
+test('a repo task whose tip the default branch has already is not told of as pushed', async () => {
+  const { ledger, todos, p } = setup()
+  const repo = repoWithBranch('nod/export')
+  const id = todos.delegateNew(
+    { ...brief('Add the export', repo), branch: 'nod/export' },
+    p.id,
+    'human',
+  )
+  ledger.succeed(id)
+  const kinds = async () =>
+    (await unsentTasks(ledger, () => true)).map((u) => [u.task.id, u.kind] as const)
+  expect(await kinds()).toEqual([[id, 'unpushed']])
+  // Merged into main elsewhere: its tip is on origin/main, which holds it as a pushed branch would.
+  git(repo, 'merge', '-q', '--ff-only', 'nod/export')
+  git(repo, 'push', '-q', 'origin', 'main')
+  git(repo, 'remote', 'set-head', 'origin', 'main')
+  expect(await kinds()).toEqual([])
 })
 
 test('nod today lists the succeeded tasks whose result went nowhere by how, and the messages the outbox held', async () => {

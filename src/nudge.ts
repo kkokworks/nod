@@ -1,8 +1,9 @@
 import { dayOf, localDay, localTime } from './days'
 import { lands } from './done'
-import { ownCommits } from './gc'
+import { landed, ownCommits } from './gc'
 import type { Ledger, Nudged, NudgeKind, Task } from './ledger'
 import { forWhom, Outbox, type OutboxItem } from './outbox'
+import { branchOf } from './place'
 import { message, readAtOnce } from './proc'
 import { type Change, SELF, type Todo, Todos } from './todos'
 import { clean, oneLine } from './view'
@@ -100,7 +101,8 @@ export type SentState = {
   retro: boolean
   // A link on the task: where its result went (a pull request, a posted review).
   linked: boolean
-  // nod lands it (lands in done.ts), merged it, or its landing was stopped.
+  // nod lands it (lands in done.ts), merged it, or its landing was stopped; or the default branch
+  // has its tip already.
   landing: boolean
   // A task comes after it, not cancelled, which its work goes on in.
   followed: boolean
@@ -183,7 +185,7 @@ export function unsentText(
     ],
     unlinked: [
       `its branch is on ${pushed.join(', ')}, but nod has no link to its pull request`,
-      `nod link ${n} <pull request url>, so nod follows its reviews, CI and merge`,
+      `nod link ${n} <its pull request url, or wherever it went>, so nod follows its reviews, CI and merge`,
     ],
     untold: [
       'a report nobody has marked as told to the person',
@@ -322,12 +324,20 @@ export async function unsentTasks(
       console.error(`nod: could not read task n${task.id}'s branch: ${message(error)}`)
       return null
     })
+    // A tip the default branch has already (merged elsewhere, or moved onto it with no commits of
+    // its own, which reads as pushed there: ownCommits) has nothing left to land.
+    const inMain =
+      task.repo !== null &&
+      own !== null &&
+      own !== 'none' &&
+      landed(task.repo, `refs/heads/${branchOf(task)}`)
     const state: SentState = {
       status: task.status,
       collected: false,
       retro: false,
       linked: false,
-      landing: lands(ledger, task) || landing?.mergedAt != null || landing?.stopped != null,
+      landing:
+        inMain || lands(ledger, task) || landing?.mergedAt != null || landing?.stopped != null,
       followed: ledger.followers(task.id).length > 0,
       dealt:
         task.todoId !== null &&
