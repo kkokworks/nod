@@ -5,6 +5,17 @@ import { transcriptPath } from './account'
 import { type CalendarEvent, calendarBuild, readEvents } from './calendar'
 import { addDays, dayOf, localDay, localTime, parseWhen, REPEATS, type Repeat } from './days'
 import { type Teller, unheardWork } from './inbox'
+import type { Task } from './ledger'
+import {
+  age,
+  OUTBOX_FIRST_MS,
+  UNSENT,
+  UNSENT_FIRST_MS,
+  type Unsent,
+  unsentTasks,
+  waitedLong,
+} from './nudge'
+import { forWhom, Outbox } from './outbox'
 import { message } from './proc'
 import { running, sessionState } from './screens'
 import { openBoard, openMcp, openSettings } from './settings'
@@ -37,7 +48,15 @@ import {
   withLine,
 } from './todos'
 import { SCHEDULE_OFF, scheduleEnv, tryWatch } from './triggers'
-import { NO_DUE_SHOWN, noDue, nudgeLine, STALE_DAYS, type Trust, UNTOLD_HOURS } from './trust'
+import {
+  NO_DUE_SHOWN,
+  noDue,
+  nudgeLine,
+  reviewDue,
+  STALE_DAYS,
+  type Trust,
+  UNTOLD_HOURS,
+} from './trust'
 import { changeText, clean, cutLine, helperOpens, indent, oneLine } from './view'
 
 // How much of a description a list shows: a sentence or two, enough to pick a project by.
@@ -84,7 +103,13 @@ export const TODO_USAGE = `  nod in <what...> [--notes <text>] [--source <channe
                                    picks it for that day. Done makes a repeating todo's next one,
                                    its dates whole periods on from the schedule
   nod today [<day>] [--days <n>]   the day's events, read from macOS Calendar, then its open
-                                   todos: overdue, scheduled, due, and picked for its focus.
+                                   todos: overdue, scheduled, due, the waiting ones overdue or
+                                   due apart (due, waiting), and picked for its focus. For today
+                                   also the succeeded tasks whose result went nowhere, 10 minutes
+                                   on, as nod tick tells of them, by how (unsent: not pushed,
+                                   pushed, no link, report not told), the messages the outbox has
+                                   held 30 minutes (outbox, not sent), and above all how long ago
+                                   the last weekly review was, once over 7 days.
                                    --days goes on for n days, showing those that hold something
   nod todo check [--nudge|--json]  whether the lists can be trusted: the inbox and its oldest
                                    todo, overdue, today, projects with no next action, people
@@ -1028,16 +1053,30 @@ export async function todayCommand(todos: Todos, home: string, args: string[]): 
         ? `events: no calendar; on macOS, build one with sh ${calendarBuild}`
         : null
   const calendar = 'error' in read || read.events === null ? [] : read.events
+  const now = new Date()
+  const trusted = first === today ? todos.trust(today) : null
+  // A weekly review overdue goes above all, as the lists drift without one.
+  if (trusted !== null && reviewDue(trusted)) {
+    console.log(`weekly review: the last was ${trusted.sinceReview} days ago`)
+  }
   for (let i = 0; i < count; i += 1) {
     const day = addDays(first, i)
     // An event that began before the first day is still going on it.
     const events = calendar.filter(
       (e) => dayOf(e.start) === day || (i === 0 && dayOf(e.start) < day),
     )
-    // Overdue is as of the first day; on later days those todos are already listed.
-    const groups = Object.entries(todos.day(day)).filter(
-      ([group, ts]) => ts.length > 0 && (i === 0 || group !== 'overdue'),
-    )
+    // Overdue is as of the first day; on later days those todos are already listed. The waiting
+    // todos due by the day show apart from the next actions: someone else holds them.
+    const { overdue, scheduled, due, focus } = todos.day(day)
+    const late = i === 0 ? overdue : []
+    const waits = (t: Todo): boolean => t.status === 'waiting'
+    const groups = Object.entries({
+      overdue: late.filter((t) => !waits(t)),
+      scheduled,
+      due: due.filter((t) => !waits(t)),
+      'due, waiting': [...late, ...due].filter(waits),
+      focus,
+    }).filter(([, ts]) => ts.length > 0)
     if (i > 0 && events.length === 0 && groups.length === 0) continue
     const weekday = new Date(`${day}T12:00`).toLocaleDateString('en-US', { weekday: 'short' })
     console.log(`${day} ${weekday}`)
@@ -1054,7 +1093,49 @@ export async function todayCommand(todos: Todos, home: string, args: string[]): 
       console.log(name)
       for (const t of ts) console.log(`  ${line(todos, t)}`)
     }
+    if (i === 0 && trusted !== null) for (const l of await waitingWork(todos, now)) console.log(l)
   }
+}
+
+// What waits on a session now, as the tick tells of it (nudge.ts): the succeeded tasks whose result
+// went nowhere, by how (unsentKind), each once UNSENT_FIRST_MS has passed since it succeeded, and
+// the messages the outbox held unsent, each once it waited OUTBOX_FIRST_MS.
+export async function waitingWork(todos: Todos, now: Date): Promise<string[]> {
+  const unsent = await unsentTasks(
+    todos.ledger,
+    (t) => t.finishedAt !== null && waitedLong(t.finishedAt, now, UNSENT_FIRST_MS),
+  )
+  const items = new Outbox(todos.ledger)
+    .list(['added'])
+    .filter((i) => waitedLong(i.createdAt, now, OUTBOX_FIRST_MS))
+  const projectOf = (t: Task): string => {
+    const id = todos.projectOf(t)
+    return id === null ? '' : ` · p${id} ${todos.project(id).title}`
+  }
+  const heads: Record<Unsent, string> = {
+    unpushed: 'unsent: not pushed',
+    unlinked: 'unsent: pushed, no link',
+    untold: 'unsent: report not told',
+  }
+  const tasks = UNSENT.flatMap((kind) => {
+    const of = unsent.filter((u) => u.kind === kind)
+    if (of.length === 0) return []
+    return [
+      heads[kind],
+      ...of.map(({ task: t, pushed }) => {
+        const on = pushed.length === 0 ? '' : ` · on ${pushed.join(', ')}`
+        return `  n${String(t.id).padEnd(4)} ${oneLine(t.brief, 80)}  · succeeded ${localTime(new Date(t.finishedAt ?? ''))}${projectOf(t)}${on}`
+      }),
+    ]
+  })
+  return [
+    ...tasks,
+    ...(items.length === 0 ? [] : ['outbox, not sent']),
+    ...items.map(
+      (i) =>
+        `  o${String(i.id).padEnd(4)} ${clean(oneLine(i.purpose, 80))}  · ${clean(oneLine(i.place, 60))} · ${forWhom(i)} · ${age(i.createdAt, now)}`,
+    ),
+  ]
 }
 
 function eventLine(e: CalendarEvent): string {

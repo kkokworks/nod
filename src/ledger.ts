@@ -274,7 +274,8 @@ export type Decision = {
 // (`answered`, decisions.ts's noticeAnswered; the answer is the decision's, or `note` for one a
 // person's tell went on past), or nod resuming a task once the usage limit that stopped it reset
 // (`resumed`, resumeDue in worker.ts), or a review or failed CI on the task's pull request (`pr`,
-// addPrNotice). One is only the ledger's record, told to no session: a call nod sent back
+// addPrNotice), or what nod tells of again by itself (`nudge`, the whole message in `note`,
+// nudge.ts). One is only the ledger's record, told to no session: a call nod sent back
 // (`sent_back`, with the command in `note`, allow.ts). `attemptId`: the
 // task's latest turn as it happened. `sessionId` and `sentAt`: the session it went to and when; null
 // and set for one closed unsent, which had no session to go to (a task in no project, a decision's
@@ -291,6 +292,7 @@ export type NoticeEvent =
   | 'resumed'
   | 'pr'
   | 'sent_back'
+  | 'nudge'
 export type Notice = {
   id: number
   taskId: number | null
@@ -315,6 +317,13 @@ export type Notice = {
   toldBy: string | null
   sentAt: string | null
 }
+
+// What nod told of again by itself (nudge.ts), and when: a todo due by today that nobody touched,
+// at the start of the day (`morning`) or its end (`evening`); a succeeded task whose result went
+// nowhere (`unsent`); a message the outbox held unsent (`outbox`). `ref`: the todo's, task's or
+// message's id.
+export type NudgeKind = 'morning' | 'evening' | 'unsent' | 'outbox'
+export type Nudged = { kind: NudgeKind; ref: number; at: string }
 
 export type Stats = {
   tasks: Record<TaskStatus, number>
@@ -959,6 +968,16 @@ export const MIGRATIONS = [
   `,
   // v47: the seat that told a person's words (Notice.toldBy); null for the rest.
   `alter table notices add column told_by text`,
+  // v48: what nod told of again by itself (nudge.ts), each thing by its kind and id (`ref`: a todo's,
+  // a task's or an outbox message's), so it tells of each no more often than nudge.ts allows.
+  `
+  create table nudges (
+    kind text not null,
+    ref integer not null,
+    at text not null
+  );
+  create index nudges_at on nudges(at);
+  `,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
@@ -997,6 +1016,7 @@ type Tables = {
   landings: Landing
   runs: Omit<Run, 'id'> & { id: Generated<number> }
   notices: Omit<Notice, 'id'> & { id: Generated<number> }
+  nudges: Nudged
 }
 
 // Kysely only builds and type-checks the queries; bun:sqlite runs them (runQuery), so the ledger
@@ -2424,6 +2444,29 @@ export class Ledger {
         .limit(1),
     )
     return n?.sentTo ?? null
+  }
+
+  // ── nudges (nudge.ts) ──
+
+  // What nod told of again since `since` (an ISO time), oldest first.
+  nudgedSince(since: string): Nudged[] {
+    return this.run(
+      q.selectFrom('nudges').selectAll().where('at', '>=', since).orderBy('at').orderBy('ref'),
+    )
+  }
+
+  // A notice nod tells of again by itself (`nudge`), with what it tells of as of `at` (an ISO time,
+  // the tick's), in one transaction.
+  addNudge(
+    n: Pick<Notice, 'taskId' | 'projectId' | 'helper' | 'note'>,
+    told: Omit<Nudged, 'at'>[],
+    at: string,
+  ): number {
+    return this.db.transaction(() => {
+      const id = this.addNotice({ ...n, event: 'nudge' })
+      for (const t of told) this.run(q.insertInto('nudges').values({ ...t, at }))
+      return id
+    })()
   }
 
   // ── reporting ──

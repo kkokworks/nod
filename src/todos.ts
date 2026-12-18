@@ -722,6 +722,34 @@ export class Todos {
     }
   }
 
+  // The next actions and waiting todos due on `day` or before, oldest first (nudge.ts).
+  openDue(day: string): Todo[] {
+    return this.run(
+      q
+        .selectFrom('todos')
+        .selectAll()
+        .where('status', 'in', ['next', 'waiting'])
+        .where('due', 'is not', null)
+        .orderBy('id'),
+    ).filter((t) => t.due !== null && dayOf(t.due) <= day)
+  }
+
+  // Of each todo changed since `since` (an ISO time), the fields each change set (nudge.ts).
+  changesSince(since: string): Map<number, string[][]> {
+    const rows = this.run(
+      q
+        .selectFrom('todoChanges')
+        .select(['todoId', 'actor', 'change', 'at'])
+        .where('at', '>=', since)
+        .orderBy('id'),
+    )
+    const changed = new Map<number, string[][]>()
+    for (const r of rows) {
+      changed.set(r.todoId, [...(changed.get(r.todoId) ?? []), Object.keys(parsed(r).change)])
+    }
+    return changed
+  }
+
   // What says whether the lists can be trusted, as of a day (trust.ts).
   trust(day: string): Trust {
     const changed = this.run(
@@ -889,6 +917,14 @@ export class Todos {
         .where('projectId', '=', projectId),
     )
     return row?.orchestrator ?? null
+  }
+
+  // The orchestrator nod tells of a project's work by itself (nudge.ts, noticeAgentAnswer), or of
+  // what is in no project (null): the one in charge of the project, else the orchestrator nod open
+  // opened last (the latest session of that role); null when there is none.
+  orchestratorFor(projectId: number | null): string | null {
+    const charge = projectId === null ? null : this.orchestratorOf(projectId)
+    return charge ?? this.namedSessions('orchestrator')[0]?.name ?? null
   }
 
   // The projects the orchestrator of that name is in charge of, finished ones too.
