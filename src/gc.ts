@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { NO_LAZY_FETCH, onRemote, worktreeStatus } from './branch'
+import { createdFrom, NO_LAZY_FETCH, onRemote, worktreeStatus } from './branch'
 import { removeTmp, tmpRoot } from './claude-tmp'
 import { FINISHED, type Ledger, type Task } from './ledger'
 import { branchOf, sessionName, settling } from './place'
@@ -492,6 +492,32 @@ export function landed(repo: string, ref: string): boolean {
   const same = () =>
     git('--literal-pathspecs', 'diff', '--quiet', '--submodule=short', ref, main, '--', ...files)
   return files.length === 0 || same().exitCode === 0
+}
+
+// What a repo task's branch holds of its own, past where its commits start (where landing recorded
+// them to start, else where the branch was created, else the remote's default branch): `none`, or
+// the remote branches holding its tip (`pushed`, empty while its last commits are on no remote).
+// Null without a repo, or once the repo or the branch is gone. ls (unlinkedPushes in cli.ts) and
+// the tick's nudges (nudge.ts) read it alike.
+// ponytail: a branch with no commits of its own moved onto a later default branch (a rebase onto
+// it) shows the remote branches holding that. ownStart would tell those apart, but it counts the
+// task's commits merged into the default branch as the default branch's, hiding where it went.
+export async function ownCommits(
+  ledger: Ledger,
+  t: Task,
+): Promise<'none' | { pushed: string[] } | null> {
+  const { repo } = t
+  if (repo === null) return null
+  const branch = branchOf(t)
+  const ref = `refs/heads/${branch}`
+  const git = (...args: string[]) => spawn(['git', '-C', repo, ...args])
+  // The repo or the branch is gone: nothing left to look in.
+  if ((await git('rev-parse', '--verify', '-q', ref)).code !== 0) return null
+  // With the branch's reflog gone, the default branch stands in for where its commits start.
+  const start =
+    ledger.landing(t.id)?.base ?? (await createdFrom(repo, branch)) ?? 'refs/remotes/origin/HEAD'
+  if ((await git('merge-base', '--is-ancestor', ref, start)).code === 0) return 'none'
+  return { pushed: await remotesHolding(repo, ref) }
 }
 
 // The remote branches holding `ref`'s commits. Only as fresh as the repo's last fetch; nod fetches

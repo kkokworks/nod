@@ -1297,6 +1297,28 @@ test('nod today shows the day without a calendar here, and later todos stay out 
   expect(await fails('today', 'someday')).toContain('not a day: someday')
 })
 
+test('nod today lists the waiting todos due by the day apart from the next actions', async () => {
+  const { ok } = runner()
+  await ok('in', 'Pay the invoice')
+  await ok('todo', 'set', 't1', '--status', 'next', '--due', '2020-01-01')
+  await ok('in', 'Get the sign-off')
+  await ok('todo', 'set', 't2', '--status', 'waiting', '--waiting-on', 'Kim', '--due', '2020-01-02')
+  await ok('in', 'Hear back on the quote')
+  await ok('todo', 'set', 't3', '--status', 'waiting', '--waiting-on', 'Lee', '--due', 'today')
+  await ok('in', 'Send the report')
+  await ok('todo', 'set', 't4', '--status', 'next', '--due', 'today')
+  const [, , ...rest] = await ok('today')
+  expect(rest).toEqual([
+    'overdue',
+    '  t1    next      Pay the invoice  · due 2020-01-01',
+    'due',
+    `  t4    next      Send the report  · due ${new Date().toLocaleDateString('sv-SE')}`,
+    'due, waiting',
+    '  t2    waiting   Get the sign-off  · waiting on Kim · due 2020-01-02 · since <time>',
+    `  t3    waiting   Hear back on the quote  · waiting on Lee · due ${new Date().toLocaleDateString('sv-SE')} · since <time>`,
+  ])
+})
+
 test('nod todo --json, check and its once-a-day nudge, and today over several days', async () => {
   const { ok, home } = runner()
   await ok('in', 'Pay the invoice', '--link', 'https://example.com/i/1')

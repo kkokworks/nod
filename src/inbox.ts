@@ -645,6 +645,8 @@ function noticeText(ledger: Ledger, n: Notice): string {
     return `${n.note ?? ''}\nnext: told ${localTime(at)} and waited since; check it still holds (nod todo, nod ls) before acting on it`
   }
   if (n.event === 'allowed') return allowedLine(n)
+  // What nod tells of again by itself (nudge.ts) says all it has to in its note.
+  if (n.event === 'nudge') return n.note ?? ''
   const task = ledger.get(n.taskId ?? 0)
   if (n.event === 'pr') {
     return [

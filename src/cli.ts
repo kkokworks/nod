@@ -13,12 +13,12 @@ import {
 } from './account'
 import { ALLOW, onPermissionRequest, PermissionEvent } from './allow'
 import { audit, auditLines, auditSince } from './audit'
-import { commitIn, configChanges, createdFrom, fromCommit } from './branch'
+import { commitIn, configChanges, fromCommit } from './branch'
 import { localTime } from './days'
 import { finished, NO_PERSON } from './decisions'
 import { followWork, sweep } from './done'
 import { AUTOCOMPACT_PCT, compactEnv, compactOn, setCompact } from './env'
-import { collect, dropTemps, type GcPick, type GcReport, remotesHolding } from './gc'
+import { collect, dropTemps, type GcPick, type GcReport, ownCommits } from './gc'
 import {
   AskEvent,
   asksBack,
@@ -79,7 +79,7 @@ import {
   writeGuards,
 } from './outbox'
 import { branchOf, sessionName } from './place'
-import { message, readAtOnce, spawn } from './proc'
+import { message, readAtOnce } from './proc'
 import { pullRequests } from './prs'
 import { MAX_RUNS, runEdit, runLine, runsOf, withRuns } from './runs'
 import {
@@ -197,7 +197,10 @@ const USAGE = `usage:
                                    before nod kept it has none, and one closed with no time it
                                    was answered (nod's own, or an answer to a task that had
                                    ended) is in no period.
-                                   --json: the groups as one JSON object
+                                   --json: the groups as one JSON object. One of the first
+                                   group goes to the orchestrator as it is answered too: the
+                                   one whose work the task is, else the one in charge of its
+                                   project, else the one nod open opened last
   nod cancel <task> [--reason <text>]
                                    end a task that has not ended (queued, running, waiting on a
                                    decision, or in error with nod to resume it once a usage
@@ -552,7 +555,24 @@ const USAGE = `usage:
                                    work, has a worker report again when Claude Code
                                    cut off the Stop hook checking its turn (its time limit, a
                                    sleep), restarts the workers due a restart, and resumes the
-                                   tasks a Claude usage limit stopped once its reset time passed
+                                   tasks a Claude usage limit stopped once its reset time passed.
+                                   From 09:00 it tells of the next actions and waiting todos due
+                                   by today that nobody took on today (no task of it going, no
+                                   change today to its status, notes or due date): a project's
+                                   next action to its session, to delegate or leave why not, the
+                                   rest to the orchestrator in charge of the project, else the one
+                                   nod open opened last; from 17:00 those still untouched to the
+                                   orchestrator, for the person; each todo twice a day at most.
+                                   A succeeded task whose result went nowhere goes to the
+                                   session that hears of it 10 minutes on: commits on no remote,
+                                   a branch on a remote with no link (nod link), or a report, of
+                                   no repo or no commits of its own, nobody marked as told; none
+                                   once linked, collected, landed by nod, or its todo changed by
+                                   anyone but nod since it ended (nod todo set t<n> --add-note
+                                   marks it told), but a branch on a remote waits for its link
+                                   all the same. A message the outbox has held unsent goes to the
+                                   orchestrator 30 minutes on. Each again every 30 minutes, three
+                                   times a day at most
   nod restart [<task...>]          start the Claude Code of these workers, or of every worker,
                                    again in the same terminal and conversation: at once between
                                    turns, after its turn otherwise, and only once nobody is
@@ -2293,27 +2313,15 @@ async function printTask(
 
 // The remote branches holding a succeeded task's branch, while it has no link: its result was
 // pushed, maybe under another name, and is waiting to be linked. None while the branch has no
-// commits of its own past where they start (where landing recorded them to start, else where the
-// branch was created): it sits on others' commits, which every remote branch made since may hold.
-// Only as fresh as the repo's last fetch; nod fetches only as it lands a repo's tasks (land.ts) and
-// as gc looks again at the branches it kept (dropMerged in gc.ts).
+// commits of its own past where they start (ownCommits in gc.ts): it sits on others' commits, which
+// every remote branch made since may hold. Only as fresh as the repo's last fetch; nod fetches only
+// as it lands a repo's tasks (land.ts) and as gc looks again at the branches it kept (dropMerged in
+// gc.ts).
 // Not waited on in turn: ls asks of several tasks at once (readAtOnce).
-// ponytail: a branch with no commits of its own moved onto a later default branch (a rebase onto
-// it) shows the remote branches holding that. ownStart would tell those apart, but it counts the
-// task's commits merged into the default branch as the default branch's, hiding where it went.
 async function unlinkedPushes(t: Task): Promise<string[]> {
-  const { repo } = t
-  if (repo === null || t.status !== 'succeeded' || ledger.links(t.id).length > 0) return []
-  const branch = branchOf(t)
-  const ref = `refs/heads/${branch}`
-  const git = (...args: string[]) => spawn(['git', '-C', repo, ...args])
-  // The repo or the branch is gone: nothing left to look in.
-  if ((await git('rev-parse', '--verify', '-q', ref)).code !== 0) return []
-  // With the branch's reflog gone, the default branch stands in for where its commits start.
-  const start =
-    ledger.landing(t.id)?.base ?? (await createdFrom(repo, branch)) ?? 'refs/remotes/origin/HEAD'
-  if ((await git('merge-base', '--is-ancestor', ref, start)).code === 0) return []
-  return remotesHolding(repo, ref)
+  if (t.repo === null || t.status !== 'succeeded' || ledger.links(t.id).length > 0) return []
+  const own = await ownCommits(ledger, t)
+  return own === null || own === 'none' ? [] : own.pushed
 }
 
 function printAttempt(a: Attempt): void {

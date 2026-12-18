@@ -1,7 +1,9 @@
-import type { Decision, DecisionReason, Ledger, Task } from './ledger'
+import { byAgent } from './audit'
+import { type Decision, type DecisionReason, type Ledger, ROOT_ANSWERS, type Task } from './ledger'
 import { notify, taskRef } from './notify'
 import { message } from './proc'
 import { Todos } from './todos'
+import { clean, oneLine } from './view'
 
 // The decisions a task asks the person, in the ledger: opening one (decide), closing those nothing
 // waits on any more (closeDecisions) and the task going on past them (goesOn), telling a to-do list
@@ -149,6 +151,7 @@ export function noticeAnswered(
   by: string | null = null,
   note: string | null = null,
 ): void {
+  for (const d of closed) noticeAgentAnswer(ledger, d.id, by)
   if (by === NO_PERSON) return
   for (const d of closed) {
     try {
@@ -169,6 +172,44 @@ export function noticeAnswered(
         `nod: could not record d${d.id}'s answer for the project's session: ${message(error)}`,
       )
     }
+  }
+}
+
+// Whether a closed decision is one only a person answers (all but ROOT_ANSWERS: permission, trust,
+// stuck, rule, land) that a Claude session or a worker answered or dropped, as nod audit's first
+// group has it.
+export const agentAnswered = (d: Decision): boolean =>
+  d.answer !== null && byAgent(d.answeredBy) && !ROOT_ANSWERS.includes(d.reason)
+
+// What the orchestrator hears of it: who, which decision, and what they said.
+export function agentAnsweredText(d: Decision, task: Pick<Task, 'id' | 'brief'>): string {
+  const said = clean(oneLine(d.answer ?? '', 200))
+  return [
+    `decision d${d.id} ${d.reason} on n${task.id} (${oneLine(task.brief, 60)}) was answered by ${clean(d.answeredBy ?? '')}, not the person: ${said}`,
+    'next: tell the person in a line; nod audit lists these too',
+  ].join('\n')
+}
+
+// As a session or a worker answers or drops a decision only a person answers (agentAnswered), the
+// orchestrator hears of it at once, with the next send (nudge.ts): the one whose work a task in no
+// project is, else the one in charge of the task's project or opened last (Todos.orchestratorFor).
+// Not when that orchestrator's session did it itself (`by`). Like noticeAnswered, one the ledger
+// cannot take only goes to stderr.
+export function noticeAgentAnswer(ledger: Ledger, decisionId: number, by: string | null): void {
+  try {
+    const d = ledger.decision(decisionId)
+    if (!agentAnswered(d)) return
+    const todos = new Todos(ledger)
+    const task = ledger.get(d.taskId)
+    const projectId = todos.projectOf(task)
+    const own = projectId === null ? (todos.noProjectWork(task)?.orchestrator ?? null) : null
+    const to = own ?? todos.orchestratorFor(projectId)
+    if (to === null || (by !== null && todos.latestNamed(to)?.sessionKey === by)) return
+    ledger.addNotice({ event: 'nudge', helper: to, note: agentAnsweredText(d, task) })
+  } catch (error) {
+    console.error(
+      `nod: could not tell the orchestrator who answered d${decisionId}: ${message(error)}`,
+    )
   }
 }
 

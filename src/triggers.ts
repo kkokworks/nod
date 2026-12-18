@@ -7,6 +7,7 @@ import { sendNotices } from './inbox'
 import { land, type Moved } from './land'
 import { Ledger } from './ledger'
 import { notify } from './notify'
+import { nudge } from './nudge'
 import { tellPrEvents } from './pr-events'
 import { message, runGroup } from './proc'
 import { prReads, pullRequests } from './prs'
@@ -106,6 +107,11 @@ export async function tick(
     : []
   await reportLostTells(ledger, home).catch((error) =>
     console.error(`nod: could not report the messages nod kept: ${message(error)}`),
+  )
+  // What nod tells of again by itself: the todos due by today nobody touched, the succeeded tasks
+  // whose result went nowhere, the messages the outbox held unsent (nudge.ts). Sent just below.
+  await nudge(ledger, now).catch((error) =>
+    console.error(`nod: could not tell of what waits: ${message(error)}`),
   )
   // What no notify sent yet: a session that was not running, a send that failed, an end no event
   // follows (a landing turn's).
