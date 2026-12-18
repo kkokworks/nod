@@ -288,14 +288,18 @@ function notice($: EngineInterface, change: boolean | null): void {
 
 // 보드 자리를 읽어, 이 세션이 그 자리가 되면 창을 열고 떠나면 닫는다. 자리인 동안 사람이 닫은 창은 다시 열지
 // 않는다(/nod-board 로 연다). 닫기는 열린 창이 없으면 아무것도 하지 않아, 모듈을 다시 읽어 shown 을 모를 때도 닫는다.
-// 창이 그려졌는지는 막 자리가 됐으면 연 답으로, 자리인 동안은 열린 창 목록으로 보고 안내줄을 맞춘다.
+// 창이 그려졌는지는 막 자리가 됐으면 연 답으로, 자리인 동안은 열린 창 목록으로 보고 안내줄을 맞춘다. 열기나 목록이
+// 거절되면(다른 플러그인이 같은 id 를 쥠 등) 안내만 띄우지 않고, 자리 따르기와 장부 읽기는 그대로 간다.
 async function follow($: EngineInterface): Promise<boolean> {
   const { seat, me } = await readSeat($)
   const shows = showsBoard(seat, me)
   lead = leadOf(me)
+  const unknown = () => undefined
   let placed: boolean | undefined
-  if (shows && shown !== true) placed = (await $.ui.open({ id: PANE, title: 'nod' })).isPlaced
-  else if (shows) placed = (await $.ui.panes()).find((pane) => pane.id === PANE)?.isPlaced
+  if (shows && shown !== true)
+    placed = await $.ui.open({ id: PANE, title: 'nod' }).then((opened) => opened.isPlaced, unknown)
+  else if (shows)
+    placed = await $.ui.panes().then((panes) => panes.find((p) => p.id === PANE)?.isPlaced, unknown)
   if (!shows && shown !== false) await $.ui.close({ id: PANE })
   shown = shows
   notice($, noticeChange(shows, placed, noticed))
