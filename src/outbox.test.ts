@@ -8,15 +8,18 @@ import {
   guardMatch,
   guardsFile,
   guardsWith,
+  marksSent,
   type NewOutboxItem,
   Outbox,
   type OutboxItem,
   overlap,
   readGuards,
   recipientsOf,
+  type Sender,
+  sendsOutside,
   writeGuards,
 } from './outbox'
-import { SESSION_ROLES, Todos } from './todos'
+import { Todos } from './todos'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -233,10 +236,38 @@ test('a guard matches a Bash command anywhere in it, or an MCP tool by its whole
   expect(guardMatch([], 'Bash', { command: 'chat-script post x --yes' })).toBeNull()
 })
 
-test("the guard stops a matching call in every session but an orchestrator's, a session nod does not know and a worker's too, and says where it goes instead", () => {
-  expect(guardDeny('chat-script post', 'orchestrator')).toBeNull()
-  for (const role of [...SESSION_ROLES.filter((r) => r !== 'orchestrator'), null]) {
-    const deny = guardDeny('chat-script post', role)
+// Sessions as the outbox weighs them: the orchestrator north and its helper, a project's own
+// session and its helper, a relay, and one nod knows by no role.
+const ORCHESTRATOR_SEAT: Sender = { role: 'orchestrator', helps: null }
+const ORCHESTRATOR_HELPER: Sender = { role: 'helper', helps: 'north' }
+const SENDERS = [ORCHESTRATOR_SEAT, ORCHESTRATOR_HELPER]
+const NOT_SENDERS: Sender[] = [
+  { role: 'project', helps: 4 },
+  { role: 'helper', helps: 4 },
+  { role: 'relay', helps: null },
+  null,
+]
+
+test('the orchestrator and its helpers send, and mark sent from a Claude session; a shell marks sent too, a worker never', () => {
+  for (const s of SENDERS) {
+    expect(sendsOutside(s)).toBe(true)
+    expect(marksSent(s, true, false)).toBe(true)
+    expect(marksSent(s, true, true)).toBe(false)
+  }
+  for (const s of NOT_SENDERS) {
+    expect(sendsOutside(s)).toBe(false)
+    expect(marksSent(s, true, false)).toBe(false)
+  }
+  // A shell: no Claude session, whatever its ID would say; a worker's shell is still a worker.
+  expect(marksSent(null, false, false)).toBe(true)
+  expect(marksSent(null, false, true)).toBe(false)
+})
+
+test("the guard stops a matching call in every session but an orchestrator's or its helper's, a session nod does not know and a worker's too, and says where it goes instead", () => {
+  for (const s of SENDERS) expect(guardDeny('chat-script post', s)).toBeNull()
+  for (const s of NOT_SENDERS) {
+    const role = s?.role ?? null
+    const deny = guardDeny('chat-script post', s)
     expect(deny?.hookSpecificOutput.permissionDecision).toBe('deny')
     const why = deny?.hookSpecificOutput.permissionDecisionReason ?? ''
     expect(why).toContain('"chat-script post"')
@@ -252,7 +283,8 @@ test("the guard stops a matching call in every session but an orchestrator's, a 
   expect(worker?.permissionDecision).toBe('deny')
   expect(worker?.permissionDecisionReason).toContain("A nod worker cannot reach nod's outbox")
   expect(worker?.permissionDecisionReason).not.toContain('nod outbox add')
-  expect(guardDeny('chat-script post', 'orchestrator', true)).toBeNull()
+  expect(guardDeny('chat-script post', ORCHESTRATOR_SEAT, true)).toBeNull()
+  expect(guardDeny('chat-script post', ORCHESTRATOR_HELPER, true)).toBeNull()
 })
 
 test('a guard is added once, on one line, only as a regular expression, and never one that stops more than sends', () => {
@@ -320,8 +352,11 @@ const runner = (home: string) => {
 const PROJECT = 'f3a1c2d4-0000-4000-8000-0000000000a1'
 const ORCHESTRATOR = 'f3a1c2d4-0000-4000-8000-0000000000a2'
 const RELAY = 'f3a1c2d4-0000-4000-8000-0000000000a3'
+const HELPER = 'f3a1c2d4-0000-4000-8000-0000000000a4'
+const PROJECT_HELPER = 'f3a1c2d4-0000-4000-8000-0000000000a5'
 const UNKNOWN = 'f3a1c2d4-0000-4000-8000-0000000000a9'
-// A home whose ledger knows a project session, an orchestrator and a relay.
+// A home whose ledger knows a project session and its helper, an orchestrator and its helper, and
+// a relay.
 const seated = (): { home: string; project: number } => {
   const home = tmp.make('nod-outbox-cli-')
   const todos = new Todos(new Ledger(home))
@@ -329,10 +364,12 @@ const seated = (): { home: string; project: number } => {
   todos.addSession(p.id, PROJECT, home)
   todos.addSession({ role: 'orchestrator', name: 'north' }, ORCHESTRATOR, home)
   todos.addSession({ role: 'relay', name: 'mail' }, RELAY, home)
+  todos.addSession({ role: 'helper', name: 'desk', orchestrator: 'north' }, HELPER, home)
+  todos.addSession({ role: 'helper', name: 'web', project: p.id }, PROJECT_HELPER, home)
   return { home, project: p.id }
 }
 
-test("nod hook guard prints the deny for a registered send in any session but an orchestrator's, nothing else, and reads no ledger with no guard", async () => {
+test("nod hook guard prints the deny for a registered send in any session but an orchestrator's or its helper's, nothing else, and reads no ledger with no guard", async () => {
   const bare = tmp.make('nod-outbox-cli-')
   const event = (session: string, tool: string, input: object) =>
     JSON.stringify({
@@ -359,11 +396,14 @@ test("nod hook guard prints the deny for a registered send in any session but an
   }
   expect(denied(event(PROJECT, 'Bash', send))).toContain('this is a project session')
   expect(denied(event(RELAY, 'Bash', send))).toContain('this is a relay session')
+  expect(denied(event(PROJECT_HELPER, 'Bash', send))).toContain('this is a helper session')
   expect(denied(event(UNKNOWN, 'Bash', send))).toContain('nod knows by no role')
   expect(denied(event(PROJECT, 'mcp__chat__post_message', { text: 'hi' }))).toContain(
     '"mcp__chat__post.*"',
   )
   expect(denied(event(ORCHESTRATOR, 'Bash', send))).toBeNull()
+  expect(denied(event(HELPER, 'Bash', send))).toBeNull()
+  expect(denied(event(HELPER, 'mcp__chat__post_message', { text: 'hi' }))).toBeNull()
   // A worker's hook has NOD_TASK.
   const worker = runner(home)(null, ['hook', 'guard'], {
     stdin: event('f3a1c2d4-0000-4000-8000-0000000000b1', 'Bash', send),
@@ -376,7 +416,7 @@ test("nod hook guard prints the deny for a registered send in any session but an
   expect(denied('not json')).toBeNull()
 }, 30_000)
 
-test('nod outbox takes a message from any session with where it came from, refuses the same one twice, and only the orchestrator or a shell marks one sent', () => {
+test('nod outbox takes a message from any session with where it came from, refuses the same one twice, and only the orchestrator, its helper or a shell marks one sent', () => {
   const { home, project } = seated()
   const nod = runner(home)
   expect(nod(null, ['outbox']).out).toBe('nothing waits in the outbox\n')
@@ -404,7 +444,7 @@ test('nod outbox takes a message from any session with where it came from, refus
   )
   expect(first.out).toContain('  > The fix is merged.\n')
   expect(first.out).toEndWith(
-    'o1 waits in the outbox: the orchestrator asks the person and sends it, as no other session does\n',
+    'o1 waits in the outbox: the orchestrator asks the person and sends it\n',
   )
   const box = new Outbox(new Ledger(home))
   expect(box.get(1)).toMatchObject({
@@ -442,19 +482,21 @@ test('nod outbox takes a message from any session with where it came from, refus
   expect(box.get(2)).toMatchObject({ afterId: 1, body: 'Shipped.\nIt is live.' })
   expect(add(PROJECT, '--project', 'p99', 'x').err).toContain('no project')
   expect(nod(null, ['outbox', 'add', '--to', THREAD, 'x']).err).toContain('--to <place> --by <who>')
-  // Only the orchestrator sends, so only it or a shell marks one sent.
-  for (const session of [PROJECT, RELAY, UNKNOWN]) {
-    expect(nod(session, ['outbox', 'sent', 'o1', `${THREAD}#1`]).err).toContain(
-      'only the orchestrator sends',
-    )
+  // Only the orchestrator and its helpers send, so only they or a shell mark one sent.
+  const refused = 'only the orchestrator and its helpers send'
+  for (const session of [PROJECT, PROJECT_HELPER, RELAY, UNKNOWN]) {
+    expect(nod(session, ['outbox', 'sent', 'o1', `${THREAD}#1`]).err).toContain(refused)
   }
   expect(
     nod(null, ['outbox', 'sent', 'o1', `${THREAD}#1`], { more: { NOD_TASK: '7' } }).err,
-  ).toContain('only the orchestrator sends')
+  ).toContain(refused)
+  expect(
+    nod(HELPER, ['outbox', 'sent', 'o1', `${THREAD}#1`], { more: { NOD_TASK: '7' } }).err,
+  ).toContain(refused)
   // NOD_ACTOR makes no Claude session a shell.
   expect(
     nod(PROJECT, ['outbox', 'sent', 'o1', `${THREAD}#1`], { more: { NOD_ACTOR: 'x' } }).err,
-  ).toContain('only the orchestrator sends')
+  ).toContain(refused)
   const sent = nod(ORCHESTRATOR, ['outbox', 'sent', 'o1', `${THREAD}#1`])
   expect(sent.out).toContain(`  sent by claude:f3a1c2d4 `)
   expect(sent.out).toContain(`: ${THREAD}#1\n`)
@@ -466,6 +508,24 @@ test('nod outbox takes a message from any session with where it came from, refus
     'not a message in the outbox: 2 (write o<n>)',
   )
   expect(nod(null, ['outbox']).out).toBe('nothing waits in the outbox\n')
+  // The orchestrator's helper sent one the person saw whole in its window, not from the outbox:
+  // put in, then marked sent, it keeps the same reply from going in again for a day.
+  const direct = [
+    'outbox',
+    'add',
+    '--to',
+    OTHER_THREAD,
+    '--for',
+    'U9',
+    '--by',
+    'U9',
+    '--why',
+    'reply',
+  ]
+  expect(nod(HELPER, [...direct, 'Done.']).code).toBe(0)
+  const helperSent = nod(HELPER, ['outbox', 'sent', 'o3', `${OTHER_THREAD}#1`])
+  expect([helperSent.code, helperSent.out]).toEqual([0, expect.stringContaining('  sent by ')])
+  expect(nod(PROJECT, [...direct, 'Done.']).err).toContain('o3 (sent) already goes to')
   const json = nod(null, ['outbox', '--all', '--json'])
     .out.trim()
     .split('\n')
@@ -473,6 +533,7 @@ test('nod outbox takes a message from any session with where it came from, refus
   expect(json.map((i) => [i.ref, i.status, i.sentUrl])).toEqual([
     ['o1', 'sent', `${THREAD}#1`],
     ['o2', 'dropped', null],
+    ['o3', 'sent', `${OTHER_THREAD}#1`],
   ])
 }, 30_000)
 
