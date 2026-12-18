@@ -650,7 +650,7 @@ exit 3
   }
   const key = (): string => todos.latestSession(p.id)?.sessionKey ?? ''
   const told = (session: string): string =>
-    `--append-system-prompt nod open opened this session for project p1 Release: nod add here puts work in that project, and the project's tasks and decisions are this session's. --settings ${openSettings(false, home)} ${openMcp(session, { ...env, CLAUDE_CONFIG_DIR: account }).join(' ')}`
+    `--append-system-prompt nod open opened this session for project p1 Release: nod add here puts work in that project, and the project's tasks and decisions are this session's. --settings ${openSettings(false, home)} ${openMcp(session, { ...env, CLAUDE_CONFIG_DIR: account }).join(' ')} --plugin-dir ${BOARD}`
 
   // Claude Code starts with its diff panel shut in the account it runs as (shutDiffPanel).
   mkdirSync(account)
@@ -708,12 +708,12 @@ exit 3
     const session = todos.latestNamed(name)?.sessionKey
     expect(opened.out).toContain(`${here} | --name ${name} --session-id ${session} `)
     expect(opened.out).toContain(`this session as the ${role} ${name}: `)
-    // The ledger's pane, for an orchestrator alone, opened anew or resumed.
+    // The board, for every role, opened anew or resumed.
     const board = `--plugin-dir ${BOARD} |`
-    expect(opened.out.includes(board)).toBe(role === 'orchestrator')
+    expect(opened.out.includes(board)).toBe(true)
     const resumed = open(there, name).out
     expect(resumed).toContain(`${here} | --resume ${session} --name ${name} `)
-    expect(resumed.includes(board)).toBe(role === 'orchestrator')
+    expect(resumed.includes(board)).toBe(true)
     expect(open(there, name, '--new').out).toContain(`${there} | --name ${name} --session-id `)
     expect(todos.latestNamed(name)?.sessionKey).not.toBe(session)
   }
