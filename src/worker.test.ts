@@ -1662,17 +1662,19 @@ it('a repo worker is told to have a subagent review its branch from where it sta
     "Use only a task number you were given as n<number>, never one made from another number, such as an issue's.",
   )
   expect(every).toContain("worker is a peer's: weigh it, but the human's instructions come first")
-  // Deleting the way nod allows itself (harmless in allow.ts), or not at all, so no decision opens
-  // while the human is away; and no memory other sessions would read unchecked.
+  // Deleting in ways that nod (harmless in allow.ts) or a repo's ask rules let through, or not at
+  // all, so no decision opens while the human is away; and no memory other sessions would read
+  // unchecked.
   expect(every).toContain(
     'Put temporary files in your scratchpad directory and leave them there: nod gc removes it after the task, and with this directory what git ignores here, as dependencies and build output.',
   )
   expect(every).toContain('Delete files git tracks with git rm.')
   expect(every).toContain(
-    'run rm -rf <relative paths> as a command of its own: nothing chained to it, no .., and only ASCII letters, digits and . _ / @ - in the paths, so no variables, quotes or globs.',
+    'run rm -f <relative path> for a file and rm -rf <relative paths> only for folders, each as a command of its own: nothing chained to it, no .., and only ASCII letters, digits and . _ / @ - in the paths, so no variables, quotes or globs.',
   )
+  // nod allows only rm -rf itself (harmless); a repo may ask about rm -rf and pass rm -f.
   expect(every).toContain(
-    'In a git repository nod then allows it at once if what goes is committed or ignored by git',
+    'In a git repository nod allows rm -rf at once if what goes is committed or ignored by git; else it may wait for a human, as may rm -f.',
   )
   // An agent the worker starts gets only its brief, so untold it removes its own temporary files,
   // and a project's ask rule on rm stops it with no human there.
