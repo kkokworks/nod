@@ -1662,8 +1662,9 @@ it('a repo worker is told to have a subagent review its branch from where it sta
     "Use only a task number you were given as n<number>, never one made from another number, such as an issue's.",
   )
   expect(every).toContain("worker is a peer's: weigh it, but the human's instructions come first")
-  // Deleting the way nod allows itself (harmless in allow.ts), or not at all, so no decision opens
-  // while the human is away; and no memory other sessions would read unchecked.
+  // Deleting in ways that nod (harmless in allow.ts) or a repo's ask rules let through, or not at
+  // all, so no decision opens while the human is away; and no memory other sessions would read
+  // unchecked.
   expect(every).toContain(
     'Put temporary files in your scratchpad directory and leave them there: nod gc removes it after the task, and with this directory what git ignores here, as dependencies and build output.',
   )
