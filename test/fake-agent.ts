@@ -409,7 +409,7 @@ async function trustDialog(): Promise<void> {
   while (true) {
     const mark = (on: boolean): string => (on ? '❯' : ' ')
     process.stdout.write(
-      `\x1b[2J\x1b[H ${mark(!yes)} No, exit\r\n ${mark(yes)} Yes, I trust this folder\r\n`,
+      `\x1b[2J\x1b[H ${mark(!yes)} No, exit\r\n ${mark(yes)} Yes, I trust this repository\r\n`,
     )
     const key = await nextInput()
     if (key === DOWN) yes = true

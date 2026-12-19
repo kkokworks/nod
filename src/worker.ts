@@ -252,7 +252,8 @@ const WAIT_LIMIT_MS = 60 * 60_000
 const MAX_TELLS = 4
 const TRUST_TIMEOUT_MS = 20_000
 const TRUST_POLL_MS = 500
-const TRUST_DIALOG = 'Yes, I trust this folder'
+// The trust dialog's "Yes": "this folder" on 2.1.290, "this repository" on 2.1.353 (measured).
+const TRUST_YES = 'Yes, I trust this (?:folder|repository)'
 // An answer that says yes to a decision.
 const YES = /^y(es)?$/i
 const SCREEN_TIMEOUT_MS = 5000
@@ -560,7 +561,7 @@ export async function answer(
   }
   const name = sessionName(decision.taskId)
   if (decision.reason === 'trust') {
-    await acceptTrust(terminals, name, startedMarker(home, decision.taskId))
+    await acceptTrust(terminals, name, startedMarker(home, decision.taskId), decision.taskId)
     return true
   }
   if (decision.reason === 'stuck') {
@@ -1927,7 +1928,7 @@ export async function keepWorker(
         const heard = listen(to, said)
         const holding = (): boolean =>
           ledger.decisions(taskId).some((d) => d.answer === null && d.reason === 'trust') ||
-          terminals.screen(name).includes(TRUST_DIALOG)
+          trustDialog(terminals.screen(name)) !== null
         watch = () => watchStart(to, said, heard, holding)
       }
       shutDiffPanel(next.env)
@@ -2076,7 +2077,7 @@ async function trustOnStart(
   fresh: boolean,
   started: string,
 ): Promise<void> {
-  if (!fresh) return acceptTrust(terminals, sessionName(taskId), started)
+  if (!fresh) return acceptTrust(terminals, sessionName(taskId), started, taskId)
   const attempt = ledger.openAttempt(taskId) ?? ledger.lastAttempt(taskId)
   if (attempt !== null)
     await awaitStart(ledger, home, terminals, ledger.get(taskId), attempt.id, started)
@@ -2588,7 +2589,7 @@ async function trustWork(
   })
   terminals.start(name, work, ['claude', '--settings', settings], workerEnv(home, null, config))
   try {
-    await acceptTrust(terminals, name, started)
+    await acceptTrust(terminals, name, started, null)
   } finally {
     await terminals.close(name)
   }
@@ -2604,18 +2605,41 @@ export const trustedFile = (home: string, config: string | null): string =>
 // Picks "Yes" in the trust dialog and waits until the session has started. Keys sent before the
 // dialog takes input are lost, so act on what is selected right now, and press Enter only with
 // "Yes" selected.
-async function acceptTrust(terminals: Terminals, name: string, started: string): Promise<void> {
+// `task`: the task whose terminal it is, which stays open once this gives up; null for nod's own.
+async function acceptTrust(
+  terminals: Terminals,
+  name: string,
+  started: string,
+  task: number | null,
+): Promise<void> {
   const deadline = Date.now() + TRUST_TIMEOUT_MS
   while (!existsSync(started)) {
     const screen = terminals.screen(name)
-    if (Date.now() > deadline) {
-      throw new Error(`Claude Code did not start:\n${screen.replace(/\n\s*\n/g, '\n')}`)
-    }
-    if (new RegExp(`❯\\s*${TRUST_DIALOG}`).test(screen)) terminals.keys(name, 'Enter')
-    else if (screen.includes(TRUST_DIALOG)) terminals.keys(name, 'Down')
+    if (Date.now() > deadline) throw new Error(didNotStart(screen, task))
+    const dialog = trustDialog(screen)
+    if (dialog === 'yes') terminals.keys(name, 'Enter')
+    else if (dialog === 'other') terminals.keys(name, 'Down')
     await Bun.sleep(TRUST_POLL_MS)
   }
   rmSync(started)
+}
+
+// The trust dialog on `screen`, by where its cursor is: on "Yes" (`yes`) or not yet (`other`); null
+// for a screen with no trust dialog.
+export function trustDialog(screen: string): 'yes' | 'other' | null {
+  if (!new RegExp(TRUST_YES).test(screen)) return null
+  return new RegExp(`❯\\s*${TRUST_YES}`).test(screen) ? 'yes' : 'other'
+}
+
+// Why a start gave up, with what it stopped at and the screen. A task's terminal stays open with
+// Claude Code still in it (closeFinished closes it later), so the person can look.
+export function didNotStart(screen: string, task: number | null): string {
+  const at =
+    trustDialog(screen) === null
+      ? 'a screen nod does not know (another dialog, a login, an error)'
+      : 'the trust dialog'
+  const look = task === null ? '' : ` \`nod attach n${task}\` shows its terminal.`
+  return `Claude Code did not start: it stopped at ${at}.${look}\n${screen.replace(/\n\s*\n/g, '\n')}`
 }
 
 // Waits for a repo task's worker to start. Claude Code asks once per repo whether to trust it, and
@@ -2638,12 +2662,12 @@ async function awaitStart(
     // Cancelled as it started (nod cancel), its terminal went.
     if (ended(ledger, task.id)) return
     const screen = terminals.screen(name)
-    if (screen.includes(TRUST_DIALOG)) {
+    if (trustDialog(screen) !== null) {
       const by = task.repo === null ? null : trustedBy(ledger, task.repo)
       if (by !== null) {
         const note = `trust ${task.repo}, as the person did in decision d${by.id} (task n${by.taskId})`
         ledger.addNotice({ taskId: task.id, attemptId, event: 'allowed', note })
-        return acceptTrust(terminals, name, started)
+        return acceptTrust(terminals, name, started, task.id)
       }
       await decide(
         ledger,
@@ -2655,9 +2679,7 @@ async function awaitStart(
       )
       return
     }
-    if (Date.now() > deadline) {
-      throw new Error(`Claude Code did not start:\n${screen.replace(/\n\s*\n/g, '\n')}`)
-    }
+    if (Date.now() > deadline) throw new Error(didNotStart(screen, task.id))
     await Bun.sleep(TRUST_POLL_MS)
   }
   rmSync(started)
@@ -2758,8 +2780,12 @@ export async function restore(ledger: Ledger, home: string, taskId: number): Pro
   const last = ledger.lastAttempt(taskId)
   if (last === null || task.workspace === null) throw notStarted(ledger, task)
   if (!hasTranscript(configDir(home), last.sessionId)) {
+    // With no transcript and every turn failed, Claude Code never took the brief (as in nextRun).
+    const never = ledger.attempts(taskId).every((a) => a.outcome === 'error')
     throw new Error(
-      `task n${taskId}'s session transcript is gone (gc deleted transcripts before nod kept them): ${last.sessionId}.jsonl`,
+      never
+        ? `task n${taskId}'s worker never started, so it has no conversation to go on (nod show n${taskId} says why)`
+        : `task n${taskId}'s session transcript is gone (gc deleted transcripts before nod kept them): ${last.sessionId}.jsonl`,
     )
   }
   if (!existsSync(task.workspace)) {

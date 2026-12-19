@@ -22,6 +22,7 @@ import { workspaceOf } from './place'
 import { DEFAULT_SCREENS } from './screens'
 import { BOARD, openMcp, openSettings } from './settings'
 import { OPEN_ROLES, Todos } from './todos'
+import { trustedFile } from './worker'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -2984,3 +2985,37 @@ test('nod open <orchestrator> opens its helpers no Claude Code runs in panes spl
   )
   expect(splits()).toEqual([])
 }, 30_000)
+
+test('a nod add whose task does not start says which task it added, as adding it again would fail', () => {
+  const home = tmp.make('nod-add-unstarted-')
+  const account = tmp.make('nod-add-account-')
+  const repo = tmp.make('nod-add-repo-')
+  git(repo, 'init', '-q')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
+  // Taken already, so its worktree cannot be made: the start fails after the task is in the ledger.
+  git(repo, 'branch', 'feat/taken')
+  // nod's work folder is trusted for the account, so no Claude Code starts before that.
+  mkdirSync(join(home, 'work'))
+  writeFileSync(trustedFile(home, account), '')
+  const {
+    CLAUDECODE: _,
+    CLAUDE_CODE_SESSION_ID: __,
+    NOD_TASK: ___,
+    NOD_ACTOR: ____,
+    CLAUDE_CODE_MESSAGING_SOCKET: _____,
+    ...shell
+  } = process.env
+  for (const key of TERMINAL_VARS) delete shell[key]
+  const env = { ...shell, NOD_HOME: home, CLAUDE_CONFIG_DIR: account }
+  const r = Bun.spawnSync(['bun', cli, 'add', 'work', '--repo', repo, '--branch', 'feat/taken'], {
+    env,
+  })
+  const [task] = new Ledger(home).list()
+  if (task === undefined) throw new Error('no task added')
+  expect(r.exitCode).toBe(1)
+  expect(r.stdout.toString()).toBe('')
+  expect(r.stderr.toString()).toContain(
+    `\nnod: task n${task.id} was added but did not start: git worktree add failed: `,
+  )
+  expect(task.status).toBe('error')
+}, 20_000)

@@ -399,6 +399,19 @@ test('resume brings a collected task back: the worktree returns at the same path
   await expect(restore(ledger, home, plain)).rejects.toThrow('transcript is gone')
   expect(existsSync(plainCwd)).toBe(false)
   expect(ledger.get(plain).collectedAt).not.toBeNull()
+
+  // One whose worker never started has no transcript either, and says that, not gc.
+  const never = task('never started', null)
+  const neverSessions = projectFolder(claude, workspaceOf(home, ledger.get(never)))
+  const failed = ledger.lastAttempt(never)
+  if (failed === null) throw new Error('no attempt')
+  ledger.failAttempt(failed.id, 'Claude Code did not start')
+  ledger.error(never, 'Claude Code did not start')
+  await collect(ledger, home, Tmux.of(home), { ids: [never] })
+  rmSync(neverSessions, { recursive: true })
+  await expect(restore(ledger, home, never)).rejects.toThrow(
+    `task n${never}'s worker never started, so it has no conversation to go on`,
+  )
 })
 
 test('landed reads a non-ASCII file name as that file, so an unpushed change to it has not landed', () => {
