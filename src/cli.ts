@@ -1089,8 +1089,16 @@ async function add(args: string[]): Promise<void> {
   if (rootSession !== null && socket) todos.addRootSocket(rootSession, socket)
   warnUnheard([id])
   // A task that comes after others starts here only if they have all succeeded already.
-  if (after.length === 0) await startTask(ledger, home, terminals, id)
-  else await startReady(ledger, home, terminals)
+  if (after.length === 0) {
+    try {
+      await startTask(ledger, home, terminals, id)
+    } catch (error) {
+      // The task is in the ledger and its branch taken, so it says which: adding it again fails.
+      console.error(`nod: task n${id} was added but did not start: ${message(error)}`)
+      process.exitCode = 1
+      return
+    }
+  } else await startReady(ledger, home, terminals)
   console.log(id)
 }
 

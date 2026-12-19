@@ -82,6 +82,7 @@ import {
   cancel,
   claudeArgs,
   closeFinished,
+  didNotStart,
   drop,
   firstMessage,
   lostTurns,
@@ -100,6 +101,7 @@ import {
   submoduleFix,
   submodulesOf,
   tell,
+  trustDialog,
   trustedBy,
   trustedFile,
   workerPrompt,
@@ -2401,6 +2403,44 @@ it('a no for a worktree removed since counts as a no for its repo', () => {
   ledger.drop(askTrust(worktree), 'human')
   git(repo, 'worktree', 'remove', worktree)
   expect(trustedBy(ledger, repo)).toBeNull()
+})
+
+it("tells Claude Code's trust dialog by either wording, and where its cursor is", () => {
+  const dialog = (yes: string, on: boolean): string =>
+    [
+      ' Accessing workspace:',
+      ' ~/code/app',
+      ` ${on ? ' ' : '❯'} No, exit`,
+      ` ${on ? '❯' : ' '} ${yes}`,
+      ' Enter to confirm · Esc to cancel',
+    ].join('\n')
+  // 2.1.290, and 2.1.353 with its title.
+  const folder = 'Yes, I trust this folder'
+  const repository = 'Yes, I trust this repository'
+  expect(trustDialog(dialog(folder, false))).toBe('other')
+  expect(trustDialog(dialog(folder, true))).toBe('yes')
+  expect(trustDialog(`Trust this repository?\n${dialog(repository, false)}`)).toBe('other')
+  expect(trustDialog(`Trust this repository?\n${dialog(repository, true)}`)).toBe('yes')
+  expect(trustDialog('❯ Yes, I trust this repository')).toBe('yes')
+  // Not a trust dialog: Claude Code's prompt, a permission dialog, the words in a message.
+  expect(trustDialog('╭──────╮\n│ > │\n╰──────╯\n  ? for shortcuts')).toBeNull()
+  expect(trustDialog('Do you want to proceed?\n❯ 1. Yes\n  2. No')).toBeNull()
+  expect(trustDialog('❯ Yes, I trust this')).toBeNull()
+  expect(trustDialog('')).toBeNull()
+})
+
+it('a start that gave up says what it stopped at, and how to see it', () => {
+  const trust = '❯ No, exit\n\n\n  Yes, I trust this repository'
+  expect(didNotStart(trust, 7)).toBe(
+    'Claude Code did not start: it stopped at the trust dialog. `nod attach n7` shows its terminal.\n❯ No, exit\n  Yes, I trust this repository',
+  )
+  expect(didNotStart('Select login method:\n❯ 1. Claude account', 7)).toBe(
+    'Claude Code did not start: it stopped at a screen nod does not know (another dialog, a login, an error). `nod attach n7` shows its terminal.\nSelect login method:\n❯ 1. Claude account',
+  )
+  // nod's own start in its work folder closes its terminal: nothing to attach to.
+  expect(didNotStart('❯ Yes, I trust this folder', null)).toBe(
+    'Claude Code did not start: it stopped at the trust dialog.\n❯ Yes, I trust this folder',
+  )
 })
 
 test('an answer for a repo worker whose first start waits on trust goes with the brief, not into the trust dialog', async () => {
@@ -7614,7 +7654,7 @@ test('a message for a worker whose trust dialog is up waits for that decision, e
   await expect(tell(ledger, home, terminals, id, 'also this')).rejects.toThrow(
     `answer trust decision d${trust.id} first`,
   )
-  expect(terminals.screen(sessionName(id))).toContain('Yes, I trust this folder')
+  expect(terminals.screen(sessionName(id))).toContain('Yes, I trust this repository')
 }, 30_000)
 
 test('a Claude Code this process may not signal counts as running, so a message goes in', async () => {
