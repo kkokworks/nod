@@ -140,6 +140,30 @@ test("the board's SQL counts running and waiting tasks, reads each card's curren
   expect(recent[4]?.at).toBe(`${pad(longAgo.getMonth() + 1)}-${pad(longAgo.getDate())}`)
 })
 
+test("the board's SQL leaves out of a project's tasks an error gc collected while its todo is still open, as nod ls does, and keeps one it did not", () => {
+  const home = tmp.make('nod-board-')
+  const ledger = new Ledger(home)
+  const todos = new Todos(ledger)
+  const p = todos.addProject({ title: 'Site', outcome: null }, 'human')
+  const kept = todos.delegateNew(brief('Still broken'), p.id, 'human')
+  const gone = todos.delegateNew(brief('Collected'), p.id, 'human')
+  ledger.error(kept, 'boom')
+  ledger.error(gone, 'boom')
+  ledger.collected(gone, null)
+
+  const db = new Database(join(home, 'nod.db'), { readonly: true })
+  const board: Board = JSON.parse(String(db.query(SQL).values()[0]?.[0]))
+  db.close()
+
+  const tasks = board.projects.find((x) => x.id === p.id)?.tasks ?? []
+  expect(tasks.map((t) => [t.id, t.status])).toEqual([[kept, 'error']])
+  // Both todos still wait on their task: only gc tells the two apart.
+  expect([kept, gone].map((id) => todos.get(ledger.get(id).todoId ?? 0).status)).toEqual([
+    'waiting',
+    'waiting',
+  ])
+})
+
 test("the board's SQL lists today's focus: open todos picked for today, with their project, as many as the count it replaced", () => {
   const home = tmp.make('nod-board-')
   const ledger = new Ledger(home)

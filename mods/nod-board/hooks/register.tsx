@@ -95,8 +95,9 @@ const SQL = `select json_object(
                              and s.id = (select max(n.id) from sessions n
                                          where n.name = s.name and n.role != 'project')
                            order by s.name) h)),
-    -- 끝나지 않은 nod 작업(nod 의 UNFINISHED). 오류는 할 일이 아직 열린 것만 — 버린 일의 옛 오류는 뺀다.
-    -- 시계는 지금 시도가 시작한 때부터, 결정 카드는 열린 결정의 질문을 보인다.
+    -- 끝나지 않은 nod 작업(nod 의 UNFINISHED) 가운데 nod ls 가 보이는 것(gc 하지 않은 것). 오류는 할 일이
+    -- 아직 열린 것만 — 버린 일의 옛 오류는 뺀다. 시계는 지금 시도가 시작한 때부터, 결정 카드는 열린 결정의
+    -- 질문을 보인다.
     'tasks', json((select json_group_array(json_object(
                      'id', k.id, 'status', k.status, 'title', d.title,
                      'startedAt', (select a.started_at from attempts a
@@ -107,7 +108,8 @@ const SQL = `select json_object(
                    from tasks k join todos d on d.id = k.todo_id
                    where d.project_id = p.id
                      and k.status in ('queued', 'running', 'needs_decision', 'error')
-                     and (k.status != 'error' or d.status in ('inbox', 'next', 'waiting'))))))
+                     and (k.status != 'error' or d.status in ('inbox', 'next', 'waiting'))
+                     and k.collected_at is null))))
     from (select * from projects where status = 'active' order by id) p)),
   -- 보드가 보일 오케스트레이터(load 가 넣는 이름, shape.ts 의 leadOf)의 최신 세션과 그 보조. 그 이름의
   -- 최신 세션이 오케스트레이터가 아니면(보조로 옮겨 감) 없다(nod 의 namedSessions). 보조는 이름마다 그 이름의
