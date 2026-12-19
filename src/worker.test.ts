@@ -1669,10 +1669,11 @@ it('a repo worker is told to have a subagent review its branch from where it sta
   )
   expect(every).toContain('Delete files git tracks with git rm.')
   expect(every).toContain(
-    'run rm -rf <relative paths> as a command of its own: nothing chained to it, no .., and only ASCII letters, digits and . _ / @ - in the paths, so no variables, quotes or globs.',
+    'run rm -f <relative path> for a file and rm -rf <relative paths> only for folders, each as a command of its own: nothing chained to it, no .., and only ASCII letters, digits and . _ / @ - in the paths, so no variables, quotes or globs.',
   )
+  // nod allows only rm -rf itself (harmless); a repo may ask about rm -rf and pass rm -f.
   expect(every).toContain(
-    'In a git repository nod then allows it at once if what goes is committed or ignored by git',
+    'In a git repository nod allows rm -rf at once if what goes is committed or ignored by git; else it may wait for a human, as may rm -f.',
   )
   // An agent the worker starts gets only its brief, so untold it removes its own temporary files,
   // and a project's ask rule on rm stops it with no human there.
