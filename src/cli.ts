@@ -398,10 +398,11 @@ const USAGE = `usage:
                                    review, a comment on a pull request or an issue) that
                                    sessions put in and that are neither sent nor dropped yet,
                                    oldest first, each with its body whole (--all: those too;
-                                   --json: a JSON line each). The orchestrator reads these, asks
-                                   the person, sends them with the person's own tools and marks
-                                   each sent; it and its helpers alone send, a helper what the
-                                   person saw whole in its window. nod sends nothing itself
+                                   --json: a JSON line each). The orchestrator reads these, judges
+                                   each and sends it with the person's own tools without asking
+                                   the person but in the few cases nod's skill keeps for them,
+                                   and marks each sent; it and its helpers alone send. nod sends
+                                   nothing itself
   nod outbox add --to <place> [--for <user ID,...>]... --by <who wants it> --why <one line>
                  [--source <link>] [--after o<n>] [--project <project>] <body... | ->
                                    put a message in as o<n>, instead of sending it: --to where it
@@ -1192,7 +1193,9 @@ async function outboxCommand([sub, ...args]: string[]): Promise<void> {
       actorFromEnv(),
     )
     printOutbox(added)
-    console.log(`o${added.id} waits in the outbox: the orchestrator asks the person and sends it`)
+    console.log(
+      `o${added.id} waits in the outbox: the orchestrator judges it and sends it, asking the person only where nod's skill says to`,
+    )
     return
   }
   if (sub === 'sent' || sub === 'drop') {
