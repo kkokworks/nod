@@ -11,10 +11,11 @@ import { clean } from './view'
 // comment on a pull request or an issue), kept in the ledger until the orchestrator, which with
 // its helpers alone sends (sendsOutside), has sent it without asking the person, or it is dropped:
 // one that holds a secret or personal data goes back to the session that put it in
-// (skills/nod/outbox.md). So sending is done in one place, and nothing sent or waiting is lost between sessions. nod sends
-// nothing itself: the orchestrator or its helper sends with the person's own tools, then records
-// where it went (`nod outbox sent`). The guard (guardMatch, guardDeny) is a PreToolUse hook of
-// nod's (settings.ts) that stops any other session running what the person registered as a send.
+// (skills/nod/outbox.md). So sending is done in one place, and nothing sent or waiting is lost
+// between sessions. nod sends nothing itself: the orchestrator or its helper sends with the
+// person's own tools, then records where it went (`nod outbox sent`). The guard (guardMatch,
+// guardDeny) is a PreToolUse hook of nod's (settings.ts) that stops any other session running what
+// the person registered as a send.
 // What decides is pure here; cli.ts reads and prints.
 
 export const OUTBOX_STATUSES = ['added', 'sent', 'dropped'] as const
