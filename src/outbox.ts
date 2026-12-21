@@ -9,11 +9,13 @@ import { clean } from './view'
 
 // The outbox: what a session wants sent outside (a messenger post or reply, a code review or a
 // comment on a pull request or an issue), kept in the ledger until the orchestrator, which with
-// its helpers alone sends (sendsOutside), has asked the person and sent it, or it is dropped. So
-// the person approves in one place, and nothing sent or waiting is lost between sessions. nod sends
-// nothing itself: the orchestrator or its helper sends with the person's own tools, then records
-// where it went (`nod outbox sent`). The guard (guardMatch, guardDeny) is a PreToolUse hook of
-// nod's (settings.ts) that stops any other session running what the person registered as a send.
+// its helpers alone sends (sendsOutside), has sent it without asking the person, or it is dropped:
+// one that holds a secret or personal data goes back to the session that put it in
+// (skills/nod/outbox.md). So sending is done in one place, and nothing sent or waiting is lost
+// between sessions. nod sends nothing itself: the orchestrator or its helper sends with the
+// person's own tools, then records where it went (`nod outbox sent`). The guard (guardMatch,
+// guardDeny) is a PreToolUse hook of nod's (settings.ts) that stops any other session running what
+// the person registered as a send.
 // What decides is pure here; cli.ts reads and prints.
 
 export const OUTBOX_STATUSES = ['added', 'sent', 'dropped'] as const
@@ -185,7 +187,7 @@ export class Outbox {
 
   // Marks an added message sent, where it went `url`, or dropped, why `note` (null: not said). One
   // sent stays so; one dropped can still be marked sent, keeping why it was dropped: the session
-  // that put it in may drop it while the orchestrator asks the person, who has it sent.
+  // that put it in may drop it while the orchestrator sends it.
   close(
     id: number,
     to: { status: 'sent'; url: string } | { status: 'dropped'; note: string | null },
@@ -354,7 +356,7 @@ export function guardDeny(guard: string, s: Sender, worker = false) {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session and its helpers send messages outside, once the person has approved them there. Do not send it another way. A nod worker cannot reach nod's outbox: put the draft in your final report, with where it goes and who it is for, and the session that hears of your task puts it in the outbox.`,
+        permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session and its helpers send messages outside. Do not send it another way. A nod worker cannot reach nod's outbox: put the draft in your final report, with where it goes and who it is for, and the session that hears of your task puts it in the outbox.`,
       },
     }
   }
@@ -363,7 +365,7 @@ export function guardDeny(guard: string, s: Sender, worker = false) {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session and its helpers send messages outside, once the person has approved them there; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread, message, pull request or issue link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox.`,
+      permissionDecisionReason: `Not sent: this matches nod's outbox guard ${JSON.stringify(guard)}, and only the orchestrator session and its helpers send messages outside; this is ${who}. Do not send it another way, nor take the orchestrator role for it (nod session claim). Put it in nod's outbox instead: nod outbox add --to '<channel, thread, message, pull request or issue link>' [--for <user ID,...>] --by '<who wants it sent>' --why '<what it is for, one line>' [--source <link>] [--after o<n>] '<body>' (nod help shows it), and tell the person it waits there as o<n>. Even if the person approved it in this session, it goes to the outbox.`,
     },
   }
 }

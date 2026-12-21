@@ -276,6 +276,10 @@ test('the outbox says what waits and since when', () => {
   const box = outboxText([item], local(18, 9, 40)).split('\n')
   expect(box[1]).toStartWith('o3 #release · ')
   expect(box[1]).toEndWith(' · tell of the release · 40 minutes')
+  // The orchestrator sends without asking the person first (skills/nod/outbox.md).
+  expect(box[2]).toStartWith(
+    'next: nod outbox shows them whole; send each without asking the person',
+  )
 })
 
 test('only a decision only a person answers, answered or dropped by a session or worker, counts', () => {
