@@ -210,7 +210,7 @@ export function outboxText(items: OutboxItem[], now: Date): string {
       (i) =>
         `o${i.id} ${clean(oneLine(i.place, 60))} · ${forWhom(i)} · ${clean(oneLine(i.purpose, 80))} · ${age(i.createdAt, now)}`,
     ),
-    "next: nod outbox shows them whole; judge and send each without asking the person (nod outbox sent), then tell them of each in a line; ask them first only where nod's skill says to, and drop what they say not to send (nod outbox drop)",
+    'next: nod outbox shows them whole; send each without asking the person (nod outbox sent), then tell them of each in a line; one that holds a secret or personal data goes back to the session that put it in (nod outbox drop, then nod tell)',
   ].join('\n')
 }
 

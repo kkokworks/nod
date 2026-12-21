@@ -444,7 +444,7 @@ test('nod outbox takes a message from any session with where it came from, refus
   )
   expect(first.out).toContain('  > The fix is merged.\n')
   expect(first.out).toEndWith(
-    "o1 waits in the outbox: the orchestrator judges it and sends it, asking the person only where nod's skill says to\n",
+    'o1 waits in the outbox: the orchestrator sends it without asking the person, or hands it back if it holds a secret or personal data\n',
   )
   const box = new Outbox(new Ledger(home))
   expect(box.get(1)).toMatchObject({

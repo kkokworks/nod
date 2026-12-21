@@ -9,9 +9,9 @@ import { clean } from './view'
 
 // The outbox: what a session wants sent outside (a messenger post or reply, a code review or a
 // comment on a pull request or an issue), kept in the ledger until the orchestrator, which with
-// its helpers alone sends (sendsOutside), has judged it and sent it, or it is dropped. It sends
-// without asking the person, but in the few cases nod's skill keeps for them (skills/nod/outbox.md).
-// So sending is done in one place, and nothing sent or waiting is lost between sessions. nod sends
+// its helpers alone sends (sendsOutside), has sent it without asking the person, or it is dropped:
+// one that holds a secret or personal data goes back to the session that put it in
+// (skills/nod/outbox.md). So sending is done in one place, and nothing sent or waiting is lost between sessions. nod sends
 // nothing itself: the orchestrator or its helper sends with the person's own tools, then records
 // where it went (`nod outbox sent`). The guard (guardMatch, guardDeny) is a PreToolUse hook of
 // nod's (settings.ts) that stops any other session running what the person registered as a send.
@@ -186,7 +186,7 @@ export class Outbox {
 
   // Marks an added message sent, where it went `url`, or dropped, why `note` (null: not said). One
   // sent stays so; one dropped can still be marked sent, keeping why it was dropped: the session
-  // that put it in may drop it while the orchestrator sends it or asks the person of it.
+  // that put it in may drop it while the orchestrator sends it.
   close(
     id: number,
     to: { status: 'sent'; url: string } | { status: 'dropped'; note: string | null },
