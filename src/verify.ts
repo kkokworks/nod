@@ -25,11 +25,12 @@ import { removeTmp, tmpRoot } from './claude-tmp'
 import type { Ledger, Task } from './ledger'
 import { branchOf } from './place'
 import { message, OUTPUT_LIMIT, spawn } from './proc'
-import { PR_TEXT, parseReport, prText, TEXT_ONLY } from './report'
+import { nodLines, PR_TEXT, parseReport, prText, TEXT_ONLY } from './report'
 import { type Changes, reviewBrief } from './review'
 
 // How nod checks a worker's done before it counts (settle in worker.ts): the task's acceptance
-// check, that a repo task's work is committed, then an independent review; for landing work
+// check, that a repo task's work is committed, then an independent review (none for low-risk work
+// that passed its check: skipsReview); for landing work
 // (land.ts), first the rebase going on and the pull request's text. What the reviewer is told is
 // in review.ts.
 
@@ -82,13 +83,46 @@ const passedAnyway = (code: number, stdout: string): boolean =>
 // failure (verifyLanding): a rebase nod went on with stopped at another conflict, or the pull
 // request's text is due; `head`: the head that passed; `missing`: the files a failed check names
 // that are not there (missingFiles), which no retry brings back, so the person decides at once
-// (settle in worker.ts).
+// (settle in worker.ts); `review`: what the independent review of passed work said, or that it was
+// skipped, which nod show shows.
 export type Check = {
   passed: boolean
   output: string
   next?: boolean
   head?: string
   missing?: string[]
+  review?: string
+}
+
+// Whether a done passes with no independent review: its task was added as low risk (nod add
+// --skip-review) and its check, as it is now, is the one that passed (`ran`; null for none). One whose
+// check nod check took away is reviewed again, as nothing else would judge it, and so is one whose
+// check changed as the old one ran. So is all work once its landing has begun (`landing`), a dropped
+// one too: how its worker resolved a conflict with the default branch stays on the branch, and is not
+// what was judged low risk.
+export const skipsReview = (
+  task: Pick<Task, 'skipReview' | 'checkCmd'>,
+  ran: string | null,
+  landing: boolean,
+): boolean =>
+  task.skipReview === 1 && !landing && (ran ?? '').trim() !== '' && ran === task.checkCmd
+
+// Why nod add refuses --skip-review; null when it takes it. A worker cannot have work go without a
+// review, as it cannot change a check (nod check).
+export function skipRefusal(check: string | undefined, byWorker: boolean): string | null {
+  if (byWorker) return "a worker cannot skip a task's independent review"
+  if ((check ?? '').trim() === '') {
+    return '--skip-review needs --check: with no check, nothing but the review judges the work'
+  }
+  return null
+}
+
+// What nod show and nod check say of a task added with --skip-review; null for any other.
+export function skipNote(task: Pick<Task, 'skipReview' | 'checkCmd'>): string | null {
+  if (task.skipReview !== 1) return null
+  return skipsReview(task, task.checkCmd, false)
+    ? 'skipped once the check passes (--skip-review), until its landing begins'
+    : 'on, despite --skip-review: the task has no check'
 }
 
 // The absolute path one word of a check command is, where sh -c surely passes it on as written: bare
@@ -185,6 +219,15 @@ export async function verify(
       output: `These changes are not committed:\n${uncommitted}\nCommit them on this branch.`,
     }
   }
+  // Read again: nod check may have changed the check as it ran.
+  if (skipsReview(ledger.get(task.id), checkCmd, ledger.landing(task.id) !== null)) {
+    const skipped = 'skipped (--skip-review): the check passed'
+    return {
+      passed: true,
+      output: `${check?.output ?? ''}\nReview: ${skipped}`.trim(),
+      review: skipped,
+    }
+  }
   const verdict = await review(ledger, task, ws, report)
   if (!verdict.passed) {
     return {
@@ -192,7 +235,11 @@ export async function verify(
       output: `An independent review of your work failed:\n${verdict.output}`,
     }
   }
-  return { passed: true, output: `${check?.output ?? ''}\nReview: ${verdict.output}`.trim() }
+  return {
+    passed: true,
+    output: `${check?.output ?? ''}\nReview: ${verdict.output}`.trim(),
+    review: verdict.output,
+  }
 }
 
 // A reviewer that has none of the worker's context reads the work against what the human asked, so
@@ -271,7 +318,12 @@ async function review(
       // The exit and why, in the turn's check in the ledger: nod took the verdict despite it.
       const why = output.slice(stdout.length).trim().slice(-OUTPUT_LIMIT) || '(nothing on stderr)'
       const exit = code === 0 ? '' : `\n(The review exited with ${code} after its verdict: ${why})`
-      return { passed: true, output: verdict.text + exit }
+      // What it found too small to fail the work over (reviewBrief).
+      const notes = nodLines(stdout, 'note')
+        .map((l) => `\nnote: ${l.replace(/^NOD:\s*note\s*\|?\s*/i, '')}`)
+        .join('')
+        .slice(0, OUTPUT_LIMIT)
+      return { passed: true, output: verdict.text + notes + exit }
     }
     return { passed: false, output: stdout.trim().slice(-OUTPUT_LIMIT) }
   } finally {

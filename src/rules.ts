@@ -65,7 +65,7 @@ export function retroBrief(ledger: Ledger, task: Task, rules: string): string {
     ...quote(rules),
     '',
     "After a worker reports done, nod runs the acceptance check outside the worker's sandbox, and " +
-      'then an independent reviewer reads the work; a failure goes back to the worker as a retry. A ' +
+      'then an independent reviewer reads the work, unless it was added with --skip-review; a failure goes back to the worker as a retry. A ' +
       'rule the human approves goes into the prompt of every future worker, on every task.',
     '',
     'First find the turn or decision where the trouble shows. Then decide where the fix belongs, ' +

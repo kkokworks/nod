@@ -974,6 +974,45 @@ test('a conflict report above the pull request text is no title: the text is ask
   expect(ledger.get(id).status).toBe('succeeded')
 }, 30_000)
 
+test('a resolved conflict is reviewed on a task added with --skip-review too', async () => {
+  setRepo('pr')
+  const id = conflicting('feat/low')
+  ledger.db.query("update tasks set check_cmd = 'true', skip_review = 1 where id = ?").run(id)
+  await land(ledger, home, Tmux.of(home), { send })
+  writeFileSync(join(ws(id), 'f.txt'), 'main\nmine\n')
+  git(ws(id), 'add', 'f.txt')
+  await stops(id, 'Fixed it.\nNOD: done | resolved')
+  expect(await stops(id, 'Change f\n\nNOD: done | wrote it', true)).toBeNull()
+  expect(ledger.get(id).status).toBe('succeeded')
+  expect(reviews()).toHaveLength(1)
+  expect(ledger.lastAttempt(id)?.review).toBe('looks right')
+}, 30_000)
+
+test('a conflict resolved before its landing was dropped is still reviewed at the next done, on a task added with --skip-review too', async () => {
+  setRepo('pr')
+  const id = conflicting('feat/dropped')
+  ledger.db.query("update tasks set check_cmd = 'true', skip_review = 1 where id = ?").run(id)
+  await land(ledger, home, Tmux.of(home), { send })
+  writeFileSync(join(ws(id), 'f.txt'), 'mine\n')
+  git(ws(id), 'add', 'f.txt')
+  // The rebase is done, so dropping the question leaves the resolution on the branch.
+  await stops(id, 'Fixed it.\nNOD: done | resolved')
+  await stops(id, 'NOD: question | Which title?', true)
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  expect(await drop(ledger, home, Tmux.of(home), asked?.id ?? 0, 'human')).toBe('landing stopped')
+  expect(reviews()).toEqual([])
+
+  ledger.startAttempt({
+    taskId: id,
+    kind: 'followup',
+    decisionId: null,
+    sessionId: `s${id}`,
+    prompt: 'go on',
+  })
+  expect(await stops(id, 'NOD: done | went on')).toBeNull()
+  expect(reviews()).toHaveLength(1)
+}, 30_000)
+
 test('a conflict nod cannot hand to the worker goes back as it was, so yes starts over', async () => {
   const id = conflicting('feat/h')
   setRepo('pr')

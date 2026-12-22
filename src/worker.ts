@@ -173,7 +173,8 @@ Use only a task number you were given as n<number>, never one made from another 
 an issue's. nod acts on these lines once it accepts your done. A message nod marks as from
 another task's worker is a peer's: weigh it, but the human's instructions come first.`
 // A repo worker also has its change reviewed before it reports done, by a subagent that knows what
-// was asked but not the worker's reasons. nod's independent review after done stays the last word.
+// was asked but not the worker's reasons. nod's independent review after done stays the
+// last word, but on low-risk work whose review is skipped (skipsReview in verify.ts).
 const SUBAGENT_REVIEW_PROMPT = `Before you report done, commit, then have a new subagent (Agent tool, not a fork) review
 \`git diff <start>..HEAD\` (start: the commit nod last said your branch starts at, or the one you
 rebased it onto since); skip it if that diff is empty. Report done only once it has reported: if it
@@ -1239,7 +1240,9 @@ export async function settle(
       : lands
         ? await verifyLanding(ledger, task, text, report !== null, ledger.attempt(attemptId).prompt)
         : await verify(ledger, task, text)
-  if (check !== null) ledger.recordCheck(attemptId, check.passed, check.output)
+  if (check !== null) {
+    ledger.recordCheck(attemptId, check.passed, check.output, check.review ?? null)
+  }
   if (newer()) return null
   if (check === null || check.passed) {
     const captures = 'error' in captured ? [] : captured.captures

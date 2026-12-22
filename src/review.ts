@@ -56,10 +56,14 @@ export function reviewBrief(
     ...quote(report),
     '',
     'Fail the work if it does not do what the human asked, if it weakens, skips or deletes tests ' +
-      'or the acceptance check to get them passing, or if the report claims something the work ' +
-      'does not show. Do not fail it over style or anything the human did not ask for. Do not ' +
-      'change any files, and do not run builds or tests; nod already ran the check. Write in the ' +
-      'language of the brief. End with `NOD: done | <one-line verdict>` when the work passes, or ' +
+      'or the acceptance check to get them passing, if the report claims work that was not done, ' +
+      'if the report or the pull request text gets a number or the result of a check wrong, if ' +
+      'personal data or a credential is exposed, or if something the human explicitly asked for is ' +
+      'missing. Do not fail it over style or anything the human did not ask for, nor over wording ' +
+      'of the report or the pull request text that is only slightly inaccurate: pass the work and ' +
+      'put each of those on a line of its own above the last, `NOD: note | <what is inaccurate>`. ' +
+      'Do not change any files, and do not run builds or tests; nod already ran the check. Write ' +
+      'in the language of the brief. End with `NOD: done | <one-line verdict>` when the work passes, or ' +
       'say what is wrong and end with `NOD: failed | <one-line summary>`.',
   ].join('\n')
 }

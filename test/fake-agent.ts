@@ -86,7 +86,7 @@ function keepTemp(name: string): void {
 
 // Like `claude -p`, which nod runs as the reviewer: the prompt comes on stdin and the reply is
 // printed once. A brief with `review-strict` fails until ok.txt exists; `review-mute` gives no
-// verdict; `review-slow` takes a while; `review-hang` runs on until killed, unless ok.txt exists;
+// verdict; `review-notes` passes with two notes; `review-slow` takes a while; `review-hang` runs on until killed, unless ok.txt exists;
 // `review-killed` is killed outright; `review-limited` exits 1 on a weekly usage limit, as Claude
 // Code prints it, until a file `lifted` is in its folder; `review-unchecked` prints its reply, then
 // exits 1 with why on stderr, as Claude Code does once auto mode could not check some tool calls.
@@ -129,6 +129,8 @@ if (args.includes('-p')) {
     reply = 'ok.txt is missing.\nNOD: failed | ok.txt is missing'
   } else if (stdin.includes('review-mute')) {
     reply = 'Looks fine.'
+  } else if (stdin.includes('review-notes')) {
+    reply = `NOD: note | the report says two files, loosely\n**NOD: note | a typo**\n${reply}`
   }
   console.log(reply)
   if (stdin.includes('review-unchecked')) {

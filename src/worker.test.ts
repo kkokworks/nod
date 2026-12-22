@@ -469,6 +469,40 @@ test('an independent review that finds a problem sends it back into the same tur
   expect(first).toContain('> NOD: done | did it')
 })
 
+test('a task added with --skip-review succeeds on its check alone, and is reviewed again once its check is taken away', async () => {
+  const id = ledger.add({
+    brief: 'write it',
+    repo: null,
+    branch: null,
+    checkCmd: 'true',
+    skipReview: true,
+    model: null,
+    after: [],
+    issue: null,
+  })
+  await startTask(ledger, home, terminals, id)
+  await reaches(id, 'succeeded')
+  expect(entries('review')).toEqual([])
+  const skipped = 'skipped (--skip-review): the check passed'
+  expect(ledger.attempts(id).map((a) => [a.checkResult, a.review])).toEqual([['passed', skipped]])
+
+  ledger.setCheck(id, null, 'human')
+  await tell(ledger, home, terminals, id, 'go on')
+  await until(() => ledger.attempts(id)[1]?.review)
+  expect(entries('review')).toHaveLength(1)
+  expect(ledger.attempts(id).map((a) => a.review)).toEqual([skipped, 'looks right'])
+})
+
+test('what a review notes as it passes the work is kept with its verdict', async () => {
+  const id = await add('review-notes: write it', 'true')
+  await reaches(id, 'succeeded')
+  expect(ledger.attempts(id).map((a) => a.review)).toEqual([
+    'looks right\nnote: the report says two files, loosely\nnote: a typo',
+  ])
+  // The review of a task not added with --skip-review ran, though its check passed.
+  expect(entries('review')).toHaveLength(1)
+})
+
 test('a review that gives no verdict errors the task instead of passing it', async () => {
   const id = await add('review-mute')
   await until(() => status(id) === 'error')

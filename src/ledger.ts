@@ -62,6 +62,9 @@ export type Task = {
   // later does not move the start. Null for one that starts where it always did (startPoint).
   fromCommit: string | null
   checkCmd: string | null
+  // 1 for one added as low risk (nod add --skip-review): a passed check is enough, with no independent
+  // review (skipsReview in verify.ts). Nothing changes it later.
+  skipReview: 0 | 1
   model: string | null
   // The issue the task works on, such as `PROJ-12`, so tasks and their decisions can be seen by
   // issue. From `--issue`.
@@ -186,6 +189,8 @@ export type NewTask = {
   rootSession?: string | null
   // Left out by one added without --from.
   fromCommit?: string | null
+  // Left out by one whose work is reviewed, as most is.
+  skipReview?: boolean
 }
 
 export type Attempt = {
@@ -200,6 +205,9 @@ export type Attempt = {
   report: string | null
   checkResult: 'passed' | 'failed' | null
   checkOutput: string | null
+  // What the independent review of a turn that passed said, with its notes, or that it was skipped and
+  // why. Null for a turn that did not pass, one with no review (a retrospective's), and those before v49.
+  review: string | null
   error: string | null
   startedAt: string
   finishedAt: string | null
@@ -980,6 +988,12 @@ export const MIGRATIONS = [
   );
   create index nudges_at on nudges(at);
   `,
+  // v49: tasks added as low risk (Task.skipReview), none before, and what each turn's independent
+  // review said (Attempt.review).
+  `
+  alter table tasks add column skip_review integer not null default 0;
+  alter table attempts add column review text;
+  `,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
@@ -1043,6 +1057,7 @@ const TASK = [
   'branch',
   'fromCommit',
   'checkCmd',
+  'skipReview',
   'model',
   'issue',
   'retroId',
@@ -1069,6 +1084,7 @@ const ATTEMPT = [
   'report',
   'checkResult',
   'checkOutput',
+  'review',
   'error',
   'startedAt',
   'finishedAt',
@@ -1205,6 +1221,7 @@ export class Ledger {
             branch: t.branch,
             fromCommit: t.fromCommit ?? null,
             checkCmd: t.checkCmd,
+            skipReview: t.skipReview ? 1 : 0,
             model: t.model,
             issue: t.issue,
             rootSession: t.rootSession ?? null,
@@ -2129,11 +2146,11 @@ export class Ledger {
     return cut !== null
   }
 
-  recordCheck(id: number, passed: boolean, output: string): void {
+  recordCheck(id: number, passed: boolean, output: string, review: string | null): void {
     this.run(
       q
         .updateTable('attempts')
-        .set({ checkResult: passed ? 'passed' : 'failed', checkOutput: output })
+        .set({ checkResult: passed ? 'passed' : 'failed', checkOutput: output, review })
         .where('id', '=', id),
     )
   }
