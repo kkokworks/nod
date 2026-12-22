@@ -25,6 +25,10 @@ export function tempDirs(): {
   }
 }
 
+// Those removed once the whole run is done (run-end.ts), not the test file: what files share through a
+// module that is loaded once.
+export const runDirs = tempDirs()
+
 // Where a test makes the dirs it keeps Unix sockets in (a tmux server's, a socket it listens on):
 // inside a nod worker's sandbox, the one folder it lets the worker keep them in, which nod names in
 // NOD_SOCKETS (socketsDir in place.ts); anywhere else the temp dir. Not that folder outside the
