@@ -44,7 +44,7 @@ const DB = {
   focus: [
     { id: 1210, title: '자료 읽기', projectId: null },
     { id: 1201, title: '초안 쓰기', projectId: 15 },
-    { id: 1205, title: '답장 보내기', projectId: 13 },
+    { id: 1205, title: '답장 보내기', projectId: 3 },
   ],
   running: 1,
   // 프로젝트 카드에 없는 결정도 센다.
@@ -52,8 +52,8 @@ const DB = {
   projects: [
     // 프로젝트 세션은 없고 보조만 살아 있다.
     {
-      id: 13,
-      title: '인프라 관리 — 긴 결과 설명',
+      id: 3,
+      title: 'api-server — 긴 결과 설명',
       next: 3,
       waiting: 1,
       sockets: [],
@@ -86,8 +86,8 @@ const DB = {
       ],
     },
     {
-      id: 10,
-      title: '마케팅',
+      id: 1,
+      title: '블로그',
       next: 0,
       waiting: 8,
       sockets: ['/tmp/cc-socks/222.sock'],
@@ -141,7 +141,7 @@ const CHECK = JSON.stringify({
     { id: 1150, title: '나중 마감', projectId: null, due: '2026-11-28', scheduled: null },
     { id: 1030, title: '먼저 마감', projectId: 15, due: '2026-11-27', scheduled: null },
   ],
-  untold: [{ project: { id: 13 }, count: 1 }],
+  untold: [{ project: { id: 3 }, count: 1 }],
 })
 function ran(stdout: string, exitCode = 0) {
   return {
@@ -338,7 +338,7 @@ test('nod 패널에 상태와 숫자 요약, 넓은 창에는 작업 카드(결�
     expect(texts).toContain('◐ 도는 중')
     expect(texts).toContain('n830')
     // 제목 끝의 « — 설명» 은 떼고 보인다.
-    expect((await ui.find({ type: 'Text', text: /^p13/ }))?.text).toBe('p13 인프라 관리')
+    expect((await ui.find({ type: 'Text', text: /^p3/ }))?.text).toBe('p3 api-server')
     expect(texts).toContain('못 전한 말 1')
     expect(texts).toContain('다음 행동 없음')
     // 프로젝트 줄은 작업을 글리프 개수로만.
@@ -364,11 +364,11 @@ test('보조 세션은 프로젝트 줄 아래에 ●/○ 와 이름으로 보�
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     const texts = await textsOf(ui)
-    const rows = ['p13 인프라 관리', '리뷰어', 'p15 web-app', '문서', 'p10 마케팅']
+    const rows = ['p3 api-server', '리뷰어', 'p15 web-app', '문서', 'p1 블로그']
     // 카드에도 프로젝트 이름이 있어 프로젝트 패널부터 본다.
     const panel = texts.slice(texts.indexOf('프로젝트'))
     expect(panel.filter((t) => rows.includes(t))).toEqual(rows)
-    // p13 은 보조만 살아 있어 ○, 그 보조 리뷰어는 ●. p15 는 ●, 소켓이 없는 보조 문서는 ○.
+    // p3 은 보조만 살아 있어 ○, 그 보조 리뷰어는 ●. p15 는 ●, 소켓이 없는 보조 문서는 ○.
     const dots = (await ui.findAll({ type: 'Text', text: /^[●○]$/ })).map((t) => t.text)
     expect(dots).toEqual(['○', '●', '●', '○', '○'])
     await ui.unmount()
@@ -428,7 +428,7 @@ test('오늘 집중 패널은 마감 지남 위에 할 일을 번호 순으로 t
       '자료 읽기',
     ])
     // 프로젝트가 없는 t1210 은 p 칸이 없다.
-    expect(focus.filter((t) => /^p\d+$/.test(t))).toEqual(['p15', 'p13'])
+    expect(focus.filter((t) => /^p\d+$/.test(t))).toEqual(['p15', 'p3'])
     // 오늘 집중에는 날짜 칸이 없다.
     expect(focus.filter((t) => /^\d\d-\d\d$/.test(t))).toEqual([])
     await ui.unmount()
