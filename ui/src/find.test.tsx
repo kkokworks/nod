@@ -2,10 +2,11 @@ import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:
 import { readFileSync } from 'node:fs'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { type Dispatch, type ReactNode, type SetStateAction, useState } from 'react'
+import { registerDom } from './test-dom'
 
 // The box over a page drawn by React, in a DOM. A test double stands in for the highlight API, and
 // `checkVisibility` is what a browser's says for these pages: docs/design.md has the real WebKit's.
-GlobalRegistrator.register()
+await registerDom()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 class Marks extends Set<Range> {

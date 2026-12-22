@@ -1,11 +1,12 @@
-import { afterAll, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Todos } from '../../src/todos'
-import { tempDirs } from '../../test/tmp'
+import { runDirs } from '../../test/tmp'
 
-const tmp = tempDirs()
-afterAll(tmp.removeAll)
+// Test files share the loaded server module, and another may use this home's ledger after this file is
+// done, so the home goes when the run does.
+const tmp = runDirs
 
 // The module opens the ledger at $NOD_HOME as it loads, so it is loaded once that points at an
 // empty home, which other test files then do not see.

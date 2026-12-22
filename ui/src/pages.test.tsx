@@ -17,10 +17,11 @@ import type { ITerminalAddon, Terminal as XTerm } from '@xterm/xterm'
 import { setCompact } from '../../src/env'
 import { Todos } from '../../src/todos'
 import { dialog } from '../../test/dialog'
-import { tempDirs } from '../../test/tmp'
+import { runDirs } from '../../test/tmp'
+import { registerDom } from './test-dom'
 
 // The real pages and rows, in a DOM, under a router; the server functions are answered here.
-GlobalRegistrator.register()
+await registerDom()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 // The sockets a worker's live screen opens (terminal.tsx), connected to nothing: the server's side
@@ -84,8 +85,7 @@ mock.module('@tanstack/react-start', () => ({
 // The pages reach the ledger as they load, so they load at an empty home. Test files share the
 // loaded server module, and another may use this home's ledger after this file is done, so the
 // home goes when the run does.
-const tmp = tempDirs()
-process.on('exit', tmp.removeAll)
+const tmp = runDirs
 const before = process.env.NOD_HOME
 process.env.NOD_HOME = tmp.make('nod-ui-pages-')
 const { act } = await import('react')
