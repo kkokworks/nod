@@ -37,6 +37,7 @@ const task = (id: number, over: Partial<Task>): Task => ({
   branch: null,
   fromCommit: null,
   checkCmd: null,
+  skipReview: 0,
   model: null,
   issue: null,
   retroId: null,

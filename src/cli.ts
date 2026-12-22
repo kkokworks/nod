@@ -134,7 +134,7 @@ import {
 } from './todos'
 import { taskTokens, tokenLines, tokensSince } from './tokens'
 import { scheduleEnv, scheduleOff, scheduleOn, tick } from './triggers'
-import { tempFiles } from './verify'
+import { skipNote, skipRefusal, tempFiles } from './verify'
 import {
   clean,
   helperOpens,
@@ -216,8 +216,9 @@ const USAGE = `usage:
                                    nod drop on its decision stops that, and nod land goes on with
                                    it. A worker cancels only the tasks of its
                                    own work (its project, or the session that added it)
-  nod add <brief> [--repo <path> --branch <name>] [--check <command>] [--model <model>]
-          [--after <task,...> | --from <ref>] [--issue <key>] [--todo <todo> | --project <project>]
+  nod add <brief> [--repo <path> --branch <name>] [--check <command> [--skip-review]]
+          [--model <model>] [--after <task,...> | --from <ref>] [--issue <key>]
+          [--todo <todo> | --project <project>]
                                    start a worker on the task now, or once the tasks it comes
                                    after have succeeded. A brief of one line naming a file is
                                    that file's text; an empty file is refused. In a repo it works
@@ -228,6 +229,11 @@ const USAGE = `usage:
                                    first, so its reviewer needs no checkout); refused when that
                                    commit brings a .claude/ or .mcp.json that neither the repo's
                                    HEAD nor its default branch has.
+                                   --skip-review, for low-risk work: once --check passes, the
+                                   task succeeds with no independent review. Refused without
+                                   --check and from a worker; a task whose check nod check took
+                                   away, and landing work (a resolved conflict, say), is still
+                                   reviewed. nod show says when a review was skipped.
                                    --issue names the issue it works on, so ls, decisions and
                                    notify events show it. --todo delegates that todo to the
                                    task: it waits on the task, is a next action again if it is
@@ -1041,6 +1047,7 @@ async function add(args: string[]): Promise<void> {
       repo: { type: 'string' },
       branch: { type: 'string' },
       check: { type: 'string' },
+      'skip-review': { type: 'boolean' },
       model: { type: 'string' },
       after: { type: 'string' },
       from: { type: 'string' },
@@ -1054,6 +1061,10 @@ async function add(args: string[]): Promise<void> {
     throw new Error('--project places a new todo; the one given with --todo keeps its own')
   }
   if (values.check !== undefined) refuseTemp(values.check)
+  if (values['skip-review']) {
+    const refused = skipRefusal(values.check, process.env.NOD_TASK !== undefined)
+    if (refused !== null) throw new Error(refused)
+  }
   const todos = new Todos(ledger)
   const todo = values.todo === undefined ? null : todos.get(parseRef(values.todo, 't'))
   const rootSession = sessionFromEnv()
@@ -1075,6 +1086,7 @@ async function add(args: string[]): Promise<void> {
     branch,
     fromCommit: fromCommit(values.from, repo, after, resolved, config),
     checkCmd: values.check ?? null,
+    skipReview: values['skip-review'] ?? false,
     model: values.model ?? null,
     after,
     issue: values.issue ?? null,
@@ -1323,8 +1335,11 @@ function checkCommand([ref, ...cmd]: string[]): void {
     // An empty command takes it away, as nod repo --check '' does.
     ledger.setCheck(id, cmd[0].trim() || null, actorFromEnv())
   }
-  const { checkCmd } = ledger.get(id)
+  const task = ledger.get(id)
+  const { checkCmd } = task
   console.log(checkCmd === null ? `n${id} has no check` : `n${id} check: ${checkCmd}`)
+  const skip = skipNote(task)
+  if (skip !== null) console.log(`  independent review: ${skip}`)
   for (const line of checkChanges(id)) console.log(`  ${line}`)
 }
 
@@ -2145,6 +2160,8 @@ async function show(id: number): Promise<void> {
   if (task.account !== null) console.log(`  account: ${task.account || "Claude Code's default"}`)
   if (task.checkCmd) console.log(`  check: ${task.checkCmd}`)
   for (const line of checkChanges(id)) console.log(`  check changed ${line}`)
+  const skip = skipNote(task)
+  if (skip !== null) console.log(`  independent review: ${skip}`)
   if (task.retroId !== null) {
     const r = ledger.retro(task.retroId)
     console.log(`  retrospective: r${r.id} of n${r.ofTaskId}${r.outcome ? `, ${r.outcome}` : ''}`)
@@ -2347,6 +2364,7 @@ function printAttempt(a: Attempt): void {
   )
   const note = a.error ?? a.summary
   if (note) console.log(indent(oneLine(note, 200), 4))
+  if (a.review !== null) console.log(indent(`review: ${a.review}`, 4))
 }
 
 // Function declarations, not consts: the top-level switch above runs before consts initialise.

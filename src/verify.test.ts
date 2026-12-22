@@ -8,7 +8,16 @@ import { tempDirs } from '../test/tmp'
 import { sharedGitDenies } from './branch'
 import { Ledger, type Task } from './ledger'
 import { OUTPUT_LIMIT } from './proc'
-import { missingFiles, reviewSettings, SANDBOX, scriptsIn, tempFiles, verify } from './verify'
+import {
+  missingFiles,
+  reviewSettings,
+  SANDBOX,
+  scriptsIn,
+  skipRefusal,
+  skipsReview,
+  tempFiles,
+  verify,
+} from './verify'
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
@@ -28,6 +37,22 @@ function taskIn(dir: string): Task {
   ledger.setRunning(id, dir)
   return ledger.get(id)
 }
+
+test('only a task added with --skip-review that has a check goes without a review, and never landing work', () => {
+  const low = { skipReview: 1, checkCmd: 'bun test' } as const
+  expect(skipsReview(low, false)).toBe(true)
+  expect(skipsReview({ ...low, skipReview: 0 }, false)).toBe(false)
+  expect(skipsReview({ ...low, checkCmd: null }, false)).toBe(false)
+  expect(skipsReview({ ...low, checkCmd: ' ' }, false)).toBe(false)
+  expect(skipsReview(low, true)).toBe(false)
+})
+
+test('--skip-review is refused with no check, and from a worker', () => {
+  expect(skipRefusal('bun test', false)).toBeNull()
+  expect(skipRefusal(undefined, false)).toContain('--skip-review needs --check')
+  expect(skipRefusal(' ', false)).toContain('--skip-review needs --check')
+  expect(skipRefusal('bun test', true)).toContain('a worker cannot skip')
+})
 
 const said = (cmd: string): string => `The acceptance check \`${cmd}\` failed:\n`
 

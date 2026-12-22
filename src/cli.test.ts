@@ -2180,6 +2180,61 @@ test("nod check shows a task's check, changes it as whoever runs it, ended or no
   expect(run({}, 'check').code).not.toBe(0)
 })
 
+test('nod add takes --skip-review only with a check and not from a worker, and nod show says when the review was skipped', () => {
+  const home = tmp.make('nod-skip-')
+  const ledger = new Ledger(home)
+  const {
+    NOD_TASK: _,
+    NOD_ACTOR: __,
+    CLAUDECODE: ___,
+    CLAUDE_CODE_SESSION_ID: ____,
+    ...env
+  } = process.env
+  const run = (extra: Record<string, string>, ...args: string[]) => {
+    const p = Bun.spawnSync(['bun', cli, ...args], { env: { ...env, NOD_HOME: home, ...extra } })
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }
+  }
+  // Added after a task that never starts here, so no worker runs.
+  const never = ledger.add({
+    brief: 'never starts',
+    repo: null,
+    branch: null,
+    checkCmd: null,
+    model: null,
+    after: [],
+    issue: null,
+  })
+  const add = (extra: Record<string, string>, ...more: string[]) =>
+    run(extra, 'add', 'write it', '--after', String(never), ...more)
+  expect(add({}, '--skip-review').err).toContain('--skip-review needs --check')
+  const worker = add({ NOD_TASK: String(never) }, '--skip-review', '--check', 'true')
+  expect(worker.code).not.toBe(0)
+  expect(worker.err).toContain("a worker cannot skip a task's independent review")
+  expect(ledger.list().map((t) => t.id)).toEqual([never])
+
+  const plain = Number(add({}, '--check', 'true').out)
+  expect(ledger.get(plain).skipReview).toBe(0)
+  expect(run({}, 'show', `n${plain}`).out).not.toContain('review')
+  const low = Number(add({}, '--check', 'true', '--skip-review').out)
+  expect(ledger.get(low).skipReview).toBe(1)
+  const attempt = ledger.startAttempt({
+    taskId: low,
+    kind: 'start',
+    decisionId: null,
+    sessionId: 's',
+    prompt: 'p',
+  })
+  ledger.recordCheck(attempt, true, '', 'looks right\nnote: a typo')
+  const shown = run({}, 'show', `n${low}`).out
+  expect(shown).toContain(
+    '\n  independent review: skipped once the check passes (--skip-review), except on landing work\n',
+  )
+  expect(shown).toContain('\n    review: looks right\n    note: a typo\n')
+  expect(run({}, 'check', `n${low}`, '').out).toContain(
+    '\n  independent review: on, despite --skip-review: the task has no check\n',
+  )
+}, 20_000)
+
 test('a check or gate that names a file in a temp dir is refused as it is set, changing nothing', () => {
   const home = tmp.make('nod-temp-check-')
   const ledger = new Ledger(home)
