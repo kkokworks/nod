@@ -232,8 +232,9 @@ const USAGE = `usage:
                                    --skip-review, for low-risk work: once --check passes, the
                                    task succeeds with no independent review. Refused without
                                    --check and from a worker; a task whose check nod check took
-                                   away, and landing work (a resolved conflict, say), is still
-                                   reviewed. nod show says when a review was skipped.
+                                   away, and any once its landing has begun (a conflict its
+                                   worker resolved, say), is still reviewed. nod show says
+                                   when a review was skipped.
                                    --issue names the issue it works on, so ls, decisions and
                                    notify events show it. --todo delegates that todo to the
                                    task: it waits on the task, is a next action again if it is

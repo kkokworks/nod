@@ -95,13 +95,17 @@ export type Check = {
 }
 
 // Whether a done passes with no independent review: its task was added as low risk (nod add
-// --skip-review) and has a check, which passed. One whose check nod check took away is reviewed
-// again, as nothing else would judge it. So is landing work: what its worker changed there, such as
-// how it resolved a conflict with the default branch, is not what was judged low risk.
+// --skip-review) and its check, as it is now, is the one that passed (`ran`; null for none). One whose
+// check nod check took away is reviewed again, as nothing else would judge it, and so is one whose
+// check changed as the old one ran. So is all work once its landing has begun (`landing`), a dropped
+// one too: how its worker resolved a conflict with the default branch stays on the branch, and is not
+// what was judged low risk.
 export const skipsReview = (
   task: Pick<Task, 'skipReview' | 'checkCmd'>,
+  ran: string | null,
   landing: boolean,
-): boolean => task.skipReview === 1 && !landing && (task.checkCmd ?? '').trim() !== ''
+): boolean =>
+  task.skipReview === 1 && !landing && (ran ?? '').trim() !== '' && ran === task.checkCmd
 
 // Why nod add refuses --skip-review; null when it takes it. A worker cannot have work go without a
 // review, as it cannot change a check (nod check).
@@ -116,8 +120,8 @@ export function skipRefusal(check: string | undefined, byWorker: boolean): strin
 // What nod show and nod check say of a task added with --skip-review; null for any other.
 export function skipNote(task: Pick<Task, 'skipReview' | 'checkCmd'>): string | null {
   if (task.skipReview !== 1) return null
-  return skipsReview(task, false)
-    ? 'skipped once the check passes (--skip-review), except on landing work'
+  return skipsReview(task, task.checkCmd, false)
+    ? 'skipped once the check passes (--skip-review), until its landing begins'
     : 'on, despite --skip-review: the task has no check'
 }
 
@@ -188,14 +192,12 @@ export const missingFiles = (cmd: string, output: string, workspace: string): st
     (p) => !p.startsWith(`${workspace}/`) && !existsSync(p) && saysMissing(output, p),
   )
 
-// `checkCmd`: the task's, or as it lands the repo's (verifyLanding). `landing`: whether it is landing
-// work, which is always reviewed.
+// `checkCmd`: the task's, or as it lands the repo's (verifyLanding).
 export async function verify(
   ledger: Ledger,
   task: Task,
   report: string,
   checkCmd: string | null = task.checkCmd,
-  landing = false,
 ): Promise<Check | null> {
   if (task.retroId !== null) return null
   const ws = task.workspace
@@ -217,8 +219,8 @@ export async function verify(
       output: `These changes are not committed:\n${uncommitted}\nCommit them on this branch.`,
     }
   }
-  // Read again: nod check may have taken the check away as it ran.
-  if (skipsReview(ledger.get(task.id), landing)) {
+  // Read again: nod check may have changed the check as it ran.
+  if (skipsReview(ledger.get(task.id), checkCmd, ledger.landing(task.id) !== null)) {
     const skipped = 'skipped (--skip-review): the check passed'
     return {
       passed: true,
@@ -429,7 +431,7 @@ export async function verifyLanding(
     return { passed: true, output: 'nothing changed since nod checked it', head }
   }
   const check = ledger.repo(task.repo)?.checkCmd ?? task.checkCmd
-  const verdict = await verify(ledger, task, report, check, true)
+  const verdict = await verify(ledger, task, report, check)
   return verdict === null ? null : { ...verdict, head }
 }
 

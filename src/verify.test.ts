@@ -38,13 +38,17 @@ function taskIn(dir: string): Task {
   return ledger.get(id)
 }
 
-test('only a task added with --skip-review that has a check goes without a review, and never landing work', () => {
+test('only a task added with --skip-review that passed its present check goes without a review, and none once its landing began', () => {
   const low = { skipReview: 1, checkCmd: 'bun test' } as const
-  expect(skipsReview(low, false)).toBe(true)
-  expect(skipsReview({ ...low, skipReview: 0 }, false)).toBe(false)
-  expect(skipsReview({ ...low, checkCmd: null }, false)).toBe(false)
-  expect(skipsReview({ ...low, checkCmd: ' ' }, false)).toBe(false)
-  expect(skipsReview(low, true)).toBe(false)
+  expect(skipsReview(low, 'bun test', false)).toBe(true)
+  expect(skipsReview({ ...low, skipReview: 0 }, 'bun test', false)).toBe(false)
+  expect(skipsReview({ ...low, checkCmd: null }, null, false)).toBe(false)
+  expect(skipsReview({ ...low, checkCmd: ' ' }, ' ', false)).toBe(false)
+  expect(skipsReview(low, 'bun test', true)).toBe(false)
+  // nod check took it away, changed it or set the first one as this done was checked.
+  expect(skipsReview({ ...low, checkCmd: null }, 'bun test', false)).toBe(false)
+  expect(skipsReview(low, 'true', false)).toBe(false)
+  expect(skipsReview(low, null, false)).toBe(false)
 })
 
 test('--skip-review is refused with no check, and from a worker', () => {

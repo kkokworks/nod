@@ -2227,7 +2227,7 @@ test('nod add takes --skip-review only with a check and not from a worker, and n
   ledger.recordCheck(attempt, true, '', 'looks right\nnote: a typo')
   const shown = run({}, 'show', `n${low}`).out
   expect(shown).toContain(
-    '\n  independent review: skipped once the check passes (--skip-review), except on landing work\n',
+    '\n  independent review: skipped once the check passes (--skip-review), until its landing begins\n',
   )
   expect(shown).toContain('\n    review: looks right\n    note: a typo\n')
   expect(run({}, 'check', `n${low}`, '').out).toContain(
