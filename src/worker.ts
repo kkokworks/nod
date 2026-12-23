@@ -395,6 +395,16 @@ export async function startReady(
   return ids
 }
 
+// A wrong check command used to come out only once the work was done and committed
+// (docs/design.md 「틀린 검사 명령을 시작할 때 알기」).
+const CHECK_FIRST_PROMPT = `Before you change any code, run that check once, and each later part of it that a failing part
+keeps from running. If the command itself is wrong, so that nothing this task asks for could make
+it pass (a script or path that is not there and not yours to add, another version of a tool than
+the repository uses, an unrelated test that already fails), stop right then with NOD: question and
+propose the command to use instead. These do not make it wrong, so go on: what you have yet to
+write; your sandbox (ports, a local database, the network), as nod runs the check outside it;
+dependencies not installed yet: install them if you can and run it again.`
+
 // The worker knows only its first message, so a task that comes after others also gets what they
 // reported.
 // The worker hears the acceptance check up front: a retrospective found workers could not follow
@@ -408,7 +418,7 @@ export function firstMessage(ledger: Ledger, task: Task, start: string | null): 
   const check =
     task.checkCmd === null
       ? ''
-      : `\n\nWhen you stop, nod runs this acceptance check in this directory and sends any failure back: \`${task.checkCmd}\``
+      : `\n\nWhen you stop, nod runs this acceptance check in this directory and sends any failure back: \`${task.checkCmd}\`\n\n${CHECK_FIRST_PROMPT}`
   const after = ledger.after(task.id)
   if (after.length === 0) return `${task.brief}${since}${check}`
   const reports = after.map(
