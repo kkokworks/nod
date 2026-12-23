@@ -22,7 +22,7 @@ import {
   worktreeStatus,
 } from './branch'
 import { removeTmp, tmpRoot } from './claude-tmp'
-import type { Ledger, Task } from './ledger'
+import type { Landing, Ledger, Task } from './ledger'
 import { branchOf } from './place'
 import { message, OUTPUT_LIMIT, spawn } from './proc'
 import { nodLines, PR_TEXT, parseReport, prText, TEXT_ONLY } from './report'
@@ -106,6 +106,12 @@ export const skipsReview = (
   landing: boolean,
 ): boolean =>
   task.skipReview === 1 && !landing && (ran ?? '').trim() !== '' && ran === task.checkCmd
+
+// Whether the branch, at `head`, holds landing work of its worker (a resolved conflict, a fix) that no
+// review passed: it is neither where nod handed that work out nor a head that passed since. A dropped
+// landing leaves such work on the branch, and landing it again must not send it out (landTask).
+export const unreviewed = (l: Pick<Landing, 'handedHead' | 'ready'>, head: string): boolean =>
+  l.handedHead !== null && l.handedHead !== head && l.ready !== head
 
 // Why nod add refuses --skip-review; null when it takes it. A worker cannot have work go without a
 // review, as it cannot change a check (nod check).

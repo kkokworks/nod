@@ -155,7 +155,9 @@ export type Change = { actor: string; change: Changed; at: string }
 // request's text the worker wrote, on the head `textHead` (moved by nod's rebases that keep the
 // branch's changes, so a later commit asks for the text again); `pushed`: what nod last pushed to its branch; `pr`: the pull
 // request nod opened. `handedAt`: since when the worker has
-// landing work (a conflict, a failed check, the pull request's text) it has not finished; `busy`:
+// landing work (a conflict, a failed check, the pull request's text) it has not finished;
+// `handedHead`: the reviewed head it was handed on, moved by nod's rebases, kept until a done passes
+// even once its landing is dropped (unreviewed in verify.ts); `busy`:
 // the process working in its worktree right now. `stopped`: why landing stopped, null while it goes
 // on; `note`: what it waits for or last failed on, which the person hears once each time it changes.
 export type Landing = {
@@ -168,6 +170,7 @@ export type Landing = {
   pushed: string | null
   pr: string | null
   handedAt: string | null
+  handedHead: string | null
   busy: number | null
   stopped: string | null
   note: string | null
@@ -994,6 +997,9 @@ export const MIGRATIONS = [
   alter table tasks add column skip_review integer not null default 0;
   alter table attempts add column review text;
   `,
+  // v50: the head a landing's work was handed to its worker on (Landing.handedHead); null for those
+  // begun before.
+  `alter table landings add column handed_head text`,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
@@ -1100,6 +1106,7 @@ const EMPTY_LANDING: Omit<Landing, 'taskId' | 'updatedAt'> = {
   pushed: null,
   pr: null,
   handedAt: null,
+  handedHead: null,
   busy: null,
   stopped: null,
   note: null,

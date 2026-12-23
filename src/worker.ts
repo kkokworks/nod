@@ -1290,7 +1290,11 @@ export async function settle(
         // changed the task's check as this one ran (setCheck), so that pass checks it with the new.
         const ran = ledger.get(task.id).checkCmd === task.checkCmd
         if (lands) {
-          ledger.setLanding(task.id, { ready: ran ? (check?.head ?? null) : null, handedAt: null })
+          const ready = ran ? (check?.head ?? null) : null
+          ledger.setLanding(task.id, { ready, handedAt: null, handedHead: null })
+        } else if (ledger.landing(task.id) !== null) {
+          // Its review read what a dropped landing left on the branch too.
+          ledger.setLanding(task.id, { handedHead: null })
         }
         return left
       })
