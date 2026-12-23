@@ -330,10 +330,11 @@ test('a question becomes a decision, and the answer goes into the same live sess
   await answer(ledger, home, terminals, decision.id, 'yes', 'human')
   await reaches(id, 'succeeded')
   expect(entries('launch')).toHaveLength(1)
-  expect(entries('turn').map((t) => t.message)).toEqual([
-    'ask-first, then write ok.txt\n\nWhen you stop, nod runs this acceptance check in this directory and sends any failure back: `test -f ok.txt`',
-    'Human decision: yes',
-  ])
+  const [first, ...later] = entries('turn').map((t) => t.message)
+  expect(first).toStartWith(
+    'ask-first, then write ok.txt\n\nWhen you stop, nod runs this acceptance check in this directory and sends any failure back: `test -f ok.txt`\n\nBefore you change any code, run that check once',
+  )
+  expect(later).toEqual(['Human decision: yes'])
   expect(ledger.attempts(id).map((a) => a.kind)).toEqual(['start', 'answer'])
   // The whole last message is kept, not just the report line.
   expect(ledger.attempts(id).map((a) => a.report)).toEqual([
