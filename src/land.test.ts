@@ -1172,18 +1172,87 @@ test('a commit a person adds to a branch that passed is not sent to its worker f
   expect(reviews()).toEqual([])
 }, 30_000)
 
+// A turn the person types into the worker's terminal, which leaves the task succeeded.
+const typed = (id: number): number =>
+  ledger.startAttempt({
+    taskId: id,
+    kind: 'followup',
+    decisionId: null,
+    sessionId: `s${id}`,
+    prompt: 'what does this do?',
+  })
+
+test('a task added with --skip-review whose last turn the person stopped lands with no review the first time', async () => {
+  const id = finished('feat/first', { 'p.txt': 'p\n' })
+  ledger.db.query("update tasks set check_cmd = 'true', skip_review = 1 where id = ?").run(id)
+  ledger.failAttempt(typed(id), 'the person stopped it')
+  setRepo('pr')
+  expect(await landAgain(id)).toBe('its worker writes the pull request')
+  await stops(id, 'Add p\n\nNOD: done | wrote it')
+  expect(await landAgain(id)).toStartWith('pull request open')
+  expect(reviews()).toEqual([])
+}, 30_000)
+
+test('a question answered while a landing waits on the person before its base is known sends an unchanged head to no review', async () => {
+  setRepo('pr')
+  // With a change of its own, as an empty commit reads as landed.
+  git(repo, 'checkout', '-qb', 'theirs')
+  writeFileSync(join(repo, 't.txt'), 't\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'theirs')
+  const from = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'checkout', '-q', 'main')
+  const id = finished('feat/from', { 'p.txt': 'p\n' }, undefined, undefined, from)
+  expect((await land(ledger, home, Tmux.of(home), { send }))[0]?.did).toStartWith('asked: ')
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  await send(id, 'what does this do?')
+  await stops(id, 'It adds p.\nNOD: question | Anything else?')
+  git(repo, 'push', '-q', 'origin', `${from}:refs/heads/main`)
+  await answer(ledger, home, Tmux.of(home), asked?.id ?? 0, 'yes', 'human')
+  expect(await landAgain(id)).toBe('its worker writes the pull request')
+}, 30_000)
+
+test('a typed turn that moved the head of an open pull request is left alone while it runs and while its Stop hook checks it, and a merge is recorded all the same', async () => {
+  setRepo('pr')
+  const id = finished('feat/typed', { 'p.txt': 'p\n' })
+  await land(ledger, home, Tmux.of(home), { send })
+  await stops(id, 'Add p\n\nNOD: done | wrote it')
+  await land(ledger, home, Tmux.of(home), { send })
+  const out = head(id)
+  const turn = typed(id)
+  git(ws(id), 'commit', '-q', '--allow-empty', '-m', 'more')
+  expect(await landAgain(id)).toBe('its worker is busy')
+  // Closed, with its hook (this process) still to say what the check came to.
+  ledger.endAttempt(turn, { outcome: 'succeeded', summary: 'more', report: 'NOD: done | more' })
+  const checking = Object.create(Tmux.of(home), {
+    alive: { value: () => true },
+    option: { value: () => `${process.pid} ${turn}` },
+  }) as Tmux
+  const pass = async () => (await land(ledger, home, checking, { send, only: [id] }))[0]?.did
+  expect(await pass()).toBe('its worker is busy')
+  expect(handed).toHaveLength(1)
+  expect(git(origin, 'rev-parse', 'feat/typed')).toBe(out)
+  const prs = JSON.parse(readFileSync(join(service, 'prs.json'), 'utf8'))
+  prs[0].state = 'merged'
+  writeFileSync(join(service, 'prs.json'), JSON.stringify(prs))
+  expect(await pass()).toStartWith('merged: ')
+}, 30_000)
+
 test('a head is unreviewed when the last turn did not pass and no pass took that head as reviewed', () => {
   const passed = { checkResult: 'passed' } as const
   const failed = { checkResult: 'failed' } as const
   const asked = { checkResult: null }
-  expect(unreviewed({ reviewedHead: 'a', ready: 'a' }, 'b', passed)).toBe(false)
-  expect(unreviewed({ reviewedHead: null, ready: null }, 'b', passed)).toBe(false)
-  expect(unreviewed({ reviewedHead: 'a', ready: null }, 'a', asked)).toBe(false)
-  expect(unreviewed({ reviewedHead: 'a', ready: 'b' }, 'b', asked)).toBe(false)
-  expect(unreviewed({ reviewedHead: 'a', ready: 'a' }, 'b', asked)).toBe(true)
-  expect(unreviewed({ reviewedHead: 'a', ready: null }, 'b', failed)).toBe(true)
-  // Begun before nod kept that head.
-  expect(unreviewed({ reviewedHead: null, ready: null }, 'b', asked)).toBe(true)
+  const base = 'base'
+  expect(unreviewed({ base, reviewedHead: 'a', ready: 'a' }, 'b', passed)).toBe(false)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: null }, 'a', asked)).toBe(false)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: 'b' }, 'b', asked)).toBe(false)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: 'a' }, 'b', asked)).toBe(true)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: null }, 'b', failed)).toBe(true)
+  // Asked about before its base was known.
+  expect(unreviewed({ base: null, reviewedHead: 'a', ready: null }, 'b', asked)).toBe(true)
+  // Begun before nod kept that head, and not begun at all.
+  expect(unreviewed({ base, reviewedHead: null, ready: null }, 'b', asked)).toBe(true)
+  expect(unreviewed({ base: null, reviewedHead: null, ready: null }, 'b', asked)).toBe(false)
 })
 
 test('a conflict nod cannot hand to the worker goes back as it was, so yes starts over', async () => {

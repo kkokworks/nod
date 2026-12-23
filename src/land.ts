@@ -16,7 +16,7 @@ import { lands } from './done'
 import { hasRef, landed } from './gc'
 import type { Landing, Ledger, Repo, Task } from './ledger'
 import { notify, taskRef } from './notify'
-import { sessionName } from './place'
+import { sessionName, settling } from './place'
 import { message, OUTPUT_LIMIT, spawn } from './proc'
 import { type GitService, type OwnPr, serviceOf } from './prs'
 import { PR_TEXT, TEXT_ONLY } from './report'
@@ -231,6 +231,10 @@ async function landTask(
   // Before its start is read from HEAD: mid-rebase, HEAD is not where the branch is.
   if (rebasing(ws)) return noteFor(pass, task, 'a rebase is in progress in its worktree')
   let head = await git(ws, 'rev-parse', 'HEAD')
+  // What a stopped landing left unreviewed goes back to its worker, whose done runs the check and the
+  // review (verifyLanding), rather than being checked here and going out.
+  const left = unreviewed(l, head, ledger.lastAttempt(task.id))
+  if (!left && l.reviewedHead !== head) l = ledger.setLanding(task.id, { reviewedHead: head })
   // As its review reads it, so what the worker brought in of the default branch is not moved again,
   // in a landing turn too.
   // ponytail: a branch gc deleted and resume made again starts at its last head, so its commits
@@ -261,15 +265,6 @@ async function landTask(
     return noteFor(pass, task, 'its worktree has uncommitted changes')
   }
 
-  // What a stopped landing left unreviewed goes back to its worker, whose done runs the check and the
-  // review (verifyLanding), rather than being checked here and going out.
-  const left = unreviewed(l, head, ledger.lastAttempt(task.id))
-  // Its worker is still at it: that turn's done decides.
-  if (left && ledger.openAttempt(task.id) !== null) {
-    return noteFor(pass, task, 'its worker is busy')
-  }
-  if (!left && l.reviewedHead !== head) l = ledger.setLanding(task.id, { reviewedHead: head })
-
   // What became of its pull request, before anything moves it.
   let pr: OwnPr | null = l.pr === null ? null : await service().view(l.pr)
   if (pr?.state === 'merged') return merged(pass, task, l)
@@ -277,6 +272,14 @@ async function landTask(
     return ask(
       `Its pull request was closed without being merged: ${l.pr}. Answer yes to land it again (reopen it first), or no to leave it.`,
     )
+  }
+
+  // Its worker is still at it, or its Stop hook checks that turn: the done decides, and a turn handed
+  // over now would have the hook throw it away (settle).
+  const name = sessionName(task.id)
+  const checking = (): boolean => pass.terminals.alive(name) && settling(pass.terminals, name)
+  if (left && (ledger.openAttempt(task.id) !== null || checking())) {
+    return noteFor(pass, task, 'its worker is busy')
   }
 
   // Onto the default branch: before the pull request opens; at `merge`, before each merge, so what
