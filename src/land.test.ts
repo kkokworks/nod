@@ -23,6 +23,7 @@ import { type Decision, type LandLevel, Ledger } from './ledger'
 import { workspaceOf } from './place'
 import { running, Tmux } from './tmux'
 import { tick } from './triggers'
+import { unreviewed } from './verify'
 import { answer, checkNow, drop, type Send, tell, workerPrompt } from './worker'
 
 // Landing runs without a terminal here: what nod hands the worker (`send`) starts its turn as
@@ -103,6 +104,7 @@ function finished(
   const id = working(branch, files, after, start, fromCommit)
   const a = ledger.lastAttempt(id)?.id ?? 0
   ledger.endAttempt(a, { outcome: 'succeeded', summary: 'did it', report: 'NOD: done | did it' })
+  ledger.recordCheck(a, true, 'Review: ok', 'ok')
   ledger.succeed(id)
   return id
 }
@@ -1012,6 +1014,246 @@ test('a conflict resolved before its landing was dropped is still reviewed at th
   expect(await stops(id, 'NOD: done | went on')).toBeNull()
   expect(reviews()).toHaveLength(1)
 }, 30_000)
+
+// Drops the question its worker asked in its landing turn, and lands it again as nod land does.
+async function dropAndLand(id: number): Promise<string | undefined> {
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  expect(await drop(ledger, home, Tmux.of(home), asked?.id ?? 0, 'human')).toBe('landing stopped')
+  return landAgain(id)
+}
+async function landAgain(id: number): Promise<string | undefined> {
+  ledger.setLanding(id, { stopped: null, note: null })
+  return (await land(ledger, home, Tmux.of(home), { send, only: [id] }))[0]?.did
+}
+const pushed = (branch: string): boolean =>
+  Bun.spawnSync(['git', '-C', origin, 'rev-parse', '-q', '--verify', branch]).exitCode === 0
+const FINISHES = 'its worker finishes landing work not reviewed yet'
+
+test('a conflict resolved before its landing was dropped is reviewed before it goes out, landed again with no turn between', async () => {
+  setRepo('pr')
+  const id = conflicting('feat/again')
+  await land(ledger, home, Tmux.of(home), { send })
+  writeFileSync(join(ws(id), 'f.txt'), 'main\nmine\n')
+  git(ws(id), 'add', 'f.txt')
+  await stops(id, 'Fixed it.\nNOD: done | resolved')
+  await stops(id, 'NOD: question | Which title?', true)
+  expect(await dropAndLand(id)).toBe(FINISHES)
+  expect(handed.at(-1)?.text).toContain('has not reviewed')
+  // Stopped again, over a default branch that moved: a rebase of nod's makes it no more reviewed.
+  await stops(id, 'NOD: question | Which title?')
+  mainMoves('m.txt', 'm\n')
+  expect(await dropAndLand(id)).toBe(FINISHES)
+  expect(reviews()).toEqual([])
+  expect(pushed('feat/again')).toBe(false)
+
+  const text = await stops(id, 'Nothing was left.\nNOD: done | finished')
+  expect(JSON.parse(text ?? '{}').reason).toContain("write it for the repo's readers")
+  expect(await stops(id, 'Change f\n\nNOD: done | wrote it', true)).toBeNull()
+  expect(reviews()).toHaveLength(1)
+  // Reviewed now, so stopping it once more asks for no other review.
+  ledger.setLanding(id, { stopped: 'dropped' })
+  expect(await landAgain(id)).toStartWith('pull request open')
+  expect(reviews()).toHaveLength(1)
+}, 30_000)
+
+test('a resolution its review failed does not go out once its landing is dropped, though its text was written', async () => {
+  setRepo('pr')
+  // The fake reviewer fails a brief that says review-strict.
+  const id = conflicting('feat/review-strict')
+  await land(ledger, home, Tmux.of(home), { send })
+  writeFileSync(join(ws(id), 'f.txt'), 'main\nmine\n')
+  git(ws(id), 'add', 'f.txt')
+  await stops(id, 'Fixed it.\nNOD: done | resolved')
+  for (const _ of [1, 2, 3]) await stops(id, 'Change f\n\nNOD: done | wrote it', true)
+  expect(ledger.decisions(id).find((d) => d.answer === null)?.reason).toBe('check_failed')
+  expect(await dropAndLand(id)).toBe(FINISHES)
+  expect(pushed('feat/review-strict')).toBe(false)
+}, 30_000)
+
+test('a conflict resolved on an open pull request is not pushed unreviewed once its landing was dropped', async () => {
+  setRepo('pr')
+  const id = finished('feat/open', { 'f.txt': 'mine\n' })
+  await land(ledger, home, Tmux.of(home), { send })
+  await stops(id, 'Add f\n\nNOD: done | wrote it')
+  await land(ledger, home, Tmux.of(home), { send })
+  const out = head(id)
+  mainMoves('f.txt', 'main\n')
+  writeFileSync(join(service, 'merge-state'), 'DIRTY')
+  expect((await land(ledger, home, Tmux.of(home), { send }))[0]?.did).toBe(
+    'its worker resolves a conflict',
+  )
+  writeFileSync(join(ws(id), 'f.txt'), 'main\nmine\n')
+  git(ws(id), 'add', 'f.txt')
+  git(ws(id), '-c', 'core.editor=true', 'rebase', '--continue')
+  await stops(id, 'NOD: question | Is that right?')
+  expect(await dropAndLand(id)).toBe(FINISHES)
+  expect(git(origin, 'rev-parse', 'feat/open')).toBe(out)
+}, 30_000)
+
+test('a landing dropped with the branch as nod handed it is not reviewed again, nor once nod rebased it with no conflict', async () => {
+  setRepo('pr')
+  const id = conflicting('feat/same')
+  await land(ledger, home, Tmux.of(home), { send })
+  await stops(id, 'NOD: question | Which one?')
+  // The rebase is undone, and the default branch takes its change back: no conflict this time.
+  mainMoves('f.txt', 'start\n')
+  expect(await dropAndLand(id)).toBe('its worker writes the pull request')
+  await stops(id, 'NOD: question | Which title?')
+  mainMoves('m.txt', 'm\n')
+  expect(await dropAndLand(id)).toBe('its worker writes the pull request')
+  await stops(id, 'Change f\n\nNOD: done | wrote it')
+  expect(await landAgain(id)).toStartWith('pull request open')
+  expect(reviews()).toEqual([])
+}, 30_000)
+
+test('what a worker changed over a gate that failed is reviewed before it goes out, once that landing was dropped', async () => {
+  setRepo('pr', { gateCmd: 'test -f ok.txt' })
+  const id = finished('feat/gate', { 'g.txt': 'g\n' })
+  await land(ledger, home, Tmux.of(home), { send })
+  await stops(id, 'Add g\n\nNOD: done | wrote it')
+  await land(ledger, home, Tmux.of(home), { send })
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  ledger.answer(asked?.id ?? 0, 'add ok.txt', 'human')
+  await send(id, 'Human decision: add ok.txt')
+  writeFileSync(join(ws(id), 'ok.txt'), 'ok\n')
+  git(ws(id), 'add', '-A')
+  git(ws(id), 'commit', '-qm', 'add ok')
+  await stops(id, 'NOD: question | Like this?')
+  expect(await dropAndLand(id)).toBe(FINISHES)
+}, 30_000)
+
+test('a done reviewed after its landing was dropped leaves nothing to review as it lands again', async () => {
+  setRepo('pr')
+  const id = conflicting('feat/told')
+  await land(ledger, home, Tmux.of(home), { send })
+  writeFileSync(join(ws(id), 'f.txt'), 'main\nmine\n')
+  git(ws(id), 'add', 'f.txt')
+  await stops(id, 'Fixed it.\nNOD: done | resolved')
+  await stops(id, 'NOD: question | Which title?', true)
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  await drop(ledger, home, Tmux.of(home), asked?.id ?? 0, 'human')
+  await followUp(id, () => {})
+  expect(reviews()).toHaveLength(1)
+  expect(await landAgain(id)).toBe('its worker writes the pull request')
+}, 30_000)
+
+for (const how of ['drop', 'yes']) {
+  test(`a conflict resolved in a turn the person told is reviewed before it goes out, once ${how} closes the decision on its landing`, async () => {
+    setRepo('pr')
+    const id = conflicting(`feat/told-${how}`)
+    const failing: Send = async () => {
+      throw new Error('a permission dialog is open')
+    }
+    await land(ledger, home, Tmux.of(home), { send: failing })
+    const asked = ledger.decisions(id).find((d) => d.answer === null)
+    expect(asked?.reason).toBe('land')
+    // The turn a tell starts, which leaves that decision open.
+    await send(id, 'rebase it yourself')
+    git(ws(id), 'fetch', '-q', 'origin')
+    Bun.spawnSync(['git', '-C', ws(id), 'rebase', 'origin/main'])
+    writeFileSync(join(ws(id), 'f.txt'), 'main\nmine\n')
+    git(ws(id), 'add', 'f.txt')
+    git(ws(id), '-c', 'core.editor=true', 'rebase', '--continue')
+    await stops(id, 'NOD: question | Is that right?')
+    if (how === 'drop') await drop(ledger, home, Tmux.of(home), asked?.id ?? 0, 'human')
+    else await answer(ledger, home, Tmux.of(home), asked?.id ?? 0, 'yes', 'human')
+    expect(await landAgain(id)).toBe(FINISHES)
+    expect(reviews()).toEqual([])
+  }, 30_000)
+}
+
+test('a commit a person adds to a branch that passed is not sent to its worker for a review', async () => {
+  setRepo('pr')
+  const id = finished('feat/person', { 'p.txt': 'p\n' })
+  await land(ledger, home, Tmux.of(home), { send })
+  await stops(id, 'Add p\n\nNOD: done | wrote it')
+  git(ws(id), 'commit', '-q', '--allow-empty', '-m', 'by hand')
+  expect(await landAgain(id)).toBe('its worker writes the pull request')
+  expect(reviews()).toEqual([])
+}, 30_000)
+
+// A turn the person types into the worker's terminal, which leaves the task succeeded.
+const typed = (id: number): number =>
+  ledger.startAttempt({
+    taskId: id,
+    kind: 'followup',
+    decisionId: null,
+    sessionId: `s${id}`,
+    prompt: 'what does this do?',
+  })
+
+test('a task added with --skip-review whose last turn the person stopped lands with no review the first time', async () => {
+  const id = finished('feat/first', { 'p.txt': 'p\n' })
+  ledger.db.query("update tasks set check_cmd = 'true', skip_review = 1 where id = ?").run(id)
+  ledger.failAttempt(typed(id), 'the person stopped it')
+  setRepo('pr')
+  expect(await landAgain(id)).toBe('its worker writes the pull request')
+  await stops(id, 'Add p\n\nNOD: done | wrote it')
+  expect(await landAgain(id)).toStartWith('pull request open')
+  expect(reviews()).toEqual([])
+}, 30_000)
+
+test('a question answered while a landing waits on the person before its base is known sends an unchanged head to no review', async () => {
+  setRepo('pr')
+  // With a change of its own, as an empty commit reads as landed.
+  git(repo, 'checkout', '-qb', 'theirs')
+  writeFileSync(join(repo, 't.txt'), 't\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'theirs')
+  const from = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'checkout', '-q', 'main')
+  const id = finished('feat/from', { 'p.txt': 'p\n' }, undefined, undefined, from)
+  expect((await land(ledger, home, Tmux.of(home), { send }))[0]?.did).toStartWith('asked: ')
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  await send(id, 'what does this do?')
+  await stops(id, 'It adds p.\nNOD: question | Anything else?')
+  git(repo, 'push', '-q', 'origin', `${from}:refs/heads/main`)
+  await answer(ledger, home, Tmux.of(home), asked?.id ?? 0, 'yes', 'human')
+  expect(await landAgain(id)).toBe('its worker writes the pull request')
+}, 30_000)
+
+test('a typed turn that moved the head of an open pull request is left alone while it runs and while its Stop hook checks it, and a merge is recorded all the same', async () => {
+  setRepo('pr')
+  const id = finished('feat/typed', { 'p.txt': 'p\n' })
+  await land(ledger, home, Tmux.of(home), { send })
+  await stops(id, 'Add p\n\nNOD: done | wrote it')
+  await land(ledger, home, Tmux.of(home), { send })
+  const out = head(id)
+  const turn = typed(id)
+  git(ws(id), 'commit', '-q', '--allow-empty', '-m', 'more')
+  expect(await landAgain(id)).toBe('its worker is busy')
+  // Closed, with its hook (this process) still to say what the check came to.
+  ledger.endAttempt(turn, { outcome: 'succeeded', summary: 'more', report: 'NOD: done | more' })
+  const checking = Object.create(Tmux.of(home), {
+    alive: { value: () => true },
+    option: { value: () => `${process.pid} ${turn}` },
+  }) as Tmux
+  const pass = async () => (await land(ledger, home, checking, { send, only: [id] }))[0]?.did
+  expect(await pass()).toBe('its worker is busy')
+  expect(handed).toHaveLength(1)
+  expect(git(origin, 'rev-parse', 'feat/typed')).toBe(out)
+  const prs = JSON.parse(readFileSync(join(service, 'prs.json'), 'utf8'))
+  prs[0].state = 'merged'
+  writeFileSync(join(service, 'prs.json'), JSON.stringify(prs))
+  expect(await pass()).toStartWith('merged: ')
+}, 30_000)
+
+test('a head is unreviewed when the last turn did not pass and no pass took that head as reviewed', () => {
+  const passed = { checkResult: 'passed' } as const
+  const failed = { checkResult: 'failed' } as const
+  const asked = { checkResult: null }
+  const base = 'base'
+  expect(unreviewed({ base, reviewedHead: 'a', ready: 'a' }, 'b', passed)).toBe(false)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: null }, 'a', asked)).toBe(false)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: 'b' }, 'b', asked)).toBe(false)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: 'a' }, 'b', asked)).toBe(true)
+  expect(unreviewed({ base, reviewedHead: 'a', ready: null }, 'b', failed)).toBe(true)
+  // Asked about before its base was known.
+  expect(unreviewed({ base: null, reviewedHead: 'a', ready: null }, 'b', asked)).toBe(true)
+  // Begun before nod kept that head, and not begun at all.
+  expect(unreviewed({ base, reviewedHead: null, ready: null }, 'b', asked)).toBe(true)
+  expect(unreviewed({ base: null, reviewedHead: null, ready: null }, 'b', asked)).toBe(false)
+})
 
 test('a conflict nod cannot hand to the worker goes back as it was, so yes starts over', async () => {
   const id = conflicting('feat/h')

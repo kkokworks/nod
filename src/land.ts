@@ -16,13 +16,13 @@ import { lands } from './done'
 import { hasRef, landed } from './gc'
 import type { Landing, Ledger, Repo, Task } from './ledger'
 import { notify, taskRef } from './notify'
-import { sessionName } from './place'
+import { sessionName, settling } from './place'
 import { message, OUTPUT_LIMIT, spawn } from './proc'
 import { type GitService, type OwnPr, serviceOf } from './prs'
 import { PR_TEXT, TEXT_ONLY } from './report'
 import { CLI } from './settings'
 import { running, type Terminals } from './tmux'
-import { missingFiles, runCheck } from './verify'
+import { missingFiles, runCheck, unreviewed } from './verify'
 import { baseOf, handOff, restore, type Send } from './worker'
 
 // Lands what the person lets nod land (`nod repo`): a repo task that succeeded goes onto the repo's
@@ -231,6 +231,10 @@ async function landTask(
   // Before its start is read from HEAD: mid-rebase, HEAD is not where the branch is.
   if (rebasing(ws)) return noteFor(pass, task, 'a rebase is in progress in its worktree')
   let head = await git(ws, 'rev-parse', 'HEAD')
+  // What a stopped landing left unreviewed goes back to its worker, whose done runs the check and the
+  // review (verifyLanding), rather than being checked here and going out.
+  const left = unreviewed(l, head, ledger.lastAttempt(task.id))
+  if (!left && l.reviewedHead !== head) l = ledger.setLanding(task.id, { reviewedHead: head })
   // As its review reads it, so what the worker brought in of the default branch is not moved again,
   // in a landing turn too.
   // ponytail: a branch gc deleted and resume made again starts at its last head, so its commits
@@ -270,6 +274,14 @@ async function landTask(
     )
   }
 
+  // Its worker is still at it, or its Stop hook checks that turn: the done decides, and a turn handed
+  // over now would have the hook throw it away (settle).
+  const name = sessionName(task.id)
+  const checking = (): boolean => pass.terminals.alive(name) && settling(pass.terminals, name)
+  if (left && (ledger.openAttempt(task.id) !== null || checking())) {
+    return noteFor(pass, task, 'its worker is busy')
+  }
+
   // Onto the default branch: before the pull request opens; at `merge`, before each merge, so what
   // is merged was checked as it lands; at `pr`, only once the service says it no longer merges, so
   // a pull request under review is not rewritten each time the default branch moves.
@@ -292,7 +304,13 @@ async function landTask(
       const same =
         l.textHead === head && (await changes(base, head)) === (await changes(tip.commit, moved))
       const textHead = same ? moved : l.textHead
-      l = ledger.setLanding(task.id, { base: tip.commit, ready: null, busy: null, textHead })
+      l = ledger.setLanding(task.id, {
+        base: tip.commit,
+        ready: null,
+        busy: null,
+        textHead,
+        ...(left ? {} : { reviewedHead: moved }),
+      })
       head = moved
     } else if (rebasing(ws)) {
       conflict = await conflictBrief(ws)
@@ -307,7 +325,7 @@ async function landTask(
   // The check, on the head as it now lands; once per head.
   let failed: string | null = null
   const check = repo.checkCmd ?? task.checkCmd
-  if (conflict === null && l.ready !== head) {
+  if (conflict === null && !left && l.ready !== head) {
     if (check !== null) {
       if (!claim(ledger, task.id)) return noteFor(pass, task, 'its worker is busy')
       // In a group of its own, as the remote's git calls, so the timeout ends what it started.
@@ -344,9 +362,9 @@ async function landTask(
   // What needs the worker goes to it in one turn, but the pull request's text in a turn of its own:
   // written under a conflict's or a fix's report, that report's first line became its title. Once
   // that work is done, its Stop asks for the text (verifyLanding).
-  const text = conflict === null && failed === null && l.pr === null && l.title === null
-  if (conflict !== null || failed !== null || text) {
-    const said = landingMessage({ tip, base: l.base ?? base, conflict, failed, check, text })
+  const text = conflict === null && failed === null && !left && l.pr === null && l.title === null
+  if (conflict !== null || failed !== null || left || text) {
+    const said = landingMessage({ tip, base: l.base ?? base, conflict, failed, check, left, text })
     try {
       await handOff(ledger, home, pass.terminals, task.id, said, pass.send)
     } catch (error) {
@@ -359,7 +377,9 @@ async function landTask(
         ? 'its worker resolves a conflict'
         : failed !== null
           ? 'its worker fixes the check'
-          : 'its worker writes the pull request'
+          : left
+            ? 'its worker finishes landing work not reviewed yet'
+            : 'its worker writes the pull request'
     ledger.setLanding(task.id, { note: did })
     return did
   }
@@ -542,6 +562,7 @@ function landingMessage(m: {
   conflict: string | null
   failed: string | null
   check: string | null
+  left: boolean
   text: boolean
 }): string {
   const on = `origin/${m.tip.branch} (${m.tip.commit.slice(0, 12)})`
@@ -556,8 +577,12 @@ function landingMessage(m: {
   } else {
     parts.push(`Your branch now starts at commit ${m.base}.`)
   }
-  if (m.text) parts.push(PR_TEXT)
-  if (m.conflict === null && m.failed === null) parts.push(TEXT_ONLY)
+  if (m.left && m.conflict === null) {
+    parts.push(
+      'It holds changes nod has not reviewed, as your last turn on it ended before a done of yours passed. Finish and commit what is left of that work, if anything, then report done: nod checks and reviews the branch before it goes out.',
+    )
+  }
+  if (m.text) parts.push(PR_TEXT, TEXT_ONLY)
   return parts.join('\n\n')
 }
 
