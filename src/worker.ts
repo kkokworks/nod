@@ -1239,6 +1239,15 @@ export async function settle(
         ? told.error
         : unsendable(ledger, task, told.tells)
   const unread = [wrong, back].filter((l) => l !== null).join('\n') || null
+  // The lines a decision's transaction let go of are held again if it did not go in. Not after an
+  // error past it: nod acted on them, or the person has them.
+  const undone = (error: unknown): never => {
+    const made = ledger
+      .decisions(task.id)
+      .some((d) => d.attemptId === attemptId && d.reason !== 'permission')
+    if (!made) holdLines(home, task.id, text)
+    throw error
+  }
   const tells = 'error' in told ? [] : told.tells
   // Two tasks that keep telling each other go to the person, before any check runs on it.
   const over = unread === null ? overTold(ledger, task, tells) : null
@@ -1248,7 +1257,7 @@ export async function settle(
       dropHeld(home, task.id)
       holdLines(home, task.id, nodLines(text, 'in').join('\n'))
     }
-    await decide(ledger, home, task.id, attemptId, 'question', over, others, newer)
+    await decide(ledger, home, task.id, attemptId, 'question', over, others, newer).catch(undone)
     return null
   }
   // Landing work nod gave the worker (land.ts) is checked as the branch now lands (verifyLanding).
@@ -1281,7 +1290,7 @@ export async function settle(
           ledger.proposeRule(retro.id, summary)
           dropHeld(home, task.id)
         },
-      )
+      ).catch(undone)
       if (proposed) await sendTells(ledger, home, terminals, task, tells)
       return null
     }
@@ -1315,8 +1324,10 @@ export async function settle(
   }
   // The next conflict of a rebase going on is the landing going on, not a failure to fix. A check
   // that names files that are not there goes to the person at once: no retry brings them back.
+  // Nor are held lines alone a failure: they go back however many retries were spent, and only once.
   const gone = check.missing ?? []
-  if (!check.next && (gone.length > 0 || trailingRetries(ledger, task.id) >= CHECK_RETRIES)) {
+  const failure = !check.next && (wrong !== null || back === null)
+  if (failure && (gone.length > 0 || trailingRetries(ledger, task.id) >= CHECK_RETRIES)) {
     // When the check is what failed (as verify words it): an answer goes to the worker and leaves the
     // check as it is.
     const unchanged = check.output.startsWith('The acceptance check ')

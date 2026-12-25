@@ -179,9 +179,6 @@ export async function onStop(
       next?.kind === 'run' ? 'what came of the command nod ran' : 'the failed check nod sent back'
     if (next !== null) await cutOff(ledger, home, taskId, next, unheard(sent))
   }
-  // The worker hears that nod did not take its done, and reports again. A command it had nod run
-  // answers no done.
-  if (out !== null && ledger.openAttempt(taskId)?.kind !== 'run') dropHeld(home, taskId)
   await followWork(ledger, SELF, null)
   // A task that just succeeded may let others start.
   await startReady(ledger, home, terminals)
@@ -201,6 +198,9 @@ export async function onStop(
   await restartDue(ledger, home, terminals, taskId).catch((error) =>
     console.error(`nod: could not restart task n${taskId}: ${message(error)}`),
   )
+  // Last, as the worker hears only now that nod did not take its done, and reports again. A command
+  // it had nod run answers no done.
+  if (out !== null && ledger.openAttempt(taskId)?.kind !== 'run') dropHeld(home, taskId)
   return out
 }
 

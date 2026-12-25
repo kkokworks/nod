@@ -4048,6 +4048,74 @@ await onStop(ledger, home, FakeTerminals.of(home), {
   expect(sentBack(await stopped('held-gone', 'NOD: done | did it'))).toEqual([captured('two')])
 }, 30_000)
 
+it('lines are kept when an error undoes the decision that let go of them, or ends the hook before it answers', async () => {
+  const failAsk = () =>
+    spyOn(ledger, 'ask').mockImplementationOnce(() => {
+      throw new Error('disk full')
+    })
+  const retro = ledger.addRetro(ledger.get(started('of', 'undone-of')), 'look back')
+  const cwd = workspaceOf(home, ledger.get(retro))
+  mkdirSync(cwd, { recursive: true })
+  ledger.setRunning(retro, cwd)
+  openNext(retro, 'undone-retro')
+  let ask = failAsk()
+  await stopped('undone-retro', `${captured('one')}\nNOD: done | a rule`)
+  ask.mockRestore()
+  expect([status(retro), inboxTitles()]).toEqual(['error', []])
+  openNext(retro, 'undone-retro')
+  expect(sentBack(await stopped('undone-retro', 'NOD: done | a rule'))).toEqual([captured('one')])
+
+  const peer = started('a peer', 'undone-peer', 'root-1')
+  const over = started('hand over', 'undone-over', 'root-1')
+  for (const text of ['a', 'b', 'c', 'd']) {
+    ledger.addMessage(peer, ledger.openAttempt(peer)?.id ?? 0, text, over)
+  }
+  const tellPeer = `NOD: tell n${peer} e`
+  ask = failAsk()
+  await stopped('undone-over', `${tellPeer}\n${captured('two')}\nNOD: done | did it`)
+  ask.mockRestore()
+  expect(ledger.decisions(over)).toEqual([])
+  openNext(over, 'undone-over')
+  const back = sentBack(await stopped('undone-over', 'NOD: done | did it'))
+  expect(back.sort()).toEqual([captured('two'), tellPeer])
+
+  const late = started('write it', 'undone-late')
+  ledger.db.query("update tasks set check_cmd = 'false' where id = $id").run({ id: late })
+  const ready = spyOn(ledger, 'claimReady').mockImplementationOnce(() => {
+    throw new Error('ended here')
+  })
+  expect(await failure(stopped('undone-late', `${captured('three')}\nNOD: done | did it`))).toBe(
+    'ended here',
+  )
+  ready.mockRestore()
+  expect(sentBack(await stopped('undone-late', 'NOD: done | did it'))).toEqual([captured('three')])
+}, 30_000)
+
+it('held lines go back to the worker once its retries are spent too, and then the check runs', async () => {
+  const id = started('write it', 'held-spent')
+  const checkBy = (cmd: string) =>
+    ledger.db.query('update tasks set check_cmd = $cmd where id = $id').run({ cmd, id })
+  checkBy('false')
+  for (const _ of [1, 2]) {
+    expect(await stopped('held-spent', 'NOD: done | did it')).not.toBeNull()
+  }
+  checkBy('true')
+  // The third's hook is cut off as it checks, its lines held by then.
+  const terminal = upTerminal(id)
+  try {
+    cutHook(id, terminal)
+    writeFileSync(join(home, 'work', `.held-${id}`), `${captured('one')}\n`)
+    await tick(ledger, home, terminals, new Date(), false)
+    expect(sentBack(await stopped('held-spent', 'NOD: done | did it'))).toEqual([captured('one')])
+    expect(await stopped('held-spent', `${captured('one')}\nNOD: done | did it`)).toBeNull()
+  } finally {
+    terminal.restore()
+  }
+  expect(status(id)).toBe('succeeded')
+  expect(ledger.decisions(id)).toEqual([])
+  expect(inboxTitles()).toEqual(['one'])
+}, 30_000)
+
 it('a task that ends while nod checks its done keeps none of its lines', async () => {
   const id = started('write it', 'held-cancelled')
   ledger.db.query("update tasks set check_cmd = 'true' where id = $id").run({ id })
