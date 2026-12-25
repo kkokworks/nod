@@ -1135,6 +1135,16 @@ export async function settle(
   // the worker had not taken in by its end (carryUnheard). Asked again in the transaction that acts
   // on a check, as deliver starts a turn in one, with whether the task ended meanwhile (ended).
   const newer = (): boolean => ledger.openAttempt(task.id) !== null
+  // Each way out of a done nod does not take keeps its lines for the worker's next done (heldBack),
+  // but one that tells the worker so, which reports again. A task that ended has no next done.
+  const keepLines = (lines = text): void => {
+    if (!ended(ledger, task.id)) holdLines(home, task.id, lines)
+  }
+  // An error on the way (a review past its time limit, say) stops the task on it (onStop).
+  const failed = (error: unknown): never => {
+    keepLines()
+    throw error
+  }
   // A permission dialog of this turn went with it: one a person answered in the worker's own
   // terminal waits on nothing.
   // And a turn that ran got past the trust dialog: one a person answered there waits on nothing.
@@ -1216,10 +1226,10 @@ export async function settle(
   }
   ledger.endAttempt(attemptId, { outcome: 'succeeded', summary, report: text })
   await dialogs()
-  await carryUnheard(ledger, home, terminals, task, attemptId, event.session_id)
-  // That turn decides, and the lines of this done go back to the worker at its done (heldBack).
+  await carryUnheard(ledger, home, terminals, task, attemptId, event.session_id).catch(failed)
+  // That turn decides.
   if (newer()) {
-    holdLines(home, task.id, text)
+    keepLines()
     return null
   }
   // Ended meanwhile (nod cancel, a decision dropped): nothing can come of the report, so neither
@@ -1229,18 +1239,25 @@ export async function settle(
   // the lines of a done nod did not take that this report leaves out.
   const captured = parseCaptures(text)
   const told = parseTells(text)
-  const unread =
-    ('error' in captured
+  const wrong =
+    'error' in captured
       ? captured.error
       : 'error' in told
         ? told.error
-        : unsendable(ledger, task, told.tells)) ?? heldBack(home, task.id, text)
+        : unsendable(ledger, task, told.tells)
+  const unread = wrong ?? heldBack(home, task.id, text)
   const tells = 'error' in told ? [] : told.tells
   // Two tasks that keep telling each other go to the person, before any check runs on it.
   const over = unread === null ? overTold(ledger, task, tells) : null
   if (over !== null) {
-    if (newer()) return null
-    await decide(ledger, home, task.id, attemptId, 'question', over)
+    // The person decides on its tells, and may pass them on: only its other lines come back.
+    const others = (): void => {
+      dropHeld(home, task.id)
+      keepLines(nodLines(text, 'in').join('\n'))
+    }
+    if (!(await decide(ledger, home, task.id, attemptId, 'question', over, others, newer))) {
+      keepLines()
+    }
     return null
   }
   // Landing work nod gave the worker (land.ts) is checked as the branch now lands (verifyLanding).
@@ -1248,13 +1265,17 @@ export async function settle(
   const check: Check | null =
     unread !== null
       ? { passed: false, output: unread }
-      : lands
-        ? await verifyLanding(ledger, task, text, report !== null, ledger.attempt(attemptId).prompt)
-        : await verify(ledger, task, text)
+      : await (lands
+          ? verifyLanding(ledger, task, text, report !== null, ledger.attempt(attemptId).prompt)
+          : verify(ledger, task, text)
+        ).catch(failed)
   if (check !== null) {
     ledger.recordCheck(attemptId, check.passed, check.output, check.review ?? null)
   }
-  if (newer()) return null
+  if (newer()) {
+    keepLines()
+    return null
+  }
   if (check === null || check.passed) {
     const captures = 'error' in captured ? [] : captured.captures
     if (task.retroId !== null && !isNoRule(summary)) {
@@ -1271,6 +1292,7 @@ export async function settle(
         () => {
           captureFor(ledger, task, captures)
           ledger.proposeRule(retro.id, summary)
+          dropHeld(home, task.id)
         },
       )
       if (proposed) await sendTells(ledger, home, terminals, task, tells)
@@ -1295,7 +1317,11 @@ export async function settle(
         return left
       })
       .immediate()
-    if (closed === null) return null
+    if (closed === null) {
+      keepLines()
+      return null
+    }
+    dropHeld(home, task.id)
     await announce(home, task, closed, without)
     // Landing work done tells the person nothing yet; the pull request or the merge will.
     if (!lands) await notify(home, { event: 'succeeded', task: taskRef(task), summary })
@@ -1323,12 +1349,18 @@ export async function settle(
       attemptId,
       'check_failed',
       `${why}\n${check.output}${unchanged}`,
+      // The worker does not hear that nod did not take its done.
+      keepLines,
     )
     return null
   }
-  return check.next
+  const back = check.next
     ? goOn('land', check.output)
     : goOn('retry', `${check.output}\nFix the problem, then finish.`)
+  if (back === null) keepLines()
+  // Held lines went back with this (heldBack), or its report had them all.
+  else if (wrong === null) dropHeld(home, task.id)
+  return back
 }
 
 // Recorded as the worker's: what goes in is its judgment, nod only writes it down.
@@ -1836,28 +1868,36 @@ function leavePrompt(home: string, taskId: number, text: string, ahead = false):
   writeFileSync(file, all, { mode: 0o600 })
 }
 
-// The `NOD: in` and `NOD: tell` lines of a done nod did not take, as the next turn opened before
-// its checks (settle), kept for the worker's next done.
+// The `NOD: in` and `NOD: tell` lines of a done nod did not take and whose worker was not told so
+// (settle: a message opened the next turn, say), kept for the worker's next done.
 const heldFile = (home: string, taskId: number): string => join(home, 'work', `.held-${taskId}`)
 
+const heldLines = (home: string, taskId: number): string[] => {
+  const file = heldFile(home, taskId)
+  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []
+}
+
+// Beside those held already, each line once.
 function holdLines(home: string, taskId: number, report: string): void {
-  const lines = [...nodLines(report, 'in'), ...nodLines(report, 'tell')]
+  const held = new Set(heldLines(home, taskId))
+  const lines = [...nodLines(report, 'in'), ...nodLines(report, 'tell')].filter((l) => !held.has(l))
   if (lines.length === 0) return
   appendFileSync(heldFile(home, taskId), lines.map((l) => `${l}\n`).join(''), { mode: 0o600 })
 }
 
+// Once nod took a done, or the held lines went back to the worker.
+const dropHeld = (home: string, taskId: number): void =>
+  rmSync(heldFile(home, taskId), { force: true })
+
 // The held lines `report` leaves out, as what goes back to the worker, once: it puts those it
 // still wants in its report again, where nod reads them as any, with the lines of `report`, which
-// nod does not take either as it sends this back. Null when there are none.
+// nod does not take either as it sends this back. Null when there are none. They stay held until
+// this got there (dropHeld), as a message may still come first.
 function heldBack(home: string, taskId: number, report: string): string | null {
-  const file = heldFile(home, taskId)
-  if (!existsSync(file)) return null
-  const held = readFileSync(file, 'utf8').split('\n').filter(Boolean)
-  rmSync(file)
   const kept = new Set([...nodLines(report, 'in'), ...nodLines(report, 'tell')])
-  const left = held.filter((l) => !kept.has(l))
+  const left = heldLines(home, taskId).filter((l) => !kept.has(l))
   if (left.length === 0) return null
-  return `Your report before a message you had not read yet had these lines, and nod did not act on them, since it took no done before you read that message:\n${left.join('\n')}\nReport again with those you still want and every \`NOD: in\` and \`NOD: tell\` line of the report you just wrote: nod acts only on the lines of the report it takes.`
+  return `An earlier report of yours had these lines, and nod did not act on them, since it did not take that done:\n${left.join('\n')}\nReport again with those you still want and every \`NOD: in\` and \`NOD: tell\` line of the report you just wrote: nod acts only on the lines of the report it takes.`
 }
 
 function takePrompt(home: string, taskId: number): string | null {
