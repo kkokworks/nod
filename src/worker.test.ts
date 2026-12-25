@@ -3995,20 +3995,77 @@ it('a done that ends in a decision, or whose review gives no verdict, keeps its 
   ])
 }, 30_000)
 
+it('lines are kept when the hook is killed after a message crossed its check, or Claude Code ends before it hears of a failed check', async () => {
+  // The check opens the next turn, then kills the hook that runs it, as the hook's time limit does.
+  const killed = started('write it', 'held-killed')
+  const src = (file: string): string => JSON.stringify(resolve(import.meta.dir, file))
+  const check = join(home, 'kill.ts')
+  writeFileSync(
+    check,
+    `import { Ledger } from ${src('ledger.ts')}
+new Ledger(${JSON.stringify(home)}).startAttempt({
+  taskId: ${killed}, kind: 'followup', decisionId: null, sessionId: 'held-killed', prompt: 'also this',
+})
+process.kill(Number(process.argv[2]), 'SIGKILL')
+`,
+  )
+  const hook = join(home, 'hook.ts')
+  writeFileSync(
+    hook,
+    `import { Ledger } from ${src('ledger.ts')}
+import { onStop } from ${src('hooks.ts')}
+import { FakeTerminals } from ${src('../test/fake-terminals.ts')}
+const home = ${JSON.stringify(home)}
+const ledger = new Ledger(home)
+ledger.db.query('update tasks set check_cmd = $check where id = $id').run({
+  check: ${JSON.stringify(`${quote(process.execPath)} ${quote(check)} `)} + process.pid, id: ${killed},
+})
+await onStop(ledger, home, FakeTerminals.of(home), {
+  session_id: 'held-killed',
+  last_assistant_message: ${JSON.stringify(`${captured('one')}\nNOD: done | did it`)},
+  stop_hook_active: false,
+})
+`,
+  )
+  const ran = Bun.spawn([process.execPath, hook], { stdout: 'ignore', stderr: 'inherit' })
+  await ran.exited
+  expect(ran.signalCode).toBe('SIGKILL')
+  ledger.db.query("update tasks set check_cmd = 'true' where id = $id").run({ id: killed })
+  expect(sentBack(await stopped('held-killed', 'NOD: done | did it'))).toEqual([captured('one')])
+
+  const gone = started('write it', 'held-gone')
+  ledger.db.query("update tasks set check_cmd = 'false' where id = $id").run({ id: gone })
+  const terminal = upTerminal(gone)
+  try {
+    // The pid of a process that ended.
+    terminal.options.set('nod_claude', String(Bun.spawnSync(['true']).pid))
+    expect(await stopped('held-gone', `${captured('two')}\nNOD: done | did it`)).toBeNull()
+  } finally {
+    terminal.restore()
+  }
+  expect(ledger.decisions(gone).map((d) => d.reason)).toEqual(['interrupted'])
+  openNext(gone, 'held-gone')
+  expect(sentBack(await stopped('held-gone', 'NOD: done | did it'))).toEqual([captured('two')])
+}, 30_000)
+
 it('a task that ends while nod checks its done keeps none of its lines', async () => {
   const id = started('write it', 'held-cancelled')
   ledger.db.query("update tasks set check_cmd = 'true' where id = $id").run({ id })
-  const record = ledger.recordCheck.bind(ledger)
-  const recorded = spyOn(ledger, 'recordCheck').mockImplementationOnce((...args) => {
-    record(...args)
-    // A message opened a turn, and the cancel has ended the task but not closed that turn yet.
-    openNext(id, 'held-cancelled')
-    ledger.cancel(id, 'cancelled by human')
+  const held = join(home, 'work', `.held-${id}`)
+  // Cancelled where nod writes down the check, its lines held by then.
+  let before = false
+  let cancelled: Promise<void> | null = null
+  const recorded = spyOn(ledger, 'recordCheck').mockImplementationOnce(() => {
+    before = existsSync(held)
+    cancelled = cancel(ledger, home, terminals, id, 'human')
   })
   expect(await stopped('held-cancelled', `${captured('one')}\nNOD: done | did it`)).toBeNull()
   recorded.mockRestore()
+  await cancelled
+  expect(before).toBe(true)
   expect(status(id)).toBe('cancelled')
-  expect(existsSync(join(home, 'work', `.held-${id}`))).toBe(false)
+  expect(inboxTitles()).toEqual([])
+  expect(existsSync(held)).toBe(false)
 })
 
 // A repo with the commands `commands` for nod to run for its workers (nod repo --run).
