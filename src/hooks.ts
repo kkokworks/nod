@@ -43,6 +43,7 @@ import {
 } from './turns'
 import {
   continueAfter,
+  dropHeld,
   restartDue,
   restartingClaude,
   type StopEvent,
@@ -197,6 +198,9 @@ export async function onStop(
   await restartDue(ledger, home, terminals, taskId).catch((error) =>
     console.error(`nod: could not restart task n${taskId}: ${message(error)}`),
   )
+  // Last, as the worker hears only now that nod did not take its done, and reports again. A command
+  // it had nod run answers no done.
+  if (out !== null && ledger.openAttempt(taskId)?.kind !== 'run') dropHeld(home, taskId)
   return out
 }
 
