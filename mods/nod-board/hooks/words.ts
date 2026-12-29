@@ -50,6 +50,7 @@ export const WORDS = {
   noNext: { ko: '다음 행동 없음', en: 'No next action' },
   // 할 일 목록
   focusToday: { ko: '오늘 집중', en: 'Focus today' },
+  dueToday: { ko: '오늘 마감', en: 'Due today' },
   more: { ko: (n: number) => `외 ${n}건`, en: (n: number) => `${n} more` },
   legend: {
     ko: '● 세션 열림 ○ 없음 · ◆ 결정(질문을 누르면 답 쓰기) ✕ 오류 ◐ 도는 중 … 대기열',

@@ -45,6 +45,8 @@ export type Snapshot = {
   readAt: number
   // 오늘 집중인 열린 할 일(inbox·next·waiting), 번호 순. 머리 줄의 수는 이 길이.
   focus: TodoRow[]
+  // 마감이 오늘인 열린 할 일. 기다리는 것(waiting)은 뒤.
+  dueToday: TodoRow[]
   inbox: number
   // nod ls 가 보이는 작업 가운데 도는 것과 결정을 기다리는 것의 수. 프로젝트에 없는 작업도 센다.
   running: number

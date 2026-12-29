@@ -46,6 +46,7 @@ const DB = {
     { id: 1201, title: '초안 쓰기', projectId: 15 },
     { id: 1205, title: '답장 보내기', projectId: 3 },
   ],
+  dueToday: [],
   running: 1,
   // 프로젝트 카드에 없는 결정도 센다.
   decisions: 2,
@@ -433,6 +434,45 @@ test('오늘 집중 패널은 마감 지남 위에 할 일을 번호 순으로 t
     expect(focus.filter((t) => /^\d\d-\d\d$/.test(t))).toEqual([])
     await ui.unmount()
   }
+})
+
+test('오늘 마감 패널은 오늘 집중과 마감 지남 사이에 장부가 준 순위대로 8줄까지 보인다', async ($, on) => {
+  // 순위는 뒤섞어 준다: 1510 이 1위, 1501 이 10위.
+  const dueToday = Array.from({ length: 10 }, (_, i) => ({
+    id: 1501 + i,
+    title: `오늘 할 일 ${i + 1}`,
+    projectId: i === 9 ? 15 : null,
+    rank: 10 - i,
+  }))
+  fakeHost(on, { db: { ...DB, dueToday } })
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const texts = await textsOf(ui)
+    const from = texts.indexOf('오늘 마감')
+    expect(from).toBeGreaterThan(texts.indexOf('오늘 집중'))
+    const due = texts.slice(from, texts.lastIndexOf('마감 지남'))
+    expect(due.filter((t) => /^t\d+$/.test(t))).toEqual(
+      [1510, 1509, 1508, 1507, 1506, 1505, 1504, 1503].map((id) => `t${id}`),
+    )
+    expect(due.filter((t) => /^p\d+$/.test(t))).toEqual(['p15'])
+    expect(due).toContain('외 2건')
+    // 모두 오늘이라 날짜 칸이 없다.
+    expect(due.filter((t) => /^\d\d-\d\d$/.test(t))).toEqual([])
+    await ui.unmount()
+  }
+})
+
+test('오늘 마감이 없으면 그 패널은 그리지 않는다', async ($, on) => {
+  fakeHost(on)
+  await $.session.start(START)
+  await $.command.run(RUN)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await textsOf(ui)).not.toContain('오늘 마감')
+  await ui.unmount()
 })
 
 test('오늘 집중이 없으면 그 패널은 그리지 않는다', async ($, on) => {
