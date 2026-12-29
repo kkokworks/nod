@@ -37,7 +37,7 @@ const NOD = 'nod'
 // 작업이 돌 때와 쉴 때 읽는 간격. 마지막으로 읽은 지 지금 간격의 두 배가 지났으면 값이 오래됐다고 본다.
 const BUSY_MS = 10_000
 const IDLE_MS = 120_000
-// 할 일 목록 패널(오늘 집중·마감 지남)에 보이는 줄 수. 넘치면 「외 N건」.
+// 할 일 목록 패널(오늘 집중·오늘 마감·마감 지남)에 보이는 줄 수. 넘치면 「외 N건」.
 const TODOS_SHOWN = 8
 // 할 일 줄에 p<프로젝트> 칸을 두는 가장 좁은 창 폭. 더 좁으면 그 칸을 빼 제목 자리를 지킨다
 // (폭 24 에서 마감 지남 제목은 p 칸이 있으면 2칸, 없으면 6칸).
@@ -51,9 +51,9 @@ const EMPTY: Board = { snapshot: null, error: null }
 // ProjectRow 에 tasks 가 붙어 board-2, helpers 가 붙어 board-3. 작업에 startedAt·question, 스냅숏에
 // readAt·running·recent 가 붙고 decisions 가 수로 바뀌어 board-6(board-4·5 는 건너뛴다).
 // focus 가 수에서 할 일 목록으로 바뀌고 마감 지남 줄에 projectId 가 붙어 board-7.
-// 스냅숏에 orchestrator(이 오케스트레이터와 그 보조)·relays 가 붙어 board-8.
+// 스냅숏에 orchestrator(이 오케스트레이터와 그 보조)·relays 가 붙어 board-8, dueToday 가 붙어 board-9.
 // 지난 판이 남긴 값은 받지 않는다.
-const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-8' })
+const board = atom({ plugin: 'nod-board', key: 'board' } as const, EMPTY, { shape: 'board-9' })
 // 숫자 칸 폭(글자 칸).
 const NUM_W = 6
 // 작업 카드 한 장의 가장 좁은 폭. 이 폭으로 한 줄에 들어가는 장수까지만 카드로 그리고, 넘치면 한 줄씩 목록으로.
@@ -75,6 +75,19 @@ const SQL = `select json_object(
                        where focus = date('now', 'localtime')
                          and status in ('inbox', 'next', 'waiting')
                        order by id) f)),
+  -- 마감이 오늘인 열린 할 일. 예정일이 지난 것은 마감 지남(nod 의 day)에 이미 있어 뺀다. 남의 답을
+  -- 기다리는 것(waiting)이 8줄을 채워 지금 할 것을 가리지 않게 뒤에 두고, 그 안에서는 시각이 있는
+  -- 마감(2026-01-02 18:00)이 먼저, 이른 것부터. rank 는 load 가 이 순서로 다시 세우는 값.
+  'dueToday', json((select json_group_array(json_object('id', u.id, 'title', u.title,
+                                                        'projectId', u.project_id, 'rank', u.rank))
+                    from (select id, title, project_id,
+                                 row_number() over (order by status = 'waiting', length(due) <= 10,
+                                                             due, id) as rank
+                          from todos
+                          where substr(due, 1, 10) = date('now', 'localtime')
+                            and (scheduled is null
+                                 or substr(scheduled, 1, 10) >= date('now', 'localtime'))
+                            and status in ('inbox', 'next', 'waiting')) u)),
   -- nod ls 가 보이는 작업(gc 하지 않은 것) 가운데 도는 것과 결정을 기다리는 것. nod ls 는 작업마다
   -- git 을 띄워 10초마다 부르기엔 무거워 여기서 센다.
   'running', (select count(*) from tasks where status = 'running' and collected_at is null),
@@ -189,6 +202,7 @@ type SeatResult = { seat: string | null; me: SeatRead | null }
 
 type DbResult = {
   focus: TodoRow[]
+  dueToday: (TodoRow & { rank: number })[]
   running: number
   decisions: number
   projects: {
@@ -355,6 +369,9 @@ async function load($: EngineInterface): Promise<Snapshot> {
     // 번호 순(nod today 도 집중 묶음을 번호 순으로 보인다). json_group_array 의 순서는 보장이 없어
     // 다시 세운다. nod today 와 달리 마감이 지난 것도 빼지 않아, 그런 할 일은 마감 지남에도 나온다.
     focus: db.focus.sort((a, b) => a.id - b.id),
+    dueToday: db.dueToday
+      .sort((a, b) => a.rank - b.rank)
+      .map(({ id, title, projectId }) => ({ id, title, projectId })),
     inbox: check.inbox,
     running: db.running,
     decisions: db.decisions,
@@ -824,7 +841,7 @@ export const register: Register = (on) => {
       </Box>
     )
 
-    // ---- 할 일 목록(오늘 집중·마감 지남): 없으면 패널째 자리를 차지하지 않는다. 줄은 [날짜] t<번호> 제목
+    // ---- 할 일 목록(오늘 집중·오늘 마감·마감 지남): 없으면 패널째 자리를 차지하지 않는다. 줄은 [날짜] t<번호> 제목
     // p<프로젝트>. 좁은 창에서는 제목만 잘리고 번호·날짜·프로젝트 칸은 줄지 않는다. PROJECT_MIN_W 보다
     // 좁으면 p 칸은 뺀다.
     const todoPanel = (label: string, tone: string, rows: (TodoRow & { day?: string })[]) =>
@@ -877,6 +894,7 @@ export const register: Register = (on) => {
         {sessionPanel}
         {projectPanel}
         {todoPanel(w.focusToday, 'success', s.focus)}
+        {todoPanel(w.dueToday, 'warning', s.dueToday)}
         {todoPanel(w.overdue, 'error', s.overdue)}
         <Box justifyContent="flex-end">
           <Text color="subtle">{w.legend}</Text>
