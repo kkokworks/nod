@@ -253,8 +253,8 @@ function before(rows: (Entry | null)[], at: number): Set<Entry> {
 }
 
 // The last message of a session's transcript that is not plainly another's, when the person typed it,
-// with what Claude wrote just before it; or why there is none, and what to do. Only the last: an older yes may have
-// been taken back since. A message that waited in the queue answers what Claude had written when it
+// with what Claude wrote just before it; or why there is none, and what to do. Only the last: an older
+// yes may have been taken back since. A message that waited in the queue answers what Claude had written when it
 // was typed, not what came before its turn, so its question is looked for before it went in the queue;
 // one nod does not find there has none, nor has one that follows other words of the person's. One that
 // came into the queue since, whoever's (its row does not say), may take the yes back: nod waits for it.
