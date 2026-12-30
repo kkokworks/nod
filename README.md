@@ -69,6 +69,8 @@ nod link n1 https://example.com/org/app/pulls/7  # 작업 n1 의 결과가 간 �
 nod outbox add --to https://chat.example.com/archives/C1/p1 --for U1 --by U1 --why '질문에 답' '고쳐서 내일 나갑니다'   # 바깥에 보낼 글을 o1 로 올리기 (보내지는 않음)
 nod outbox           # 올린 뒤 보내지도 버리지도 않은 글 (오케스트레이터가 사람에게 묻지 않고 보냄, 비밀값·개인정보가 든 글만 돌려보냄)
 nod outbox sent o1 https://chat.example.com/archives/C1/p2   # 보낸 글의 링크 남기기 (버리면 nod outbox drop o1)
+nod approval record owner/repo#1 <head SHA>   # 사람이 이 세션에서 한 머지 허락을 대화 기록의 원문과 함께 남기기 (머지하지는 않음)
+nod approval check owner/repo#1 <head SHA>    # 다른 세션이 그 허락을 원문으로 확인하기 (거두기: nod approval revoke owner/repo#1)
 nod gc n1            # 작업 n1 을 다 처리함: 세션·worktree·워커의 임시 폴더와 머지된 브랜치를 지우고 ls 에서 뺌 (ls --all 엔 남음)
 nod gc               # 완료 신호가 온 작업을 정리 (승인한 리뷰, 머지·닫힌 PR, 그만둔 작업, 사람이 닫은 할 일의 작업, 7일 지난 작업 등)
 nod resume n1        # 정리한 작업도 되살림: 같은 경로에 worktree 를 다시 만들고 대화 기록으로 이어 감

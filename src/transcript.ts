@@ -543,7 +543,7 @@ const says = (row: Row, mark: string): boolean =>
   textsOf(row.message?.content).some((t) => typeof t === 'string' && t.startsWith(mark))
 
 // The text of a transcript message's `content`: a string, or the text blocks of a list.
-const textsOf = (content: unknown): unknown[] =>
+export const textsOf = (content: unknown): unknown[] =>
   Array.isArray(content)
     ? content.flatMap((b) => (b?.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
     : [content]

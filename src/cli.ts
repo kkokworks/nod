@@ -10,8 +10,21 @@ import {
   openedIn,
   setAccountRule,
   shutDiffPanel,
+  transcriptPath,
 } from './account'
 import { ALLOW, onPermissionRequest, PermissionEvent } from './allow'
+import {
+  APPROVAL_MS,
+  type Approval,
+  Approvals,
+  approvalFor,
+  lastSaid,
+  mayNotRecord,
+  parseHead,
+  parsePr,
+  prName,
+  sessionRuns,
+} from './approval'
 import { audit, auditLines, auditSince } from './audit'
 import { commitIn, configChanges, fromCommit } from './branch'
 import { localTime } from './days'
@@ -133,6 +146,7 @@ import {
   Todos,
 } from './todos'
 import { taskTokens, tokenLines, tokensSince } from './tokens'
+import { fileTail } from './transcript'
 import { scheduleEnv, scheduleOff, scheduleOn, tick } from './triggers'
 import { skipNote, skipRefusal, tempFiles } from './verify'
 import {
@@ -172,6 +186,11 @@ import {
 const ALLOWED_SEND_MS = 1000
 // How far back nod stats counts tokens.
 const TOKENS_MS = 7 * 86_400_000
+// How long nod approval waits for its own call to show in the session's transcript, which Claude Code
+// may write a few seconds after it runs it (3 s measured, beside other calls of the same reply).
+const CALL_SHOWS_MS = 10_000
+// How much of the transcript's end it looks in: results of calls run beside it may follow.
+const CALL_TAIL = 8 * 1024 * 1024
 
 const USAGE = `usage:
   nod [--issue <key,...>] [--mine] open decisions (--issue: only those of tasks on these issues;
@@ -447,6 +466,27 @@ const USAGE = `usage:
                                    nothing. One that matches any command (it matches empty
                                    text), nod outbox add or nod's decide tool is refused. Only a
                                    shell changes it, not a Claude session or a worker
+  nod approval record <pr> <head>  keep the person's yes to merging the pull request <pr> (owner/repo#1,
+                                   or its link) at <head>, its head commit now, the full SHA, so
+                                   other sessions need not ask again. Run by the Claude session they
+                                   answered in, right after, as a Bash call of its own. nod takes
+                                   the person's last message from the session's transcript, not the
+                                   session's word: only one marked as typed by them, not another
+                                   session's (nod tell), a hook's, a notice, a tool's result (an
+                                   AskUserQuestion answer too), a summary, a slash command, or one
+                                   holding pasted text. It, or what Claude wrote just before it, must
+                                   name <pr>, as owner/repo#1 or a link, and that alone when the
+                                   message names none (nor holds another number). A message still in
+                                   the session's queue is read first. One message counts for one head. A worker, a
+                                   subagent, a sandbox and a shell record none. nod does not look <head> up, nor
+                                   judge whether the words are a yes
+  nod approval check <pr> <head>   the record of that pull request at that head, with who, when, the
+                                   person's words and what Claude asked: read both, as a no, a
+                                   condition or words about something else is no yes. Fails, saying
+                                   why, when there is none, the head is another, the words are over
+                                   ${APPROVAL_MS / 60_000} minutes old, or it was revoked. nod merges nothing by it
+  nod approval revoke <pr>         take back what the person said of that pull request until now, at any
+                                   head, from any session, recorded already or not
   nod ls [--all] [--mine] [--plain | --json]
                                    tasks not yet collected by gc (--all: every task; --mine: only
                                    this Claude session's: those it added, or, in a session nod
@@ -915,6 +955,9 @@ switch (command) {
   case 'outbox':
     await outboxCommand(rest)
     break
+  case 'approval':
+    await approvalCommand(rest)
+    break
   case 'repo':
     repoCommand(rest)
     break
@@ -1257,6 +1300,76 @@ async function outboxCommand([sub, ...args]: string[]): Promise<void> {
   } else {
     for (const i of items) printOutbox(i)
   }
+}
+
+// `nod approval`: the person's yes to merging a pull request, from the session they said it in
+// (approval.ts).
+async function approvalCommand([sub, ref, sha, ...more]: string[]): Promise<void> {
+  const approvals = new Approvals(ledger)
+  if (ref === undefined || more.length > 0) throw new Error(USAGE)
+  const pr = parsePr(ref)
+  if (sub === 'revoke' && sha === undefined) {
+    const n = approvals.revoke(pr, actorFromEnv())
+    const took = n === 0 ? 'no record of it stood' : `${n} record(s) taken back`
+    console.log(
+      `revoked: nothing the person said before now approves merging ${prName(pr)} (${took})`,
+    )
+    return
+  }
+  if ((sub !== 'record' && sub !== 'check') || sha === undefined) throw new Error(USAGE)
+  const head = parseHead(sha)
+  if (sub === 'check') {
+    const found = approvalFor(approvals.all(), approvals.revocations(), pr, head, new Date())
+    if ('refused' in found) {
+      throw new Error(`no approval to merge ${prName(pr)} holds: ${found.refused}`)
+    }
+    printApproval(found)
+    return
+  }
+  // By Claude Code's own variables: NOD_ACTOR makes no worker a session of the person's.
+  const session = process.env.CLAUDE_CODE_SESSION_ID ?? ''
+  const refused = mayNotRecord(process.env, ledger.taskOfSession(session) !== null)
+  if (refused !== null) throw new Error(refused)
+  const file = transcriptPath(process.env.CLAUDE_CONFIG_DIR || null, session)
+  if (file === null) throw new Error(`nod finds no transcript of this session (${session})`)
+  const until = Date.now() + CALL_SHOWS_MS
+  while (!sessionRuns(fileTail(file, CALL_TAIL), [ref, sha])) {
+    if (Date.now() > until) {
+      throw new Error(
+        'nod does not see this session itself run the command: its transcript shows no such Bash call. A subagent records no approval; in the session, run nod approval record <pr> <head> as a Bash call of its own, the pull request and the SHA written out',
+      )
+    }
+    await Bun.sleep(100)
+  }
+  const said = lastSaid(readFileSync(file, 'utf8').split('\n'))
+  if ('refused' in said) {
+    throw new Error(`nod recorded no approval: ${said.refused}`)
+  }
+  const projectId = new Todos(ledger).sessionPlace(session)?.project.id ?? null
+  printApproval(approvals.record(said, pr, head, { sessionKey: session, projectId }))
+}
+
+// What sessions and the person wrote shows with its control characters as spaces.
+function printApproval(a: Approval): void {
+  const quoted = (text: string): void => {
+    for (const line of text.split('\n')) console.log(`  > ${clean(line)}`)
+  }
+  const project = a.projectId === null ? '' : ` of p${a.projectId}`
+  const until = new Date(Date.parse(a.saidAt) + APPROVAL_MS)
+  console.log(`recorded: ${a.action} ${prName(a)} at head ${a.head}`)
+  console.log(
+    `  typed by the person in session ${a.sessionKey}${project}, ${localTime(new Date(a.saidAt))}, counts until ${localTime(until)}`,
+  )
+  if (a.question === null) console.log('  no question of Claude just before it')
+  else {
+    console.log('  Claude wrote before it:')
+    quoted(a.question)
+  }
+  console.log('  the person typed:')
+  quoted(a.words)
+  console.log(
+    'next: read both. It is a yes only if the words say so with no condition left open; nod checked who typed them and which pull request, not what they mean',
+  )
 }
 
 // One message of the outbox: its head line, then what it is for and from, then its body whole.
