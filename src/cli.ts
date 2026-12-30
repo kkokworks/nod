@@ -737,6 +737,14 @@ When <home>/notify exists, nod runs it with a JSON event on stdin whenever a dec
 task succeeds or fails to start, a watch passes or can no longer run, or a restart waits for a
 person attached to the worker. <home> is $NOD_HOME, or ~/.nod.`
 
+// A command nod refuses says why, alone: nod throws those as a plain Error, node's parseArgs with a code
+// of its own. Anything else is a fault of nod's, whose stack Bun shows.
+process.on('uncaughtException', (error: Error & { code?: unknown }) => {
+  const refused = error?.constructor === Error || String(error?.code).startsWith('ERR_PARSE_ARGS_')
+  console.error(refused && error.cause === undefined ? `error: ${error.message}` : error)
+  process.exit(1)
+})
+
 const [command, ...rest] = Bun.argv.slice(2)
 const home = nodHome()
 // The workers' terminals, made here once: every command and hook below is given them.
