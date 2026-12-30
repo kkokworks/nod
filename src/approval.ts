@@ -33,30 +33,38 @@ export type Revocation = Pr & { id: number; at: string; actor: string }
 
 const REPO = String.raw`(?<![\w./-])(?:https?:\/\/)?((?:[\w.-]+(?::\d+)?\/)?[\w.-]+\/[\w.-]+)`
 const NAMED = new RegExp(String.raw`${REPO}(?:#|\/pulls?\/)(\d+)(?![0-9a-z])`, 'gi')
-// What else may name one, once those are out (each left as TAKEN): repo#12, #12, PR 12, 12번 PR, a link
-// of another shape, or a number listed after one (owner/repo#1, 2).
+// What else may name one, once those are out (each left as TAKEN): #12, PR 12, 12번 PR, with the word
+// before it if any (repo#12, owner/repo PR 12); a link of another shape; or a number listed after one
+// (owner/repo#1, 2). Not a count (12개) or a commit's digits. Each part is bounded, or starts where no
+// word goes on, so a long run of anything takes no longer than prose.
 const TAKEN = '\u0000'
+const N = String.raw`(\d{1,6})(?![0-9a-z]|\s?개|\s(?:files?|commits?)\b)`
+const CALLED = String.raw`(?:PRs?|MRs?|pull requests?|merge requests?|풀\s?리퀘스트)`
 const LOOSE = new RegExp(
   [
-    String.raw`([\w.-]*)#\s*(\d+)`,
-    String.raw`\b(?:pulls?|merge_requests)\/(\d+)`,
-    String.raw`(?<![a-z])(?:PRs?|MRs?|pull requests?|merge requests?|풀\s*리퀘스트)[\s#:-]*(\d+)`,
-    String.raw`(\d+)\s*번?\s*PR`,
-    String.raw`${TAKEN}-(\d+)`,
-    String.raw`${TAKEN}\s*(?:[,·、&+~/]|과|와|및|랑|하고|and)\s*(\d+)`,
+    String.raw`(?<![\w./-])([\w./-]*)[ \t]{0,2}(?:${CALLED}[\s:#-]{0,4}|[#!])${N}`,
+    String.raw`(?<!\d)(\d{1,6})\s?번?\s{0,2}${CALLED}(?![a-z])`,
+    String.raw`${TAKEN}[\x60*_)\]"']{0,4}(?:\s?\([^()\n]{0,60}\))?(?:-|\s{0,2}(?:[,·、&+~/]|과|와|및|이?랑|하고|그리고|and|or)\s{0,2}[\x60*_(["']{0,4})${N}`,
+    String.raw`/(?:pulls?|merge_requests)/(\d+)`,
   ].join('|'),
   'gi',
 )
+// Words before a number that name no repo.
+const PLAIN =
+  /^(prs?|mrs?|pull|merge|squash|approve|land|ok|okay|yes|yep|sure|please|go|and|or|the|this|only|just|for|of|to|on|with|both)$/
 
 // The same number, in the same repo; one that names no host is that repo on any.
 const samePr = (a: Pr, b: Pr): boolean =>
   a.number === b.number &&
   (a.repo === b.repo || a.repo.endsWith(`/${b.repo}`) || b.repo.endsWith(`/${a.repo}`))
 
-// What may name a pull request without saying its repo whole; `name`: the word before the #, if any.
-type Loose = { name: string; number: number }
+// What may name a pull request without saying its repo whole; `name`: the word before the number that
+// may be a repo's; null for a link nod does not read, which is never the one asked about.
+type Loose = { name: string | null; number: number }
 const mayBe = (l: Loose, pr: Pr): boolean =>
-  l.number === pr.number && (l.name === '' || pr.repo.endsWith(`/${l.name}`))
+  l.number === pr.number &&
+  l.name !== null &&
+  (l.name === '' || `/${pr.repo}`.endsWith(`/${l.name}`))
 
 // The pull requests `text` names, each once, and what else in it may name one. An issue (#80,
 // owner/repo#80) reads as one too, so it can only make nod refuse more.
@@ -66,10 +74,13 @@ function prsIn(text: string): { prs: Pr[]; loose: Loose[] } {
     found.push({ repo: repo.toLowerCase(), number: Number(n) })
     return TAKEN
   })
-  const loose = [...rest.matchAll(LOOSE)].map(([, name, ...n]) => ({
-    name: (name ?? '').toLowerCase().replace(/^(pr|mr)$/, ''),
-    number: Number(n.find((x) => x !== undefined)),
-  }))
+  const loose = [...rest.matchAll(LOOSE)].map(([, word, a, b, c, link]) => {
+    const name = (word ?? '').toLowerCase()
+    return {
+      name: link !== undefined ? null : PLAIN.test(name) ? '' : name,
+      number: Number(a ?? b ?? c ?? link),
+    }
+  })
   // Those with a host first, so owner/repo#1 beside its own link is one, and on two hosts two.
   found.sort((a, b) => b.repo.split('/').length - a.repo.split('/').length)
   const prs: Pr[] = []
@@ -132,6 +143,8 @@ const Entry = z.object({
   type: z.string(),
   uuid: z.string().optional(),
   parentUuid: z.string().nullable().optional(),
+  // Of a compaction's first row, which has no parentUuid.
+  logicalParentUuid: z.string().nullable().optional(),
   timestamp: z.string().optional(),
   isSidechain: z.boolean().optional(),
   isMeta: z.boolean().optional(),
@@ -159,6 +172,7 @@ const Kind = z.object({
   type: z.string(),
   uuid: Entry.shape.uuid.catch(undefined),
   parentUuid: Entry.shape.parentUuid.catch(undefined),
+  logicalParentUuid: Entry.shape.logicalParentUuid.catch(undefined),
   attachment: z.object({ type: z.string() }).optional().catch(undefined),
 })
 
@@ -203,7 +217,7 @@ const entries = (lines: string[]): (Entry | null)[] =>
       const type = Kind.safeParse(json).data
       const message = type?.type === 'user' || type?.attachment?.type === 'queued_command'
       if (type === undefined || message) return null
-      return { type: '', uuid: type.uuid, parentUuid: type.parentUuid }
+      return { ...type, type: '', attachment: undefined }
     })
 
 // The rows that wait in Claude Code's queue at the transcript's end, by where they went in: its own
@@ -228,16 +242,18 @@ function waiting(rows: (Entry | null)[]): number[] {
 function before(rows: (Entry | null)[], at: number): Set<Entry> {
   const byId = new Map(rows.flatMap((r) => (r?.uuid === undefined ? [] : [[r.uuid, r] as const])))
   const line = new Set<Entry>()
-  let row = byId.get(rows[at]?.parentUuid ?? '')
+  const prior = (r: Entry | null | undefined): Entry | undefined =>
+    byId.get(r?.parentUuid ?? r?.logicalParentUuid ?? '')
+  let row = prior(rows[at])
   while (row !== undefined && !line.has(row)) {
     line.add(row)
-    row = byId.get(row.parentUuid ?? '')
+    row = prior(row)
   }
   return line
 }
 
 // The last message of a session's transcript that is not plainly another's, when the person typed it,
-// with what Claude wrote just before it; or why there is none. Only the last: an older yes may have
+// with what Claude wrote just before it; or why there is none, and what to do. Only the last: an older yes may have
 // been taken back since. A message that waited in the queue answers what Claude had written when it
 // was typed, not what came before its turn, so its question is looked for before it went in the queue;
 // one nod does not find there has none, nor has one that follows other words of the person's. One that
@@ -246,11 +262,12 @@ export function lastSaid(lines: string[]): Said | { refused: string } {
   const rows = entries(lines)
   const at = rows.findLastIndex((r) => r === null || writer(r) !== 'other')
   const row = rows[at]
-  if (at === -1) return { refused: "the session's transcript holds no message of the person's" }
+  if (at === -1)
+    return { refused: "the session's transcript holds no message of the person's: ask them" }
   if (!row || writer(row) !== 'person') {
     return {
       refused:
-        "the session's last message is not marked as typed by the person (a command, a suggestion taken, a stopped turn, or a mark nod does not know)",
+        "the session's last message is not marked as typed by the person (a command, a suggestion taken, a stopped turn, or a mark nod does not know): ask the person again",
     }
   }
   if (waiting(rows).some((i) => i > at)) {
@@ -260,9 +277,13 @@ export function lastSaid(lines: string[]): Said | { refused: string } {
     }
   }
   const words = textOf(row.attachment?.prompt ?? row.message?.content)
-  if (words.trim() === '') return { refused: "the person's last message holds no words" }
+  if (words.trim() === '')
+    return { refused: "the person's last message holds no words: ask them again" }
   if (/<\/?pasted_content\b/.test(words)) {
-    return { refused: "the person's last message holds pasted text, which may be another's words" }
+    return {
+      refused:
+        "the person's last message holds pasted text, which may be another's words: ask them again",
+    }
   }
   let saidAt = row.timestamp ?? ''
   let question: string | null = null
@@ -287,7 +308,7 @@ export function lastSaid(lines: string[]): Said | { refused: string } {
     }
   }
   if (row.uuid === undefined || Number.isNaN(Date.parse(saidAt))) {
-    return { refused: "the person's last message has no ID or no time" }
+    return { refused: "the person's last message has no ID or no time: ask them again" }
   }
   return { messageId: row.uuid, saidAt: new Date(saidAt).toISOString(), words, question }
 }
@@ -388,6 +409,8 @@ const q = queryBuilder<{
   mergeRevocations: Omit<Revocation, 'id'> & { id: number | null }
 }>()
 
+const refusal = (why: string): string => `nod recorded no approval: ${why}. Ask the person again`
+
 export class Approvals {
   constructor(private readonly ledger: Ledger) {}
 
@@ -412,6 +435,9 @@ export class Approvals {
     head: string,
     by: Pick<Approval, 'sessionKey' | 'projectId'>,
   ): Approval {
+    // Outside the transaction, which other nod commands wait on.
+    const unnamed = notAbout(said, asked)
+    if (unnamed !== null) throw new Error(refusal(unnamed))
     // Immediate (ledger.ts), so one revoked at once is seen.
     return this.ledger.db.transaction(() => {
       const at = now()
@@ -420,10 +446,8 @@ export class Approvals {
         prsIn(`${said.words}\n${said.question ?? ''}`).prs.find(
           (p) => samePr(p, asked) && p.repo.length > asked.repo.length,
         ) ?? asked
-      const why =
-        notAbout(said, asked) ??
-        notNow(this.all(), this.revocations(), said, pr, head, new Date(at))
-      if (why !== null) throw new Error(`nod recorded no approval: ${why}. Ask the person again`)
+      const why = notNow(this.all(), this.revocations(), said, pr, head, new Date(at))
+      if (why !== null) throw new Error(refusal(why))
       const kept = (a: Approval): boolean =>
         a.messageId === said.messageId && a.head === head && samePr(a, pr)
       const was = this.all().find(kept)
@@ -445,8 +469,14 @@ export class Approvals {
   }
 
   // Takes back what the person said of `pr` until now, at any head, not recorded yet too.
-  revoke(pr: Pr, actor: string): void {
-    const row = { id: null, ...pr, at: now(), actor }
-    runQuery(this.ledger.db, q.insertInto('mergeRevocations').values(row))
+  // How many records that stood it took back.
+  revoke(pr: Pr, actor: string): number {
+    return this.ledger.db.transaction(() => {
+      const revoked = this.revocations()
+      const stood = this.all().filter((a) => samePr(a, pr) && !revokedSince(revoked, a, a.saidAt))
+      const row = { id: null, ...pr, at: now(), actor }
+      runQuery(this.ledger.db, q.insertInto('mergeRevocations').values(row))
+      return stood.length
+    })()
   }
 }

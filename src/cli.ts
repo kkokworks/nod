@@ -1309,8 +1309,11 @@ async function approvalCommand([sub, ref, sha, ...more]: string[]): Promise<void
   if (ref === undefined || more.length > 0) throw new Error(USAGE)
   const pr = parsePr(ref)
   if (sub === 'revoke' && sha === undefined) {
-    approvals.revoke(pr, actorFromEnv())
-    console.log(`revoked: nothing the person said before now approves merging ${prName(pr)}`)
+    const n = approvals.revoke(pr, actorFromEnv())
+    const took = n === 0 ? 'no record of it stood' : `${n} record(s) taken back`
+    console.log(
+      `revoked: nothing the person said before now approves merging ${prName(pr)} (${took})`,
+    )
     return
   }
   if ((sub !== 'record' && sub !== 'check') || sha === undefined) throw new Error(USAGE)
@@ -1340,7 +1343,7 @@ async function approvalCommand([sub, ref, sha, ...more]: string[]): Promise<void
   }
   const said = lastSaid(readFileSync(file, 'utf8').split('\n'))
   if ('refused' in said) {
-    throw new Error(`nod recorded no approval: ${said.refused}. Ask the person again`)
+    throw new Error(`nod recorded no approval: ${said.refused}`)
   }
   const projectId = new Todos(ledger).sessionPlace(session)?.project.id ?? null
   printApproval(approvals.record(said, pr, head, { sessionKey: session, projectId }))

@@ -131,6 +131,7 @@ test('a message that came since and still waits in the queue is waited for', () 
   const yes = [claude(ASKED), person('그래')]
   const no = '아니 합치지 마'
   expect(refused(...yes, bash('x'), enqueue(no, 6))).toContain("waits in the session's queue")
+  expect(refused(...yes, enqueue(no, 6))).not.toContain('ask')
   // One whose row says nothing of it too; and not cancelled by an older one's turn.
   expect(refused(...yes, queue('enqueue'))).toContain('waits')
   expect(refused(enqueue('a', 1), ...yes, enqueue(no, 6), dequeue)).toContain('waits')
@@ -144,6 +145,12 @@ test('after a rewind the question is the one that was on the screen', () => {
   const first = claude('owner/repo#2 를 합칠까요?', { uuid: 'a1' })
   const back = person('그래', { parentUuid: 'a1' })
   expect(said(first, person('잠깐', { uuid: 'm0' }), claude(ASKED), back)).toMatchObject({
+    question: 'owner/repo#2 를 합칠까요?',
+  })
+  // A compaction's first row names the one before it otherwise.
+  const boundary = { type: 'system', uuid: 'c', parentUuid: null, logicalParentUuid: 'a1' }
+  const summary = person('요약', { uuid: 's', isCompactSummary: true })
+  expect(said(first, boundary, summary, person('그래'))).toMatchObject({
     question: 'owner/repo#2 를 합칠까요?',
   })
   // A row nod cannot follow back has no question.
@@ -247,6 +254,9 @@ test('the words, or the question they answer, name the pull request alone', () =
     '#2',
     'repo#2',
     'other#1',
+    'other #1',
+    'other/thing PR #1',
+    'https://git.example.com/other/thing/-/merge_requests/1',
     '대상:owner/repo#2',
     '_owner/repo#2_',
     'github.com/owner/repo/pull/2',
@@ -264,6 +274,13 @@ test('the words, or the question they answer, name the pull request alone', () =
   for (const also of [
     ' 과 repo#2',
     ' 과 other#1',
+    ' 과 other PR 1',
+    ' 과 other/thing #1',
+    ' 과 https://git.example.com/a/other/-/merge_requests/1',
+    ' (A), 2 (B)',
+    ' 이랑 2',
+    ' 그리고 2번',
+    ' 와 owner/repo!2',
     ', 2',
     '·2',
     '-3',
@@ -276,7 +293,19 @@ test('the words, or the question they answer, name the pull request alone', () =
   ]) {
     expect(about('그래', `owner/repo#1${also} 를 합칠까요?`)).toContain('more than one')
   }
+  expect(about('그래', '`owner/repo#1`, `2` 를 합칠까요?')).toContain('more than one')
+  expect(about('그래', '**owner/repo#1** 과 **2** 를 합칠까요?')).toContain('more than one')
   // Other numbers in it are no pull requests.
+  for (const count of [
+    ', 12개 파일',
+    ', 3 commits',
+    ', 0598574',
+    ' ## 2. 검증',
+    ' 외 열린 PR 3개',
+  ]) {
+    expect(about('그래', `owner/repo#1${count}. 합칠까요?`)).toBeNull()
+  }
+  expect(about('그래', 'Merge PR #1 (`owner/repo#1`)? owner/repo PR 1')).toBeNull()
   const passed = `PR:owner/repo#1 합칠까요? (head ${HEAD}, 시험 1053개 통과, 5번 반복, repo#1, #1)`
   expect(about('그래', passed)).toBeNull()
   // Another number, repo or host.
@@ -286,6 +315,16 @@ test('the words, or the question they answer, name the pull request alone', () =
     about('그래', `${link} 합칠까요?`, parsePr('https://a.example.com/owner/repo/pulls/1')),
   ).toContain('neither')
 })
+
+test('long runs of one thing take no time', () => {
+  for (const run of ['a', '1', '-', ' ', 'a/', '1 ', 'PR ', '\u0000', 'owner/repo#1 (']) {
+    const question = `owner/repo#1 ${run.repeat(200_000 / run.length)}`
+    const from = performance.now()
+    notAbout({ words: '그래', question }, PR)
+    // Some took 4 to 17 s; one that does not grow by the square takes tens of ms at most.
+    expect(performance.now() - from).toBeLessThan(1500)
+  }
+}, 20_000)
 
 test('a pull request and a head are given whole', () => {
   expect(parsePr('Owner/Repo#7')).toEqual({ repo: 'owner/repo', number: 7 })
@@ -404,9 +443,13 @@ test('the ledger keeps one record of a message, with the host it names, and revo
   expect(approvals.all()).toHaveLength(1)
   expect(() => approvals.record(s, PR, OTHER, by)).toThrow('already')
   expect(() => approvals.record(s, parsePr('owner/repo#2'), HEAD, by)).toThrow('neither')
-  approvals.revoke(parsePr('owner/repo#2'), 'x')
+  expect(approvals.revoke(parsePr('owner/repo#2'), 'x')).toBe(0)
   expect(approvals.record(s, PR, HEAD, by)).toEqual(kept)
-  approvals.revoke(PR, 'claude:other')
+  expect(approvals.revoke(PR, 'claude:other')).toBe(1)
+  expect(approvals.revoke(PR, 'claude:other')).toBe(0)
+  // One taken back before any session recorded it is not recorded later.
+  const early = { ...s, messageId: 'm2', words: 'owner/repo#2 합쳐', question: null }
+  expect(() => approvals.record(early, parsePr('owner/repo#2'), HEAD, by)).toThrow('revoked')
   expect(() => approvals.record(s, PR, HEAD, by)).toThrow('revoked')
 })
 
