@@ -256,6 +256,7 @@ test('v32 drops the triggers of a v31 ledger that had none, and keeps every othe
     board_seat: 0,
     nudges: 0,
     merge_approvals: 0,
+    merge_revocations: 0,
   })
   expect(after.taskColumns).not.toContain('trigger_id')
   expect(ledger.get(1).brief).toBe('first')
@@ -435,6 +436,7 @@ test('v33 drops the unused columns and table of a v32 ledger that held nothing i
     board_seat: 0,
     nudges: 0,
     merge_approvals: 0,
+    merge_revocations: 0,
   })
   expect(columns(ledger, 'todos')).not.toContain('context')
   expect(columns(ledger, 'todos')).not.toContain('back_to')

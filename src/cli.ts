@@ -189,6 +189,8 @@ const TOKENS_MS = 7 * 86_400_000
 // How long nod approval waits for its own call to show in the session's transcript, which Claude Code
 // may write a few seconds after it runs it (3 s measured, beside other calls of the same reply).
 const CALL_SHOWS_MS = 10_000
+// How much of the transcript's end it looks in: results of calls run beside it may follow.
+const CALL_TAIL = 8 * 1024 * 1024
 
 const USAGE = `usage:
   nod [--issue <key,...>] [--mine] open decisions (--issue: only those of tasks on these issues;
@@ -474,7 +476,8 @@ const USAGE = `usage:
                                    AskUserQuestion answer too), a summary, a slash command, or one
                                    holding pasted text. It, or what Claude wrote just before it, must
                                    name <pr>, as owner/repo#1 or a link, and that alone when the
-                                   message names none. One message counts for one head. A worker, a
+                                   message names none (nor holds another number). A message still in
+                                   the session's queue is read first. One message counts for one head. A worker, a
                                    subagent, a sandbox and a shell record none. nod does not look <head> up, nor
                                    judge whether the words are a yes
   nod approval check <pr> <head>   the record of that pull request at that head, with who, when, the
@@ -482,8 +485,8 @@ const USAGE = `usage:
                                    condition or words about something else is no yes. Fails, saying
                                    why, when there is none, the head is another, the words are over
                                    ${APPROVAL_MS / 60_000} minutes old, or it was revoked. nod merges nothing by it
-  nod approval revoke <pr>         take back what is recorded of that pull request, at any head, from
-                                   any session; words said before it are not recorded again
+  nod approval revoke <pr>         take back what the person said of that pull request until now, at any
+                                   head, from any session, recorded already or not
   nod ls [--all] [--mine] [--plain | --json]
                                    tasks not yet collected by gc (--all: every task; --mine: only
                                    this Claude session's: those it added, or, in a session nod
@@ -1306,15 +1309,14 @@ async function approvalCommand([sub, ref, sha, ...more]: string[]): Promise<void
   if (ref === undefined || more.length > 0) throw new Error(USAGE)
   const pr = parsePr(ref)
   if (sub === 'revoke' && sha === undefined) {
-    const n = approvals.revoke(pr, actorFromEnv())
-    if (n === 0) throw new Error(`no approval to merge ${prName(pr)} stands: nothing to revoke`)
-    console.log(`revoked: ${prName(pr)} has no approval to merge now`)
+    approvals.revoke(pr, actorFromEnv())
+    console.log(`revoked: nothing the person said before now approves merging ${prName(pr)}`)
     return
   }
   if ((sub !== 'record' && sub !== 'check') || sha === undefined) throw new Error(USAGE)
   const head = parseHead(sha)
   if (sub === 'check') {
-    const found = approvalFor(approvals.all(), pr, head, new Date())
+    const found = approvalFor(approvals.all(), approvals.revocations(), pr, head, new Date())
     if ('refused' in found) {
       throw new Error(`no approval to merge ${prName(pr)} holds: ${found.refused}`)
     }
@@ -1328,7 +1330,7 @@ async function approvalCommand([sub, ref, sha, ...more]: string[]): Promise<void
   const file = transcriptPath(process.env.CLAUDE_CONFIG_DIR || null, session)
   if (file === null) throw new Error(`nod finds no transcript of this session (${session})`)
   const until = Date.now() + CALL_SHOWS_MS
-  while (!sessionRuns(fileTail(file), [ref, sha])) {
+  while (!sessionRuns(fileTail(file, CALL_TAIL), [ref, sha])) {
     if (Date.now() > until) {
       throw new Error(
         'nod does not see this session itself run the command: its transcript shows no such Bash call. A subagent records no approval; in the session, run nod approval record <pr> <head> as a Bash call of its own, the pull request and the SHA written out',

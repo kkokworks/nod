@@ -1001,7 +1001,8 @@ export const MIGRATIONS = [
   // before, whose work is reviewed if their last turn did not pass.
   `alter table landings add column reviewed_head text`,
   // v51: the person's yes to merging a pull request at one head (approval.ts), with their words and
-  // what Claude asked before them; `message_id`: the message's own in the session's transcript.
+  // what Claude asked before them; `message_id`: the message's own in the session's transcript. And
+  // when a pull request's were taken back, which counts for one said before and not recorded yet too.
   `
   create table merge_approvals (
     id integer primary key,
@@ -1015,9 +1016,14 @@ export const MIGRATIONS = [
     said_at text not null,
     words text not null,
     question text,
-    created_at text not null,
-    revoked_at text,
-    revoked_by text
+    created_at text not null
+  );
+  create table merge_revocations (
+    id integer primary key,
+    repo text not null,
+    number integer not null,
+    at text not null,
+    actor text not null
   );
   `,
 ]

@@ -26,44 +26,63 @@ export type Approval = Said &
     sessionKey: string
     projectId: number | null
     createdAt: string
-    revokedAt: string | null
-    revokedBy: string | null
   }
+export type Revocation = Pr & { id: number; at: string; actor: string }
 
 // ── which pull request ──
 
-const LINK = /https?:\/\/([^\s/]+\/[\w.-]+\/[\w.-]+)\/pulls?\/(\d+)\b/gi
-const SHORT = /(?<![\w./:-])((?:[\w.-]+(?::\d+)?\/)?[\w.-]+\/[\w.-]+)#(\d+)\b/g
-const BARE = /(?<!\w)#(\d+)\b|\bPR\s*#?(\d+)\b/gi
+const REPO = String.raw`(?<![\w./-])(?:https?:\/\/)?((?:[\w.-]+(?::\d+)?\/)?[\w.-]+\/[\w.-]+)`
+const NAMED = new RegExp(String.raw`${REPO}(?:#|\/pulls?\/)(\d+)(?![0-9a-z])`, 'gi')
+// What else may name one, once those are out (each left as TAKEN): repo#12, #12, PR 12, 12번 PR, a link
+// of another shape, or a number listed after one (owner/repo#1, 2).
+const TAKEN = '\u0000'
+const LOOSE = new RegExp(
+  [
+    String.raw`([\w.-]*)#\s*(\d+)`,
+    String.raw`\b(?:pulls?|merge_requests)\/(\d+)`,
+    String.raw`(?<![a-z])(?:PRs?|MRs?|pull requests?|merge requests?|풀\s*리퀘스트)[\s#:-]*(\d+)`,
+    String.raw`(\d+)\s*번?\s*PR`,
+    String.raw`${TAKEN}-(\d+)`,
+    String.raw`${TAKEN}\s*(?:[,·、&+~/]|과|와|및|랑|하고|and)\s*(\d+)`,
+  ].join('|'),
+  'gi',
+)
 
 // The same number, in the same repo; one that names no host is that repo on any.
 const samePr = (a: Pr, b: Pr): boolean =>
   a.number === b.number &&
   (a.repo === b.repo || a.repo.endsWith(`/${b.repo}`) || b.repo.endsWith(`/${a.repo}`))
 
-// The pull requests `text` names, each once, and the numbers it gives with no repo (#12, PR 12).
-// An issue written owner/repo#80 reads as one too, so it can only make nod refuse more.
-function prsIn(text: string): { prs: Pr[]; bare: number[] } {
+// What may name a pull request without saying its repo whole; `name`: the word before the #, if any.
+type Loose = { name: string; number: number }
+const mayBe = (l: Loose, pr: Pr): boolean =>
+  l.number === pr.number && (l.name === '' || pr.repo.endsWith(`/${l.name}`))
+
+// The pull requests `text` names, each once, and what else in it may name one. An issue (#80,
+// owner/repo#80) reads as one too, so it can only make nod refuse more.
+function prsIn(text: string): { prs: Pr[]; loose: Loose[] } {
   const found: Pr[] = []
-  const take = (_: string, repo: string, n: string): string => {
+  const rest = text.replace(NAMED, (_, repo: string, n: string) => {
     found.push({ repo: repo.toLowerCase(), number: Number(n) })
-    return ' '
-  }
-  const rest = text.replace(LINK, take).replace(SHORT, take)
-  const bare = [...rest.matchAll(BARE)].map((m) => Number(m[1] ?? m[2]))
+    return TAKEN
+  })
+  const loose = [...rest.matchAll(LOOSE)].map(([, name, ...n]) => ({
+    name: (name ?? '').toLowerCase().replace(/^(pr|mr)$/, ''),
+    number: Number(n.find((x) => x !== undefined)),
+  }))
   // Those with a host first, so owner/repo#1 beside its own link is one, and on two hosts two.
   found.sort((a, b) => b.repo.split('/').length - a.repo.split('/').length)
   const prs: Pr[] = []
   for (const p of found) if (!prs.some((x) => samePr(x, p))) prs.push(p)
-  return { prs, bare }
+  return { prs, loose }
 }
 
 export const prName = (p: Pr): string => `${p.repo}#${p.number}`
 
 export function parsePr(ref: string): Pr {
-  const { prs, bare } = prsIn(ref)
+  const { prs, loose } = prsIn(ref)
   const [pr] = prs
-  if (pr === undefined || prs.length > 1 || bare.length > 0 || /\s/.test(ref)) {
+  if (pr === undefined || prs.length > 1 || loose.length > 0 || /\s/.test(ref)) {
     throw new Error(`not a pull request: ${ref} (write owner/repo#1, or its link)`)
   }
   return pr
@@ -78,25 +97,30 @@ export function parseHead(ref: string): string {
 
 // Why the person's words are not tied to pull request `pr`; null when they are: they name it, or name
 // none and what Claude asked just before names it alone. A number with no repo picks one of those
-// Claude asked about. Whether the words are a yes is not judged here.
+// Claude asked about; any other number in words that name none may be a pull request too, so nod
+// refuses rather than take them for a plain yes. Whether the words are a yes is not judged here.
 export function notAbout(said: Pick<Said, 'words' | 'question'>, pr: Pr): string | null {
   const words = prsIn(said.words)
   if (words.prs.filter((p) => samePr(p, pr)).length === 1) return null
   const asked = prsIn(said.question ?? '')
-  if (words.bare.includes(pr.number)) {
-    const picked = asked.prs.filter((p) => p.number === pr.number)
-    if (picked.length === 1 && picked.some((p) => samePr(p, pr))) return null
+  const others = asked.prs.filter((p) => !samePr(p, pr))
+  const named = asked.prs.length - others.length === 1
+  if (words.loose.some((l) => mayBe(l, pr)) && named) {
+    const alike =
+      others.some((p) => p.number === pr.number) ||
+      asked.loose.some((l) => l.number === pr.number && !mayBe(l, pr))
+    if (!alike) return null
   }
-  if (words.prs.length + words.bare.length > 0) {
-    return `the person's last words name another pull request, or none that reads as ${prName(pr)}`
+  if (words.prs.length > 0 || /\d/.test(said.words)) {
+    return `the person's last words hold a number, or name a pull request, that nod cannot tell is ${prName(pr)}`
   }
   if (said.question === null) {
     return `the person's last words do not name ${prName(pr)}, and nod cannot tell which question of Claude's they answer (they were typed before it, or follow other words of theirs)`
   }
-  if (!asked.prs.some((p) => samePr(p, pr))) {
+  if (asked.prs.length === others.length) {
     return `neither the person's last words nor what Claude wrote just before them name ${prName(pr)}`
   }
-  if (asked.prs.length > 1 || asked.bare.some((n) => n !== pr.number)) {
+  if (!named || others.length > 0 || asked.loose.some((l) => !mayBe(l, pr))) {
     return "what Claude wrote just before the person's last words names more than one pull request (or issue), and the words do not say which"
   }
   return null
@@ -107,6 +131,7 @@ export function notAbout(said: Pick<Said, 'words' | 'question'>, pr: Pr): string
 const Entry = z.object({
   type: z.string(),
   uuid: z.string().optional(),
+  parentUuid: z.string().nullable().optional(),
   timestamp: z.string().optional(),
   isSidechain: z.boolean().optional(),
   isMeta: z.boolean().optional(),
@@ -132,6 +157,8 @@ const Entry = z.object({
 type Entry = z.infer<typeof Entry>
 const Kind = z.object({
   type: z.string(),
+  uuid: Entry.shape.uuid.catch(undefined),
+  parentUuid: Entry.shape.parentUuid.catch(undefined),
   attachment: z.object({ type: z.string() }).optional().catch(undefined),
 })
 
@@ -175,14 +202,46 @@ const entries = (lines: string[]): (Entry | null)[] =>
       if (row.success) return row.data
       const type = Kind.safeParse(json).data
       const message = type?.type === 'user' || type?.attachment?.type === 'queued_command'
-      return type === undefined || message ? null : { type: '' }
+      if (type === undefined || message) return null
+      return { type: '', uuid: type.uuid, parentUuid: type.parentUuid }
     })
+
+// The rows that wait in Claude Code's queue at the transcript's end, by where they went in: its own
+// process takes them in turn (`dequeue`), or out of turn by their words (`remove`).
+function waiting(rows: (Entry | null)[]): number[] {
+  let queue: { at: number; words: string }[] = []
+  for (const [at, row] of rows.entries()) {
+    if (row?.type !== 'queue-operation') continue
+    const words = textOf(row.content)
+    if (row.operation === 'enqueue') queue.push({ at, words })
+    else if (row.operation === 'popAll') queue = []
+    else {
+      const i = row.operation === 'remove' ? queue.findIndex((q) => q.words === words) : 0
+      queue.splice(Math.max(i, 0), 1)
+    }
+  }
+  return queue.map((q) => q.at)
+}
+
+// The rows row `at` follows from, by the ID each gives of the one before it: after a rewind the
+// transcript still holds what the person went back on, which was not on their screen.
+function before(rows: (Entry | null)[], at: number): Set<Entry> {
+  const byId = new Map(rows.flatMap((r) => (r?.uuid === undefined ? [] : [[r.uuid, r] as const])))
+  const line = new Set<Entry>()
+  let row = byId.get(rows[at]?.parentUuid ?? '')
+  while (row !== undefined && !line.has(row)) {
+    line.add(row)
+    row = byId.get(row.parentUuid ?? '')
+  }
+  return line
+}
 
 // The last message of a session's transcript that is not plainly another's, when the person typed it,
 // with what Claude wrote just before it; or why there is none. Only the last: an older yes may have
 // been taken back since. A message that waited in the queue answers what Claude had written when it
 // was typed, not what came before its turn, so its question is looked for before it went in the queue;
-// one nod does not find there has none, nor has one that follows other words of the person's.
+// one nod does not find there has none, nor has one that follows other words of the person's. One that
+// came into the queue since, whoever's (its row does not say), may take the yes back: nod waits for it.
 export function lastSaid(lines: string[]): Said | { refused: string } {
   const rows = entries(lines)
   const at = rows.findLastIndex((r) => r === null || writer(r) !== 'other')
@@ -194,6 +253,12 @@ export function lastSaid(lines: string[]): Said | { refused: string } {
         "the session's last message is not marked as typed by the person (a command, a suggestion taken, a stopped turn, or a mark nod does not know)",
     }
   }
+  if (waiting(rows).some((i) => i > at)) {
+    return {
+      refused:
+        "a message that came after the person's last one still waits in the session's queue: read it, then record again if it changes nothing",
+    }
+  }
   const words = textOf(row.attachment?.prompt ?? row.message?.content)
   if (words.trim() === '') return { refused: "the person's last message holds no words" }
   if (/<\/?pasted_content\b/.test(words)) {
@@ -202,17 +267,19 @@ export function lastSaid(lines: string[]): Said | { refused: string } {
   let saidAt = row.timestamp ?? ''
   let question: string | null = null
   let typed = row.type === 'user' && row.promptSource === 'typed'
-  for (const before of rows.slice(0, at).reverse()) {
-    if (before === null || writer(before) !== 'other') break
+  const line = before(rows, at)
+  for (const prior of rows.slice(0, at).reverse()) {
+    if (prior?.uuid !== undefined && !line.has(prior)) continue
+    if (prior === null || writer(prior) !== 'other') break
     if (!typed) {
-      typed = before.operation === 'enqueue' && textOf(before.content) === words
-      if (typed) saidAt = before.timestamp ?? saidAt
+      typed = prior.operation === 'enqueue' && textOf(prior.content) === words
+      if (typed) saidAt = prior.timestamp ?? saidAt
       continue
     }
     // What Claude Code writes in Claude's place (an API error) is <synthetic>.
     const wrote =
-      before.type === 'assistant' && !before.isSidechain && before.message?.model !== '<synthetic>'
-        ? textOf(before.message?.content)
+      prior.type === 'assistant' && !prior.isSidechain && prior.message?.model !== '<synthetic>'
+        ? textOf(prior.message?.content)
         : ''
     if (wrote.trim() !== '') {
       question = wrote
@@ -270,20 +337,24 @@ const tooOld = (saidAt: string, at: Date): string | null => {
     : `the person said it ${minutes(age)} ago, and it counts for ${minutes(APPROVAL_MS)}`
 }
 
-// Why the person's message `said` cannot be recorded now for `pr` at `head`, given what `all` holds;
-// null when it can. One message stands for one head, so a commit pushed since needs the person again;
+// The revocation that takes back what the person said of `pr` at `saidAt`: any since.
+const revokedSince = (revoked: readonly Revocation[], pr: Pr, saidAt: string) =>
+  revoked.find((r) => samePr(r, pr) && r.at >= saidAt)
+
+// Why the person's message `said` cannot be recorded now for `pr` at `head`, given what `all` and
+// `revoked` hold; null when it can. One message stands for one head, so a commit pushed since needs the person again;
 // and words from before a revocation do not bring back what it took.
 export function notNow(
   all: readonly Approval[],
+  revoked: readonly Revocation[],
   said: Said,
   pr: Pr,
   head: string,
   at: Date,
 ): string | null {
-  const ofPr = all.filter((a) => samePr(a, pr))
-  const revoked = ofPr.find((a) => a.revokedAt !== null && a.revokedAt >= said.saidAt)
-  if (revoked) return `it was revoked after the person said it, by ${revoked.revokedBy}`
-  const other = ofPr.find((a) => a.messageId === said.messageId && a.head !== head)
+  const since = revokedSince(revoked, pr, said.saidAt)
+  if (since) return `it was revoked after the person said it, by ${since.actor}`
+  const other = all.find((a) => samePr(a, pr) && a.messageId === said.messageId && a.head !== head)
   if (other) return `the person's answer is recorded for head ${other.head} already, not ${head}`
   return tooOld(said.saidAt, at)
 }
@@ -291,6 +362,7 @@ export function notNow(
 // The record that holds for `pr` at `head` now, the last said; or why none does.
 export function approvalFor(
   all: readonly Approval[],
+  revoked: readonly Revocation[],
   pr: Pr,
   head: string,
   at: Date,
@@ -300,19 +372,21 @@ export function approvalFor(
     .sort((a, b) => b.saidAt.localeCompare(a.saidAt) || b.id - a.id)
   const [last] = ofPr
   if (last === undefined) return { refused: `no approval to merge ${prName(pr)} is recorded` }
-  const atHead = ofPr.filter((a) => a.head === head)
-  if (atHead.length === 0) {
+  // The last said at this head: any older one is as old or older, and as revoked.
+  const found = ofPr.find((a) => a.head === head)
+  if (found === undefined) {
     return { refused: `the approval is for head ${last.head}, not ${head}` }
   }
-  const live = atHead.find((a) => a.revokedAt === null)
-  if (live === undefined) {
-    return { refused: `it was revoked ${atHead[0]?.revokedAt} by ${atHead[0]?.revokedBy}` }
-  }
-  const old = tooOld(live.saidAt, at)
-  return old === null ? live : { refused: old }
+  const since = revokedSince(revoked, found, found.saidAt)
+  if (since) return { refused: `it was revoked ${since.at} by ${since.actor}` }
+  const old = tooOld(found.saidAt, at)
+  return old === null ? found : { refused: old }
 }
 
-const q = queryBuilder<{ mergeApprovals: Omit<Approval, 'id'> & { id: number | null } }>()
+const q = queryBuilder<{
+  mergeApprovals: Omit<Approval, 'id'> & { id: number | null }
+  mergeRevocations: Omit<Revocation, 'id'> & { id: number | null }
+}>()
 
 export class Approvals {
   constructor(private readonly ledger: Ledger) {}
@@ -322,6 +396,13 @@ export class Approvals {
       this.ledger.db,
       q.selectFrom('mergeApprovals').selectAll().orderBy('id'),
     ) as Approval[]
+  }
+
+  revocations(): Revocation[] {
+    return runQuery(
+      this.ledger.db,
+      q.selectFrom('mergeRevocations').selectAll().orderBy('id'),
+    ) as Revocation[]
   }
 
   // Keeps the person's message `said`, or throws why not; the same one again is kept once.
@@ -339,7 +420,9 @@ export class Approvals {
         prsIn(`${said.words}\n${said.question ?? ''}`).prs.find(
           (p) => samePr(p, asked) && p.repo.length > asked.repo.length,
         ) ?? asked
-      const why = notAbout(said, asked) ?? notNow(this.all(), said, pr, head, new Date(at))
+      const why =
+        notAbout(said, asked) ??
+        notNow(this.all(), this.revocations(), said, pr, head, new Date(at))
       if (why !== null) throw new Error(`nod recorded no approval: ${why}. Ask the person again`)
       const kept = (a: Approval): boolean =>
         a.messageId === said.messageId && a.head === head && samePr(a, pr)
@@ -353,8 +436,6 @@ export class Approvals {
         action: 'merge' as const,
         head,
         createdAt: at,
-        revokedAt: null,
-        revokedBy: null,
       }
       runQuery(this.ledger.db, q.insertInto('mergeApprovals').values(row))
       const added = this.all().find(kept)
@@ -363,20 +444,9 @@ export class Approvals {
     })()
   }
 
-  // Takes back every approval of `pr`, at any head; how many there were.
-  revoke(pr: Pr, actor: string): number {
-    return this.ledger.db.transaction(() => {
-      const live = this.all().filter((a) => a.revokedAt === null && samePr(a, pr))
-      for (const { id } of live) {
-        runQuery(
-          this.ledger.db,
-          q
-            .updateTable('mergeApprovals')
-            .set({ revokedAt: now(), revokedBy: actor })
-            .where('id', '=', id),
-        )
-      }
-      return live.length
-    })()
+  // Takes back what the person said of `pr` until now, at any head, not recorded yet too.
+  revoke(pr: Pr, actor: string): void {
+    const row = { id: null, ...pr, at: now(), actor }
+    runQuery(this.ledger.db, q.insertInto('mergeRevocations').values(row))
   }
 }

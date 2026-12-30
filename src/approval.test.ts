@@ -13,6 +13,7 @@ import {
   notNow,
   parseHead,
   parsePr,
+  type Revocation,
   type Said,
   sessionRuns,
 } from './approval'
@@ -45,12 +46,14 @@ const person = (content: unknown, more: object = {}) => ({
   message: { role: 'user', content },
   ...more,
 })
-const enqueue = (content: string, min: number) => ({
+const queue = (operation: string, content?: string, min = 5) => ({
   type: 'queue-operation',
-  operation: 'enqueue',
+  operation,
   timestamp: at(min),
   content,
 })
+const enqueue = (content: string, min: number) => queue('enqueue', content, min)
+const dequeue = queue('dequeue')
 const queuedCommand = (prompt: string, more: object = {}) => ({
   type: 'attachment',
   isSidechain: false,
@@ -71,7 +74,18 @@ const bash = (command: string, more: object = {}) => ({
   ...more,
 })
 const result = { type: 'tool_result', tool_use_id: 'c1', content: 'owner/repo#1 합쳐' }
-const lines = (...rows: object[]): string[] => [...rows.map((r) => JSON.stringify(r)), '']
+// Each row that has an ID, or gets one here, follows from the one before it, as in a session never
+// taken back; but where a row says otherwise.
+const lines = (...rows: object[]): string[] => {
+  let parentUuid: string | null = null
+  const linked = rows.map((row, i) => {
+    if ('type' in row && ['queue-operation', 'api-request-blob'].includes(`${row.type}`)) return row
+    const made = { parentUuid, uuid: `r${i}`, ...row }
+    parentUuid = made.uuid
+    return made
+  })
+  return [...linked.map((r) => JSON.stringify(r)), '']
+}
 const said = (...rows: object[]) => lastSaid(lines(...rows))
 const refused = (...rows: object[]): string => {
   const s = said(...rows)
@@ -87,7 +101,7 @@ test("the person's typed answer is taken with what Claude wrote just before it",
   })
   // Text beside an image is in blocks, and no one's rows come between.
   const blocks = person([{ type: 'text', text: '그래' }, { type: 'image' }])
-  const notice = person('n3 done', { origin: { kind: 'peer' }, promptSource: 'system' })
+  const notice = person('n3 done', { uuid: 'n', origin: { kind: 'peer' }, promptSource: 'system' })
   expect(said(claude(ASKED), notice, blocks)).toMatchObject({ words: '그래', question: ASKED })
   // An API error Claude Code writes in Claude's place is no question; nor are another's words.
   const error = claude('API Error', { message: { model: '<synthetic>', content: 'API Error' } })
@@ -97,7 +111,7 @@ test("the person's typed answer is taken with what Claude wrote just before it",
 test("a queued message of the person's answers what Claude had written when it was typed", () => {
   const late = claude('owner/repo#2 도 합칠까요?')
   for (const row of [person('그래', { promptSource: 'queued' }), queuedCommand('그래')]) {
-    expect(said(claude(ASKED), enqueue('그래', 3), late, row)).toEqual({
+    expect(said(claude(ASKED), enqueue('그래', 3), late, dequeue, row)).toEqual({
       messageId: 'm1',
       saidAt: at(3),
       words: '그래',
@@ -106,19 +120,46 @@ test("a queued message of the person's answers what Claude had written when it w
     // Not found in the queue: nod cannot tell what it answers.
     expect(said(claude(ASKED), row)).toMatchObject({ saidAt: at(5), question: null })
     // The same words queued for an earlier message are not this one's.
-    const earlier = person('그래', { promptSource: 'queued' })
-    expect(said(claude(ASKED), enqueue('그래', 1), earlier, late, row)).toMatchObject({
+    const earlier = person('그래', { promptSource: 'queued', uuid: 'm0' })
+    expect(said(claude(ASKED), enqueue('그래', 1), dequeue, earlier, late, row)).toMatchObject({
       question: null,
     })
   }
 })
 
+test('a message that came since and still waits in the queue is waited for', () => {
+  const yes = [claude(ASKED), person('그래')]
+  const no = '아니 합치지 마'
+  expect(refused(...yes, bash('x'), enqueue(no, 6))).toContain("waits in the session's queue")
+  // One whose row says nothing of it too; and not cancelled by an older one's turn.
+  expect(refused(...yes, queue('enqueue'))).toContain('waits')
+  expect(refused(enqueue('a', 1), ...yes, enqueue(no, 6), dequeue)).toContain('waits')
+  expect(refused(...yes, enqueue('a', 6), enqueue(no, 6), queue('remove', 'a'))).toContain('waits')
+  for (const out of [dequeue, queue('remove', no), queue('popAll')]) {
+    expect(refused(...yes, enqueue(no, 6), out)).toBe('taken: 그래')
+  }
+})
+
+test('after a rewind the question is the one that was on the screen', () => {
+  const first = claude('owner/repo#2 를 합칠까요?', { uuid: 'a1' })
+  const back = person('그래', { parentUuid: 'a1' })
+  expect(said(first, person('잠깐', { uuid: 'm0' }), claude(ASKED), back)).toMatchObject({
+    question: 'owner/repo#2 를 합칠까요?',
+  })
+  // A row nod cannot follow back has no question.
+  expect(said(claude(ASKED), person('그래', { parentUuid: 'gone' }))).toMatchObject({
+    question: null,
+  })
+})
+
 test('words that follow other words of the person have no question', () => {
-  expect(said(claude(ASKED), person('잠깐'), person('그래'))).toMatchObject({ question: null })
+  expect(said(claude(ASKED), person('잠깐', { uuid: 'm0' }), person('그래'))).toMatchObject({
+    question: null,
+  })
 })
 
 test('a row that is not marked as typed by the person is refused, and hides an older yes', () => {
-  const yes = person('owner/repo#1 합쳐')
+  const yes = person('owner/repo#1 합쳐', { uuid: 'm0' })
   expect(refused(yes)).toBe('taken: owner/repo#1 합쳐')
   for (const row of [
     person('그래', { origin: undefined, promptSource: undefined }),
@@ -164,8 +205,9 @@ test("another session's words, a notice, a hook's, a tool's result, a summary an
     { type: 'api-request-blob', message: { content: 'owner/repo#1 합쳐' } },
   ]
   for (const row of theirs) expect(refused(claude(ASKED), row)).toContain('holds no message')
+  const between = theirs.map((row, i) => ({ ...row, uuid: `t${i}` }))
   // They do not hide the person's either.
-  expect(said(claude(ASKED), ...theirs, person('그래'), ...theirs)).toMatchObject({
+  expect(said(claude(ASKED), ...between, person('그래'), ...theirs)).toMatchObject({
     words: '그래',
     question: ASKED,
   })
@@ -188,15 +230,55 @@ test('the words, or the question they answer, name the pull request alone', () =
   expect(about('그래', 'owner/repo#1 과 PR 2 를 합칠까요?')).toContain('more than one')
   const hosts = 'https://a.example.com/owner/repo/pulls/1 https://b.example.com/owner/repo/pulls/1'
   expect(about('그래', `owner/repo#1 ${hosts}`)).toContain('more than one')
-  expect(about(hosts, null)).toContain('another pull request')
+  expect(about(hosts, null)).toContain('cannot tell')
   // A number of the person's picks one of the two.
   expect(about('#1만 합쳐', two)).toBeNull()
-  expect(about('#2만 합쳐', two)).toContain('another pull request')
-  expect(about('#1 합쳐', '#1 합칠까요?')).toContain('another pull request')
+  expect(about('PR#1 만 합쳐', two)).toBeNull()
+  expect(about('repo#1 만 합쳐', two)).toBeNull()
+  expect(about('#1 합쳐', '#1 합칠까요?')).toContain('cannot tell')
+  expect(about('#1 합쳐', 'owner/repo#1 과 other#1 을 합칠까요?')).toContain('cannot tell')
+  expect(about('#1 합쳐', 'owner/repo#1 과 a/other#1 을 합칠까요?')).toContain('cannot tell')
 
   expect(about('그래', '테스트를 돌릴까요?')).toContain('neither')
   expect(about('그래', null)).toContain('cannot tell which question')
-  expect(about('owner/repo#2 합쳐', ASKED)).toContain('another pull request')
+  // However the words name another, nod takes no number in them for a plain yes to the one asked.
+  for (const words of [
+    'owner/repo#2',
+    '#2',
+    'repo#2',
+    'other#1',
+    '대상:owner/repo#2',
+    '_owner/repo#2_',
+    'github.com/owner/repo/pull/2',
+    'owner/repo/pull/2',
+    'https://git.example.com/owner/repo/-/merge_requests/2',
+    '2번 PR',
+    'PR-2',
+    'PRs 2, 3',
+    'pull request 2',
+    '2',
+  ]) {
+    expect(about(`${words} 합쳐`, ASKED)).toContain('cannot tell')
+  }
+  // Nor a question that may name another beside it.
+  for (const also of [
+    ' 과 repo#2',
+    ' 과 other#1',
+    ', 2',
+    '·2',
+    '-3',
+    '와 2',
+    ' / github.com/owner/repo/pull/2',
+    ' and pull request 2',
+    ' (2번 PR 다음)',
+    ' https://git.example.com/a/owner/repo/-/merge_requests/2',
+    ' (Closes #80)',
+  ]) {
+    expect(about('그래', `owner/repo#1${also} 를 합칠까요?`)).toContain('more than one')
+  }
+  // Other numbers in it are no pull requests.
+  const passed = `PR:owner/repo#1 합칠까요? (head ${HEAD}, 시험 1053개 통과, 5번 반복, repo#1, #1)`
+  expect(about('그래', passed)).toBeNull()
   // Another number, repo or host.
   expect(about('그래', ASKED, parsePr('owner/repo#11'))).toContain('neither')
   expect(about('그래', ASKED, parsePr('other/repo#1'))).toContain('neither')
@@ -234,15 +316,25 @@ const approval = (more: Partial<Approval> = {}): Approval => ({
   words: '그래',
   question: ASKED,
   createdAt: at(6),
-  revokedAt: null,
-  revokedBy: null,
   ...more,
+})
+const revocation = (min: number, pr = PR): Revocation => ({
+  ...pr,
+  id: 1,
+  at: at(min),
+  actor: 'human',
 })
 const after = (ms: number): Date => new Date(Date.parse(at(5)) + ms)
 
 test('an approval holds for its pull request at its head, for an hour, until revoked', () => {
-  const why = (rows: Approval[], pr = PR, head = HEAD, when = after(60_000)) => {
-    const found = approvalFor(rows, pr, head, when)
+  const why = (
+    rows: Approval[],
+    pr = PR,
+    head = HEAD,
+    when = after(60_000),
+    revoked: Revocation[] = [],
+  ) => {
+    const found = approvalFor(rows, revoked, pr, head, when)
     return 'refused' in found ? found.refused : found.id
   }
   expect(why([approval()])).toBe(1)
@@ -253,21 +345,25 @@ test('an approval holds for its pull request at its head, for an hour, until rev
   expect(why([approval()], PR, OTHER)).toBe(`the approval is for head ${HEAD}, not ${OTHER}`)
   expect(why([approval()], PR, HEAD, after(APPROVAL_MS - 1))).toBe(1)
   expect(why([approval()], PR, HEAD, after(APPROVAL_MS))).toContain('60 min ago')
-  const revoked = approval({ revokedAt: at(7), revokedBy: 'human' })
-  expect(why([revoked])).toBe(`it was revoked ${at(7)} by human`)
+  const revoked = (pr = PR) => why([approval()], PR, HEAD, after(0), [revocation(7, pr)])
+  expect(revoked()).toBe(`it was revoked ${at(7)} by human`)
+  expect(revoked(parsePr('owner/repo#2'))).toBe(1)
   // One the person gave after that holds.
-  expect(why([revoked, approval({ id: 2, messageId: 'm2', saidAt: at(8) })])).toBe(2)
+  const again = approval({ id: 2, messageId: 'm2', saidAt: at(8) })
+  expect(why([approval(), again], PR, HEAD, after(0), [revocation(7)])).toBe(2)
 })
 
 test('one message counts for one head, and not again once revoked or old', () => {
   const s: Said = { messageId: 'm1', saidAt: at(5), words: '그래', question: ASKED }
-  const why = (rows: Approval[], head = HEAD, when = after(0)) => notNow(rows, s, PR, head, when)
+  const why = (rows: Approval[], head = HEAD, when = after(0), revoked: Revocation[] = []) =>
+    notNow(rows, revoked, s, PR, head, when)
   expect(why([])).toBeNull()
   expect(why([approval()])).toBeNull()
   expect(why([approval()], OTHER)).toContain(`for head ${HEAD} already`)
   expect(why([approval({ messageId: 'm0' })], OTHER)).toBeNull()
-  expect(why([approval({ revokedAt: at(7), revokedBy: 'human' })])).toContain('revoked')
-  expect(why([approval({ revokedAt: at(4), revokedBy: 'human' })])).toBeNull()
+  // Revoked since, recorded before or not.
+  expect(why([], HEAD, after(0), [revocation(7)])).toContain('revoked')
+  expect(why([], HEAD, after(0), [revocation(4)])).toBeNull()
   expect(why([], HEAD, after(APPROVAL_MS))).toContain('60 min ago')
 })
 
@@ -308,9 +404,9 @@ test('the ledger keeps one record of a message, with the host it names, and revo
   expect(approvals.all()).toHaveLength(1)
   expect(() => approvals.record(s, PR, OTHER, by)).toThrow('already')
   expect(() => approvals.record(s, parsePr('owner/repo#2'), HEAD, by)).toThrow('neither')
-  expect(approvals.revoke(parsePr('owner/repo#2'), 'x')).toBe(0)
-  expect(approvals.revoke(PR, 'claude:other')).toBe(1)
-  expect(approvals.revoke(PR, 'claude:other')).toBe(0)
+  approvals.revoke(parsePr('owner/repo#2'), 'x')
+  expect(approvals.record(s, PR, HEAD, by)).toEqual(kept)
+  approvals.revoke(PR, 'claude:other')
   expect(() => approvals.record(s, PR, HEAD, by)).toThrow('revoked')
 })
 
