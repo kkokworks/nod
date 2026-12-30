@@ -1000,6 +1000,26 @@ export const MIGRATIONS = [
   // v50: the head a landing's pass last took as reviewed (Landing.reviewedHead); null for those begun
   // before, whose work is reviewed if their last turn did not pass.
   `alter table landings add column reviewed_head text`,
+  // v51: the person's yes to merging a pull request at one head (approval.ts), with their words and
+  // what Claude asked before them; `message_id`: the message's own in the session's transcript.
+  `
+  create table merge_approvals (
+    id integer primary key,
+    action text not null check (action = 'merge'),
+    repo text not null,
+    number integer not null,
+    head text not null,
+    session_key text not null,
+    project_id integer references projects(id),
+    message_id text not null,
+    said_at text not null,
+    words text not null,
+    question text,
+    created_at text not null,
+    revoked_at text,
+    revoked_by text
+  );
+  `,
 ]
 // The migrations that make again a table others reference, by that table, which SQLite does only
 // with foreign keys off, and the pragma does nothing inside a transaction; numbered as user_version
