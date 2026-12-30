@@ -722,6 +722,11 @@ exit 3
   expect(refused.code).not.toBe(0)
   expect(refused.err).toContain('a session role is one of orchestrator, relay')
 
+  // The reason alone: no source lines or stack.
+  const unknown = Bun.spawnSync(['bun', cli, 'show', 'n999'], { cwd: here, env })
+  expect(unknown.exitCode).toBe(1)
+  expect(unknown.stderr.toString()).toMatch(/^error: .+\n$/)
+
   const usage = Bun.spawnSync(['bun', cli, 'open'], { cwd: here, env })
   expect(usage.exitCode).not.toBe(0)
   expect(usage.stderr.toString()).toContain('nod open <project> [--new]')
