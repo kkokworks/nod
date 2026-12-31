@@ -7656,7 +7656,10 @@ for (const shape of COPIES) {
     expect(ledger.decision(decisionId).answer).toBe('(the message went in)')
     expect(ledger.openAttempt(id)?.sessionId).toBe(session)
     expect(status(id)).toBe('running')
-    // Started again, its Claude Code goes on in that session.
+    // Started again, its Claude Code goes on in that session. Ended only once it is up (its launch
+    // recorded, its pid there to end), which startStuck does not wait for.
+    await until(() => entries('launch')[0], 20_000)
+    await until(() => terminals.option(sessionName(id), 'nod_claude'), 20_000)
     endClaude(id)
     const again = await until(() => entries('launch')[1], 20_000)
     expect([again.sessionId, again.resumed]).toEqual([session, true])

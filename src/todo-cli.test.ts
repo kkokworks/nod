@@ -1259,7 +1259,7 @@ test('nod search shows the one match as its own command does, and lists several 
   for (const none of ['9', 't2', 'x1']) {
     expect(await fails('search', none)).toBe(`no match for ${none}\n`)
   }
-})
+}, 30_000) // over 20 runs of nod, about 2 s when idle
 
 test('nod today shows the day without a calendar here, and later todos stay out of the lists', async () => {
   const { ok, fails } = runner()
