@@ -1353,6 +1353,29 @@ test('a check that names a file that is not there as the branch lands asks the p
   ])
 })
 
+test('a check that cannot reach the Docker daemon as the branch lands asks the person, not its worker, and yes checks again', async () => {
+  // Fails with the Docker CLI's words until the file, the daemon here, is there.
+  const daemon = join(home, 'docker.sock')
+  const cli = `ERROR: failed to connect to the docker API at unix://${daemon}; check if the path is correct and if the daemon is running`
+  const check = `test -f ${daemon} || { echo '${cli}' >&2; exit 1; }`
+  setRepo('pr', { checkCmd: check })
+  const id = finished('feat/docker', { 'd.txt': 'd\n' })
+  const said = `The check \`${check}\` could not reach the Docker daemon (it is off, say), which its worker cannot start.`
+  expect(await land(ledger, home, Tmux.of(home), { send })).toEqual([{ id, did: `asked: ${said}` }])
+  expect(handed).toEqual([])
+  const asked = ledger.decisions(id).find((d) => d.answer === null)
+  expect(asked?.reason).toBe('land')
+  expect(asked?.question).toBe(
+    `${said}\n${cli}\n\nStart Docker, then answer yes: nod runs the check again; anything else stops landing it.`,
+  )
+
+  writeFileSync(daemon, '')
+  await answer(ledger, home, Tmux.of(home), asked?.id ?? 0, 'yes', 'human')
+  expect(await land(ledger, home, Tmux.of(home), { send })).toEqual([
+    { id, did: 'its worker writes the pull request' },
+  ])
+})
+
 test("a question in landing work names the check its done runs: the repo's, which nod check does not change", async () => {
   setRepo('pr', { checkCmd: 'test -f ok.txt' })
   const id = finished('feat/rq', { 'r.txt': 'r\n' })

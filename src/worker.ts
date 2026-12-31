@@ -1323,11 +1323,13 @@ export async function settle(
     return null
   }
   // The next conflict of a rebase going on is the landing going on, not a failure to fix. A check
-  // that names files that are not there goes to the person at once: no retry brings them back.
+  // that names files that are not there goes to the person at once: no retry brings them back. So does
+  // one that could not reach the Docker daemon, which only the person can start.
   // Nor are held lines alone a failure: they go back however many retries were spent, and only once.
   const gone = check.missing ?? []
+  const atOnce = gone.length > 0 || check.noDocker === true
   const failure = !check.next && (wrong !== null || back === null)
-  if (failure && (gone.length > 0 || trailingRetries(ledger, task.id) >= CHECK_RETRIES)) {
+  if (failure && (atOnce || trailingRetries(ledger, task.id) >= CHECK_RETRIES)) {
     // When the check is what failed (as verify words it): an answer goes to the worker and leaves the
     // check as it is.
     const unchanged = check.output.startsWith('The acceptance check ')
@@ -1336,7 +1338,9 @@ export async function settle(
     const why =
       gone.length > 0
         ? `The acceptance check names files that are not there, which its worker cannot bring back, so nod sent it no retry: ${gone.join(', ')}`
-        : `Still failing after ${CHECK_RETRIES} retries:`
+        : check.noDocker
+          ? 'The acceptance check could not reach the Docker daemon (it is off, say), which its worker cannot start, so nod sent it no retry. Start Docker, then answer: nod runs the check again once its worker reports done.'
+          : `Still failing after ${CHECK_RETRIES} retries:`
     await decide(
       ledger,
       home,

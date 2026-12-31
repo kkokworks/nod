@@ -366,6 +366,28 @@ test('a check that names a file that is not there becomes a decision at once, na
   )
 })
 
+test('a check that cannot reach the Docker daemon becomes a decision at once, and runs again after the answer', async () => {
+  // Fails with the Docker CLI's words until the file, the daemon here, is there.
+  const daemon = join(home, 'docker.sock')
+  const said = `ERROR: failed to connect to the docker API at unix://${daemon}; check if the path is correct and if the daemon is running`
+  const check = `test -f ${daemon} || { echo '${said}' >&2; exit 1; }`
+  const id = await add('never good enough', check)
+  await reaches(id, 'needs_decision')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult])).toEqual([['start', 'failed']])
+  const [decision] = ledger.decisions(id)
+  expect(decision?.reason).toBe('check_failed')
+  expect(decision?.question).toStartWith(
+    `The acceptance check could not reach the Docker daemon (it is off, say), which its worker cannot start, so nod sent it no retry. Start Docker, then answer: nod runs the check again once its worker reports done.\nThe acceptance check \`${check}\` failed:\n${said}\n`,
+  )
+  writeFileSync(daemon, '')
+  await answer(ledger, home, terminals, decision?.id ?? 0, 'Docker is on', 'human')
+  await reaches(id, 'succeeded')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult])).toEqual([
+    ['start', 'failed'],
+    ['answer', 'passed'],
+  ])
+})
+
 test('a check that keeps failing says an answer leaves it as it is, and how to judge by another', async () => {
   const id = ledger.add({
     brief: 'never good enough',

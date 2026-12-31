@@ -22,7 +22,7 @@ import { type GitService, type OwnPr, serviceOf } from './prs'
 import { PR_TEXT, TEXT_ONLY } from './report'
 import { CLI } from './settings'
 import { running, type Terminals } from './tmux'
-import { missingFiles, runCheck, unreviewed } from './verify'
+import { missingFiles, noDocker, runCheck, unreviewed } from './verify'
 import { baseOf, handOff, restore, type Send } from './worker'
 
 // Lands what the person lets nod land (`nod repo`): a repo task that succeeded goes onto the repo's
@@ -336,6 +336,11 @@ async function landTask(
       if (gone.length > 0) {
         return ask(
           `The check \`${check}\` names files that are not there, which its worker cannot bring back: ${gone.join(', ')}\n${run.output}\nPut them back or change the check, then answer yes; anything else stops landing it.`,
+        )
+      }
+      if (!run.passed && noDocker(check, run.output)) {
+        return ask(
+          `The check \`${check}\` could not reach the Docker daemon (it is off, say), which its worker cannot start.\n${run.output}\nStart Docker, then answer yes: nod runs the check again; anything else stops landing it.`,
         )
       }
       if (!run.passed) failed = run.output

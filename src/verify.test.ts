@@ -10,6 +10,7 @@ import { Ledger, type Task } from './ledger'
 import { OUTPUT_LIMIT } from './proc'
 import {
   missingFiles,
+  noDocker,
   reviewSettings,
   SANDBOX,
   scriptsIn,
@@ -171,6 +172,7 @@ test("a check that is not bun's test runner keeps the end of its output alone, w
     passed: false,
     output: said(cmd) + all.slice(-OUTPUT_LIMIT),
     missing: [],
+    noDocker: false,
   })
 })
 
@@ -238,6 +240,46 @@ test('a failed check names the scripts it runs that are not there, as the shell 
   expect(missingFiles('sh /bin/sh', 'sh: /bin/sh: No such file or directory', ws)).toEqual([])
   const own = join(ws, 'check.sh')
   expect(missingFiles(`sh ${own}`, `sh: ${own}: No such file or directory`, ws)).toEqual([])
+})
+
+test('a failed check that names docker could not reach its daemon when the Docker CLI says so, not when its output quotes that', () => {
+  const now =
+    'failed to connect to the docker API at unix:///x/docker.sock; check if the path is correct and if the daemon is running: dial unix /x/docker.sock: connect: no such file or directory'
+  const refused =
+    'Cannot connect to the Docker daemon at unix:///x/docker.sock. Is the docker daemon running?'
+  for (const [cmd, output] of [
+    // As docker 29.2.1 printed them with no socket there.
+    ['docker build -t app .', `ERROR: ${now}\n`],
+    ['docker pull alpine', `Using default tag: latest\n${now}\n`],
+    ['docker compose up', `unable to get image 'app': ${now}\n`],
+    // As moby's client says it in 28 and before, and in 29 where the socket refuses.
+    ['bun test && docker ps', ` 3 pass\n${refused}\n`],
+    ['docker build .', `ERROR: ${refused}\n`],
+    // As docker run puts it in 28 and before.
+    ['docker run --rm app', `docker: ${refused}\n\nRun 'docker run --help' for more information\n`],
+    [
+      'docker ps',
+      'Cannot connect to the Docker daemon. Is the docker daemon running on this host?',
+    ],
+  ] as const) {
+    expect([cmd, noDocker(cmd, output)]).toEqual([cmd, true])
+  }
+  for (const [cmd, output] of [
+    // A build that failed with the daemon there, and a file the worker can fix.
+    ['docker build .', 'ERROR: failed to solve: process "/bin/sh -c bun test" exit code: 1\n'],
+    ['docker build .', 'ERROR: failed to read dockerfile: open Dockerfile: no such file\n'],
+    // What a test runner prints of a test about the words, in a check that names docker too: one that
+    // throws them, a diff, a quote, the source, the test's name.
+    ['bun test && docker build .', `error: ${refused}\n      at up (/w/up.ts:1:9)\n`],
+    ['bun test && docker build .', `- up\n+ ERROR: ${refused}\n+ ${now}\n`],
+    ['bun test && docker build .', `Expected: "${refused}"\nReceived: "${now}"\n`],
+    ['bun test && docker build .', `12 |   expect(said).toBe('${now}')\n`],
+    ['bun test src/docker.test.ts', `(fail) says ${refused} [0.10ms]\n`],
+    // A check that does not name docker: its output's words are its worker's, as they are.
+    ['bun test', `error: ${now}\n`],
+  ] as const) {
+    expect([cmd, output, noDocker(cmd, output)]).toEqual([cmd, output, false])
+  }
 })
 
 test('verify runs none of the commands named in the config of a submodule its worker made', async () => {
