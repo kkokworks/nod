@@ -366,6 +366,28 @@ test('a check that names a file that is not there becomes a decision at once, na
   )
 })
 
+test('a check that cannot reach the Docker daemon becomes a decision at once, and runs again after the answer', async () => {
+  // Fails with the Docker CLI's words until the file, the daemon here, is there.
+  const daemon = join(home, 'docker.sock')
+  const said = `ERROR: failed to connect to the docker API at unix://${daemon}; check if the path is correct and if the daemon is running`
+  const check = `test -f ${daemon} || { echo '${said}' >&2; exit 1; }`
+  const id = await add('never good enough', check)
+  await reaches(id, 'needs_decision')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult])).toEqual([['start', 'failed']])
+  const [decision] = ledger.decisions(id)
+  expect(decision?.reason).toBe('check_failed')
+  expect(decision?.question).toStartWith(
+    `The acceptance check could not reach the Docker daemon (it is off, say), which its worker cannot start, so nod sent it no retry. Start Docker, then answer: nod runs the check again once its worker reports done.\nThe acceptance check \`${check}\` failed:\n${said}\n`,
+  )
+  writeFileSync(daemon, '')
+  await answer(ledger, home, terminals, decision?.id ?? 0, 'Docker is on', 'human')
+  await reaches(id, 'succeeded')
+  expect(ledger.attempts(id).map((a) => [a.kind, a.checkResult])).toEqual([
+    ['start', 'failed'],
+    ['answer', 'passed'],
+  ])
+})
+
 test('a check that keeps failing says an answer leaves it as it is, and how to judge by another', async () => {
   const id = ledger.add({
     brief: 'never good enough',
@@ -7634,7 +7656,10 @@ for (const shape of COPIES) {
     expect(ledger.decision(decisionId).answer).toBe('(the message went in)')
     expect(ledger.openAttempt(id)?.sessionId).toBe(session)
     expect(status(id)).toBe('running')
-    // Started again, its Claude Code goes on in that session.
+    // Started again, its Claude Code goes on in that session. Ended only once it is up (its launch
+    // recorded, its pid there to end), which startStuck does not wait for.
+    await until(() => entries('launch')[0], 20_000)
+    await until(() => terminals.option(sessionName(id), 'nod_claude'), 20_000)
     endClaude(id)
     const again = await until(() => entries('launch')[1], 20_000)
     expect([again.sessionId, again.resumed]).toEqual([session, true])

@@ -83,7 +83,8 @@ const passedAnyway = (code: number, stdout: string): boolean =>
 // failure (verifyLanding): a rebase nod went on with stopped at another conflict, or the pull
 // request's text is due; `head`: the head that passed; `missing`: the files a failed check names
 // that are not there (missingFiles), which no retry brings back, so the person decides at once
-// (settle in worker.ts); `review`: what the independent review of passed work said, or that it was
+// (settle in worker.ts); `noDocker`: it could not reach the Docker daemon (noDocker), and the person
+// decides at once too; `review`: what the independent review of passed work said, or that it was
 // skipped, which nod show shows.
 export type Check = {
   passed: boolean
@@ -91,6 +92,7 @@ export type Check = {
   next?: boolean
   head?: string
   missing?: string[]
+  noDocker?: boolean
   review?: string
 }
 
@@ -207,6 +209,26 @@ export const missingFiles = (cmd: string, output: string, workspace: string): st
     (p) => !p.startsWith(`${workspace}/`) && !existsSync(p) && saysMissing(output, p),
   )
 
+// What the Docker CLI says when it cannot reach its daemon: the first in 29 with no socket there, the
+// second in 28 and before, and in 29 where the socket refuses (moby's client/request.go and
+// errors.go at v20.10.27, v28.5.2 and docker-v29.2.1). At the start of a line or after what a command
+// puts before it there: `ERROR: ` of docker build and `unable to get image 'x': ` of docker compose
+// (run on 29.2.1 with no socket), `docker: ` of docker run in 28 and before (docker/cli's run.go).
+// Nothing else before it, so not most of what bun's test runner prints of a test that has the words
+// (`error: Cannot connect …`, `+ ERROR: Cannot connect …`); a line of their own, which a test logs or
+// a longer error has, still counts.
+const NO_DOCKER =
+  /^(?:ERROR: |docker: |unable to get image '[^'\n]*': )?(?:failed to connect to the docker API at |Cannot connect to the Docker daemon)/m
+
+// Whether a failed check failed as the Docker daemon could not be reached (off, say), which its
+// worker, in its sandbox, cannot start. Only of a check that names docker: the output of any other (a
+// test runner's) may be the text of what it tests, and its worker's to fix.
+// ponytail: a script that runs docker under another name goes to the worker, as before, and so does a
+// check whose words runCheck cut off (OUTPUT_LIMIT) or that follow stdout with no newline at its end;
+// have runCheck look at the whole stderr if those bite.
+export const noDocker = (cmd: string, output: string): boolean =>
+  /docker/i.test(cmd) && NO_DOCKER.test(output)
+
 // `checkCmd`: the task's, or as it lands the repo's (verifyLanding).
 export async function verify(
   ledger: Ledger,
@@ -225,6 +247,7 @@ export async function verify(
       passed: false,
       output: `The acceptance check \`${checkCmd}\` failed:\n${check.output}`,
       missing: missingFiles(checkCmd, check.output, ws),
+      noDocker: noDocker(checkCmd, check.output),
     }
   }
   const uncommitted = task.repo === null ? '' : await uncommittedChanges(ws)
