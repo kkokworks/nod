@@ -37,7 +37,7 @@ nod 는 여러 에이전트를 동시에 돌려 일을 처리하고, 사람에�
 | `src/place.ts` | 작업이 있는 곳. 워커의 tmux 세션 이름(`sessionName`), 작업 폴더(`workspaceOf`), 브랜치(`branchOf`), 워커가 Unix 소켓을 둘 폴더(`socketsDir`). nod 가 워커의 tmux 세션에 두는 옵션 가운데 `worker.ts` 밖에서도 읽는 것(Stop 훅이 도는 중 `SETTLING_OPTION`, 칸이 띄운 Claude Code 의 pid `CLAUDE_OPTION`, 차례를 끝낸 API 오류 `STALLED_OPTION`)도 여기 있고, `worker.ts` 만 읽는 것은 `worker.ts` 에 있습니다. 장부의 타입 말고는 nod 의 다른 모듈을 부르지 않습니다. |
 | `src/report.ts` | 워커 보고 읽기. 마지막 보고 줄(`parseReport`), nod 에 명령을 부탁하는 마지막 줄(`parseRun`), 그 위의 `NOD: in` 줄(`parseCaptures`)과 `NOD: tell` 줄(`parseTells`), 착지 때 보고 위에 쓰는 PR 글(`prText`)과 그 글을 워커에게 청하는 문구(`PR_TEXT`·`TEXT_ONLY`), 긴 보고에서 결정에 싣는 앞부분(`reportStart`). 글자만 다루고 nod 의 다른 모듈을 부르지 않습니다. |
 | `src/branch.ts` | 작업 브랜치의 git 상태. 브랜치를 만든 곳(`createdFrom`)과 자기 커밋이 시작하는 곳(`ownStart`), HEAD(`headOf`), 멈춘 rebase(`rebasing`·`conflictBrief`)와 훅·파일 시스템 감시 없이 도는 nod 의 git(`NOD_GIT`), worktree 를 읽는 git 의 지연 fetch 끄기(`NO_LAZY_FETCH`)와 worktree 의 `git status`(`worktreeStatus`). 작업 검증(`verify.ts`)과 착지(`land.ts`)가 함께 씁니다. `proc.ts` 말고는 nod 의 다른 모듈을 부르지 않습니다. |
-| `src/transcript.ts` | Claude Code 가 남기는 워커 세션의 대화 기록(JSONL) 읽기. 기록이 있는지(`hasTranscript`), 복사해 만든 세션이면 어느 세션에서 만들었는지(`derivedFrom`, 판단은 `madeFrom`), 전체 줄(`transcriptLines`)과 끝 부분(`transcriptTail`), 마지막 차례가 Stop 없이 끝났는지(`endedWithoutStop`: 사람이 Escape 로 멈춤 `STOPPED_TURN`, 훅이 메시지를 막음 `HELD_BACK`), 훅이 마지막으로 막은 메시지(`lastHeldBack`), 하위 에이전트의 기록이 있는 곳(`subagentsOf`), 도구가 도는지(`toolRuns`), 차례 도중 붙여 넣은 메시지가 어떻게 됐는지(`heardOf`), 자동 모드 검사가 세션의 어느 호출을 실제로 거절했는지(`autoModeDenied`), 서브 에이전트가 백그라운드인지(`inBackground`). 읽기만 하고, 그 결과로 장부를 바꾸는 일은 `turns.ts`(`endTurnWithoutStop`·`forgetHeldBack`·`stoppedDialogs`)와 `worker.ts`(`carryUnheard`)·`allow.ts`(`unjudged`)에 있습니다. `worker.ts`·`hooks.ts`·`land.ts` 를 부르지 않습니다. |
+| `src/transcript.ts` | Claude Code 가 남기는 워커 세션의 대화 기록(JSONL) 읽기. 기록이 있는지(`hasTranscript`), 복사해 만든 세션이면 어느 세션에서 만들었는지(`derivedFrom`, 판단은 `madeFrom`), 전체 줄(`transcriptLines`)과 끝 부분(`transcriptTail`), 마지막 차례가 Stop 없이 끝났는지(`endedWithoutStop`: 사람이 Escape 로 멈춤 `STOPPED_TURN`, 훅이 메시지를 막음 `HELD_BACK`), 훅이 마지막으로 막은 메시지(`lastHeldBack`), 하위 에이전트의 기록이 있는 곳(`subagentsOf`), 마지막 차례에서 결과가 없는 가장 오래된 도구 호출(`oldestOpenCall`)과 그것으로 답하는 도구가 도는지(`toolRuns`), 마지막 차례의 시작까지 읽은 끝 부분(`lastTurnLines`), 차례 도중 붙여 넣은 메시지가 어떻게 됐는지(`heardOf`), 자동 모드 검사가 세션의 어느 호출을 실제로 거절했는지(`autoModeDenied`), 서브 에이전트가 백그라운드인지(`inBackground`). 읽기만 하고, 그 결과로 장부를 바꾸는 일은 `turns.ts`(`endTurnWithoutStop`·`forgetHeldBack`·`stoppedDialogs`)와 `worker.ts`(`carryUnheard`)·`allow.ts`(`unjudged`)에 있습니다. `worker.ts`·`hooks.ts`·`land.ts` 를 부르지 않습니다. |
 | `src/tokens.ts` | 작업이 쓴 토큰. 대화 기록의 usage 를 본체·하위 에이전트·독립 리뷰와 모델로 나눠 세기(한 작업 `taskTokens`, 최근 며칠의 합 `tokensSince`)와 `nod show` 의 줄(`tokenLines`). 장부에 적지 않습니다(「작업이 쓴 토큰」). |
 | `src/decisions.ts` | 결정 장부. 결정 열기(`decide`, 착지 결정 `askToLand`), 기다릴 것이 없어진 결정 닫기(`closeDecisions`)와 그 뒤 작업을 다시 도는 상태로 돌리기(`goesOn`), 열린 결정을 따라 보이는 할 일 목록에 닫혔다고 알리기(`announce`), 사람이 닫은 결정을 프로젝트 세션에 알리기(`noticeAnswered`), 작업이 끝났는지(`ended`·`finished`·`refuseEnded`). 장부와 알림(`notify.ts`)만 다루고 터미널은 받지 않습니다. 답이 워커의 칸에서 하는 일(`answer`)은 `worker.ts` 에 있습니다. `worker.ts`·`hooks.ts`·`land.ts` 를 부르지 않습니다. |
 | `src/turns.ts` | 워커의 차례(시도) 장부. 훅이 온 차례 찾기·열기(`currentTurn`·`openTurn`)와 사람이 칸에 친 차례의 표지(`TYPED`), Stop 훅 없이 끝난 차례 닫기: 사람이 Escape 로 멈췄거나 훅이 메시지를 막은 차례(`endTurnWithoutStop`·`stoppedDialogs`·`forgetHeldBack`, 대화 기록으로 판정), Claude Code 나 칸이 사라져 끊긴 차례(`cutOff`, 결정으로). 훅이 막았는데 아무도 못 본 메시지(`unseenHeldBack`). 장부·대화 기록(`transcript.ts`)·결정(`decisions.ts`)과 질문에 넣을 한 줄 요약(`view.ts` 의 `oneLine`)만 쓰고 터미널은 받지 않습니다. 칸에 메시지를 넣는 일(`deliver`·`carryUnheard`)은 `worker.ts` 에 있습니다. `worker.ts`·`hooks.ts`·`land.ts` 를 부르지 않습니다. |
@@ -52,6 +52,7 @@ nod 는 여러 에이전트를 동시에 돌려 일을 처리하고, 사람에�
 | `src/triggers.ts` | tick. 매분 사용 한도가 풀린 작업 다시 돌리기와 끝난 작업의 칸 닫기, 5분마다 대기 감시와 끝난 작업의 PR 알림(`pr-events.ts`)과 끝난 작업 정리, OS 스케줄러에 매분 tick 등록·해제. |
 | `src/pr-events.ts` | 끝났지만 정리하지 않은 작업에 링크한 열린 PR 의 리뷰(승인·변경 요청·댓글)와 지금 head 의 CI 실패를 그 작업의 알림을 받는 세션에 한 번씩 알립니다. 무엇을 알렸는지는 그 알림에 적은 키로 기억합니다(`addPrNotice`, 「PR 의 리뷰와 CI 실패 알리기」). |
 | `src/limit.ts` | Claude Code 의 사용 한도 줄(`You've hit your … · resets …`)에서 풀리는 순간 읽기(`limitReset`). 글자만 다루고 nod 의 다른 모듈을 부르지 않습니다. |
+| `src/nudge.ts` | tick 이 먼저 알리는 것: 오늘 기한인데 손대지 않은 할 일, 내보내지 않은 성공 작업, 오래된 보낼 글, 도구 호출에서 멈춘 세션(「tick 과 알림」). 알릴 때인지, 누가 받는지, 알림 글은 순수 함수입니다. |
 | `src/notify.ts` | 결정이 열리거나 작업이 끝나는 등의 일이 생기면 사람이 둔 `<홈>/notify` 를 부릅니다. |
 | `src/rules.ts` | 워커가 받는 규칙(장부의 `rules` 중 켜진 것)과, 문제가 있었던 작업의 회고 지시. |
 | `src/review.ts` | 독립 리뷰어가 받는 지시. 지시와 그 뒤 사람이 한 말(차례 도중 메시지 포함), 그와 따로 다른 작업의 워커가 보낸 말, 검증 명령, 워커의 보고, 레포면 바뀐 파일 목록, diff 를 내는 명령과 nod 가 그 diff 를 저장한 파일. 그 지시의 첫 줄로 리뷰어의 대화 기록을 알아보는 것(`reviewedTask`)도 여기 있습니다. |
@@ -411,6 +412,17 @@ nod add --after <작업> ─▶ 대기(queued) ─▶ 앞 작업이 모두 성�
   놓은 뒤에 출력에 써도 그 프로세스는 죽지 않습니다.
   Bun 이 SIGPIPE 를 무시로 두고 자식이 그것을 물려받기 때문입니다(실측: nod 가 내려간 뒤 쓴 프로세스도 끝까지 돎).
   처음 고친 판은 그것까지 10초를 기다린 뒤 끝내서, 알림마다 훅과 tick 을 붙잡았습니다(리뷰에서 재현).
+- **도구 호출에서 멈춘 세션 (2027-01-01, `src/nudge.ts`).**
+  오케스트레이터 세션이 확인창 앞에서 스물두 시간 멈췄는데 아무도 몰랐습니다.
+  워커의 확인창은 PermissionRequest 훅이 결정으로 올리지만, `nod open` 세션에는 그런 훅이 없습니다.
+  Claude Code 는 확인창이 떠 있는 동안 대화 기록에 `tool_use` 만 적고 `tool_result` 를 적지 않으므로, tick 이 도는(`running`) 세션 모두의 기록에서 마지막 차례를 읽어 결과 없는 가장 오래된 호출을 봅니다(`stalledCall`).
+  - 11분(`STALLED_FIRST_MS`)부터 알립니다. 앞에서 도는 Bash 가 10분까지 돌 수 있어서입니다. `Yield` 는 세션이 스스로 쉬는 도구라 세지 않습니다.
+  - 그 뒤는 30분마다, 하루 세 번까지입니다. 그 호출이 시작된 뒤의 알림만 세어, 같은 날 다시 멈추면 처음부터 셉니다(`tellsStalled`).
+  - 받는 세션은 그 프로젝트를 맡은 오케스트레이터(`orchestratorFor`)이고, 그 세션이 꺼졌거나 멈췄으면 그 보조입니다. 오케스트레이터가 멈추면 그 보조가, 그 보조가 멈추면 오케스트레이터가 받습니다(`stalledTarget`). 받을 세션이 없으면 알리지 않고, `<홈>/notify` 도 부르지 않습니다.
+  - 알림 글과 `session_stalled` 에는 세션 이름·시각·도구 이름만 있습니다. 도구의 입력과 화면 글에는 비밀값이나 남의 글이 있을 수 있어 싣지 않습니다. 확인창은 사람이 그 터미널에서 답합니다.
+  - 받을 세션에 아직 가지 못한 같은 멈춤의 알림이 있으면 더하지 않습니다. 앞선 멈춤의 것이나 다른 세션을 기다리는 것은 막지 않습니다.
+  - 잰 것: 한 차례가 22MB 인 지어낸 기록을 읽고 판단하는 데 46~62ms.
+  - 한계: 확인창과 오래 도는 도구(MCP 도구, 앞에서 도는 서브 에이전트)는 기록이 같아 11분이 넘으면 똑같이 알립니다. 도구가 도는 중에 죽은 Claude Code 의 세션을 다시 열면 다음 차례까지 멈춘 것으로 읽힙니다. 기록은 tick 의 계정(`CLAUDE_CONFIG_DIR`)에서만 찾아, `projects/` 를 함께 쓰지 않는 다른 계정의 세션은 보지 못합니다.
 - **칸을 닫을 때의 알림 (2026-10-29).**
   워커 칸 안에서 알리는 것은 Claude Code 의 훅과 지킴이(`keepWorker`)입니다.
   nod 가 칸을 닫으면 훅은 신호를 받고, `proc.ts` 의 `endRunning` 이 돌던 `<홈>/notify` 를 같이 끝냅니다(부모가 사라지면 10초 제한이 지켜지지 않아 둔 장치).

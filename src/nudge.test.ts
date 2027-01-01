@@ -20,8 +20,16 @@ import {
   OUTBOX_FIRST_MS,
   outboxText,
   type SentState,
+  STALLED_FIRST_MS,
   slotOf,
+  stalledCall,
+  stalledCharge,
+  stalledEvent,
+  stalledName,
+  stalledTarget,
+  stalledText,
   tellAgain,
+  tellsStalled,
   touched,
   UNSENT_FIRST_MS,
   type Unsent,
@@ -677,4 +685,126 @@ test('nod today lists the succeeded tasks whose result went nowhere by how, and 
   const pushed = await waitingWork(todos, new Date(Date.now() + 45 * 60_000))
   expect(pushed[0]).toBe('unsent: pushed, no link')
   expect(pushed[1]).toEndWith(' · p1 Release · on origin/nod/export')
+})
+
+// A turn that made `calls` and got no result, as Claude Code writes it: each tool, and when.
+const SECRET = 'hunter2'
+const stoppedAt = (...calls: [tool: string, at: Date][]): string[] => [
+  JSON.stringify({ type: 'user', message: { content: 'Ship it' } }),
+  ...calls.map(([name, at], i) =>
+    JSON.stringify({
+      type: 'assistant',
+      timestamp: at.toISOString(),
+      message: {
+        content: [{ type: 'tool_use', id: `t${i}`, name, input: { command: `login ${SECRET}` } }],
+      },
+    }),
+  ),
+]
+
+test('a session is stopped once a call has had no result for 11 minutes, past the 10 a Bash call may take, and never at Yield', () => {
+  const lines = stoppedAt(['Bash', local(18, 9)])
+  const call = { tool: 'Bash', at: iso(18, 9) }
+  expect(stalledCall(lines, local(18, 9, 10))).toBeNull()
+  expect(stalledCall(lines, new Date(2026, 11, 18, 9, 10, 59, 999))).toBeNull()
+  expect(stalledCall(lines, local(18, 9, 11))).toEqual(call)
+  expect(stalledCall(lines, local(19, 9))).toEqual(call)
+  const ended = JSON.stringify({ type: 'system', subtype: 'turn_duration' })
+  expect(stalledCall([...lines, ended], local(18, 12))).toBeNull()
+  expect(stalledCall(stoppedAt(['Yield', local(18, 9)]), local(18, 12))).toBeNull()
+  const beside = stoppedAt(['Yield', local(18, 9)], ['Edit', local(18, 9, 5)])
+  expect(stalledCall(beside, local(18, 9, 15))).toBeNull()
+  expect(stalledCall(beside, local(18, 9, 16))).toEqual({ tool: 'Edit', at: iso(18, 9, 5) })
+  // A row that does not say when.
+  const untimed = lines.map((l) => l.replace('timestamp', 'time'))
+  expect(stalledCall(untimed, local(18, 12))).toBeNull()
+  expect(STALLED_FIRST_MS).toBe(11 * 60_000)
+})
+
+test('a stop is told of every 30 minutes, three times a day, and the next stop of the day anew', () => {
+  const call = { tool: 'Bash', at: iso(18, 9) }
+  const tells = (told: string[], now: Date, c = call) => tellsStalled(c, told, now)
+  expect(tells([], local(18, 9, 10))).toBe(false)
+  expect(tells([], local(18, 9, 11))).toBe(true)
+  const told = [iso(18, 9, 11), iso(18, 9, 41), iso(18, 10, 11)]
+  expect(tells(told.slice(0, 1), local(18, 9, 40))).toBe(false)
+  expect(tells(told.slice(0, 1), local(18, 9, 41))).toBe(true)
+  expect(tells(told.slice(0, 2), local(18, 10, 11))).toBe(true)
+  expect(tells(told, local(18, 23))).toBe(false)
+  // The next day it goes on.
+  expect(tells(told, local(19, 9))).toBe(true)
+  // Stopped again the same day, right after the third telling of the first stop.
+  const again = { tool: 'Edit', at: iso(18, 10, 12) }
+  expect(tells(told, local(18, 10, 22), again)).toBe(false)
+  expect(tells(told, local(18, 10, 23), again)).toBe(true)
+  expect(tells([...told, iso(18, 10, 23)], local(18, 10, 24), again)).toBe(false)
+})
+
+test('a stopped session goes by the orchestrator in charge of its project, the one it helps, or itself', () => {
+  const s = (role: 'project' | 'orchestrator' | 'relay' | 'helper') => ({ role, name: 'x' })
+  expect(stalledCharge(s('project'), 3, 'north')).toBe('north')
+  expect(stalledCharge(s('helper'), 3, 'north')).toBe('north')
+  expect(stalledCharge(s('relay'), null, 'south')).toBe('south')
+  expect(stalledCharge(s('relay'), null, null)).toBeNull()
+  expect(stalledCharge(s('helper'), 'north', 'south')).toBe('north')
+  expect(stalledCharge(s('orchestrator'), null, 'south')).toBe('x')
+})
+
+test('a stop is told to the orchestrator, or to a helper of it while it is off or stopped, and never to the stopped session', () => {
+  const north = { id: 1, name: 'north' }
+  const helpers = [
+    { id: 2, name: 'review' },
+    { id: 3, name: 'triage' },
+  ]
+  const to = (id: number, role: 'project' | 'orchestrator' | 'relay' | 'helper', on: number[]) =>
+    stalledTarget({ id, role }, north, helpers, (i) => on.includes(i))
+  for (const role of ['project', 'helper', 'relay'] as const) {
+    expect(to(9, role, [1, 2, 3])).toEqual({ orchestrator: 'north' })
+    expect(to(9, role, [2, 3])).toEqual({ orchestrator: 'review' })
+    expect(to(9, role, [3])).toEqual({ orchestrator: 'triage' })
+    expect(to(9, role, [])).toBeNull()
+  }
+  // The orchestrator itself stopped: its helper. An older session of its name too.
+  expect(to(1, 'orchestrator', [2, 3])).toEqual({ orchestrator: 'review' })
+  expect(to(8, 'orchestrator', [1, 3])).toEqual({ orchestrator: 'triage' })
+  expect(to(1, 'orchestrator', [])).toBeNull()
+  // Its helper stopped: the orchestrator, else another helper, not itself.
+  expect(to(2, 'helper', [1, 3])).toEqual({ orchestrator: 'north' })
+  expect(to(2, 'helper', [2, 3])).toEqual({ orchestrator: 'triage' })
+  expect(to(2, 'helper', [2])).toBeNull()
+  // No session of the orchestrator's name is one now.
+  expect(stalledTarget({ id: 9, role: 'project' }, null, helpers, () => true)).toEqual({
+    orchestrator: 'review',
+  })
+})
+
+test('a stop is told by the session, since when and the tool alone, never the input', () => {
+  const now = local(19, 7)
+  const call = stalledCall(stoppedAt(['Bash', local(18, 9)]), now)
+  if (call === null) throw new Error('not stopped')
+  const name = stalledName({ role: 'project', name: 'Release' }, 3)
+  expect(stalledText(name, call, now).split('\n')).toEqual([
+    'session p3 Release: stopped at a tool call since 2026-12-18 09:00 (22 hours): Bash',
+    'next: tell the person now; if a dialog shows there, the person answers it in that terminal: do not answer it for them',
+  ])
+  expect(stalledEvent(name, call)).toEqual({
+    event: 'session_stalled',
+    session: 'p3 Release',
+    tool: 'Bash',
+    since: iso(18, 9),
+  })
+  expect(
+    JSON.stringify([call, stalledText(name, call, now), stalledEvent(name, call)]),
+  ).not.toContain(SECRET)
+  // A long title's session has the number in its name already; any other goes by its name.
+  expect(stalledName({ role: 'project', name: 'p3 A long title' }, 3)).toBe('p3 A long title')
+  expect(stalledName({ role: 'helper', name: 'review' }, 3)).toBe('review')
+  expect(stalledName({ role: 'orchestrator', name: 'north' }, null)).toBe('north')
+  // A name or tool cannot add a line of its own.
+  const odd = stalledText(
+    stalledName({ role: 'relay', name: 'a\nb' }, null),
+    { ...call, tool: 'x\ny' },
+    now,
+  )
+  expect(odd.split('\n')).toHaveLength(2)
 })

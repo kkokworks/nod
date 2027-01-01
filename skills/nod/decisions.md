@@ -37,3 +37,4 @@
 - 착지: PR 을 엶(`pr_opened`), 머지함(`merged`), 기다리거나 실패한 까닭이 바뀜(`landing`)
 - 할 일 감시가 통과함(`watch_passed`), 더는 돌 수 없음(`watch_failed`)
 - 워커를 다시 띄울 차례인데 사람이 칸에 붙어 있어 기다림(`restart_held`)
+- 프로젝트 세션·보조·릴레이·오케스트레이터가 도구 호출에서 멈춤(`session_stalled`)

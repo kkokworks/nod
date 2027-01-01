@@ -1254,6 +1254,14 @@ export class Todos {
     )
   }
 
+  // The sessions of every role that said where they take messages and did not end since, as
+  // socketSessions, a name's older ones too.
+  openSessions(): Session[] {
+    return this.run(
+      q.selectFrom('sessions').selectAll().where('socket', 'is not', null).orderBy('id'),
+    )
+  }
+
   // The project a session (by its row) is of, its own or as a helper; null for one of no project.
   private sessionProject(id: number): number | null {
     const row = this.first(
