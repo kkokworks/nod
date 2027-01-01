@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { afterAll, expect, spyOn, test } from 'bun:test'
+import { afterAll, expect, setDefaultTimeout, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { FakeTerminals } from '../test/fake-terminals'
@@ -27,6 +27,10 @@ import { Tmux } from './tmux'
 import { OPEN_ROLES, PROJECT_STATUSES, Todos } from './todos'
 import { CUT, currentTurn, cutOff, openTurn, TYPED } from './turns'
 import { answer, drop } from './worker'
+
+// A test here starts nod as a process, some many times over, which takes seconds more where other work
+// runs too, as nod's checks do.
+setDefaultTimeout(30_000)
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
