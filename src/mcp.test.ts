@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from 'bun:test'
 import { resolve } from 'node:path'
 import { dialog } from '../test/dialog'
 import { tempDirs } from '../test/tmp'
@@ -9,6 +9,10 @@ import { mcpServer, WAIT } from './mcp'
 import { CLI, DECIDE_TOOL, openMcp, openSettings, setupClaude, setupDrift } from './settings'
 import { Tmux } from './tmux'
 import { Todos } from './todos'
+
+// A test here starts nod as a process, some many times over, which takes seconds more where other work
+// runs too, as nod's checks do.
+setDefaultTimeout(30_000)
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)

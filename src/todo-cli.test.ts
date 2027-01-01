@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { projectFolder } from '../test/projects'
@@ -19,6 +19,10 @@ import {
 } from './todo-cli'
 import { type NamedRole, OPEN_ROLES, type OpenRole, Todos } from './todos'
 import { reopenCommand } from './view'
+
+// A test here starts nod as a process, some many times over, which takes seconds more where other work
+// runs too, as nod's checks do.
+setDefaultTimeout(30_000)
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)

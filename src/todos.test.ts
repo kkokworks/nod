@@ -1,4 +1,4 @@
-import { afterAll, expect, setSystemTime, test } from 'bun:test'
+import { afterAll, expect, setDefaultTimeout, setSystemTime, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tempDirs } from '../test/tmp'
@@ -18,6 +18,10 @@ import {
   workOf,
 } from './todos'
 import { tick } from './triggers'
+
+// A test here starts nod as a process, some many times over, which takes seconds more where other work
+// runs too, as nod's checks do.
+setDefaultTimeout(30_000)
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)

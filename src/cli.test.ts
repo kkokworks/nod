@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, setDefaultTimeout, test } from 'bun:test'
 import {
   chmodSync,
   closeSync,
@@ -23,6 +23,10 @@ import { DEFAULT_SCREENS } from './screens'
 import { BOARD, openMcp, openSettings } from './settings'
 import { OPEN_ROLES, Todos } from './todos'
 import { trustedFile } from './worker'
+
+// A test here starts nod as a process, some many times over, which takes seconds more where other work
+// runs too, as nod's checks do.
+setDefaultTimeout(30_000)
 
 const tmp = tempDirs()
 afterAll(tmp.removeAll)
