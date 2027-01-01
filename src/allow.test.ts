@@ -14,7 +14,7 @@ import { marking, workerSubmodules } from '../test/git-commands'
 import { git } from '../test/remote'
 import { tempDirs } from '../test/tmp'
 import { ALLOW, back, harmless, LIMITS, loses, onPermissionRequest } from './allow'
-import { NO_PERSON } from './decisions'
+import { NO_PERSON, undescribed } from './decisions'
 import { WAIT } from './dialog'
 import { onNotification, onPrompt } from './hooks'
 import { sendNotices } from './inbox'
@@ -324,7 +324,7 @@ const asked = (ledger: Ledger, id: number) =>
   ledger
     .decisions(id)
     .filter((d) => d.answer === null)
-    .map((d) => [d.reason, d.attemptId, d.question.split('\n')[1]])
+    .map((d) => [d.reason, d.attemptId, undescribed(d.question).split('\n')[1]])
 
 test('nod hook permission prints the allow only for what nod allows, nothing otherwise, and never fails; nod show lists it', () => {
   const { home, ledger, id, attemptId, event } = running()

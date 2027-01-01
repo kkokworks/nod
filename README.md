@@ -157,7 +157,8 @@ decision d7 question (task n12 t30 PROJ-12: 결제 오류 원인 조사)
 next: answer it yourself if that only goes on with the task, then tell the person in a line; if it reaches what the nod skill leaves to the person, tell the person; nod d7 <answer> answers it, nod drop d7 drops it
 
 decision d8 permission (task n14 t32 PROJ-12: 배포 스크립트 정리)
-  Claude needs your permission to use Bash. Answer yes to allow; anything else denies.
+  Claude needs your permission to use Bash. Answer yes to allow; anything else denies. What its worker says of it, then the command:
+  Worker: 정리한 배포 스크립트 브랜치를 원격에 올린다. PR 은 열지 않는다
   git push origin feat/deploy
 next: mcp__nod__decide d8 lets the person pick yes or no in a dialog; without that tool, tell the person; nod d8 <their answer> answers it, nod drop d8 drops it
 

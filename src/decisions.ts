@@ -3,7 +3,7 @@ import { type Decision, type DecisionReason, type Ledger, ROOT_ANSWERS, type Tas
 import { notify, taskRef } from './notify'
 import { message } from './proc'
 import { Todos } from './todos'
-import { clean, oneLine } from './view'
+import { clean, cutLine, oneLine } from './view'
 
 // The decisions a task asks the person, in the ledger: opening one (decide), closing those nothing
 // waits on any more (closeDecisions) and the task going on past them (goesOn), telling a to-do list
@@ -122,14 +122,44 @@ export function ended(ledger: Ledger, taskId: number): boolean {
 export const finished = (ledger: Ledger, taskId: number): boolean =>
   ledger.get(taskId).status === 'succeeded' || ended(ledger, taskId)
 
-// What a permission decision asks, from the tool and the input it would run with; the decision of
-// the dialog a tool's run answered is found by it again (onToolRan), as is the one the person
-// refused in the worker's terminal (refusedDialogs).
+const asksFor = (tool: string): string =>
+  `Claude needs your permission to use ${tool}. Answer yes to allow; anything else denies.`
+// How the first line ends when the worker's description of its command comes before the command. In
+// nod's own line, so no command reads as one with a description, whatever its first line says.
+const DESCRIBED = `${asksFor('Bash')} What its worker says of it, then the command:\n`
+const DESCRIPTION_LIMIT = 200
+
+// What a permission decision asks, from the tool and the input it would run with: a Bash call's
+// description, if it has one, on one line as the worker's words, then its command.
 export function permissionQuestion(tool: string, input: Record<string, unknown>): string {
-  const { command } = input
-  const asked = typeof command === 'string' ? command : JSON.stringify(input)
-  return `Claude needs your permission to use ${tool}. Answer yes to allow; anything else denies.\n${asked.slice(0, QUESTION_LIMIT)}`
+  const { command, description } = input
+  const asked = (typeof command === 'string' ? command : JSON.stringify(input)).slice(
+    0,
+    QUESTION_LIMIT,
+  )
+  const says =
+    tool === 'Bash' && typeof command === 'string' && typeof description === 'string'
+      ? cutLine(description.replace(/\s+/g, ' '), DESCRIPTION_LIMIT)
+      : ''
+  return says === '' ? `${asksFor(tool)}\n${asked}` : `${DESCRIBED}Worker: ${says}\n${asked}`
 }
+
+// A decision's question without the worker's description: as permissionQuestion words the same call
+// with none. What nod reads as the command is read from this.
+export const undescribed = (question: string): string =>
+  question.startsWith(DESCRIBED)
+    ? asksFor('Bash') + question.slice(question.indexOf('\n', DESCRIBED.length))
+    : question
+
+// Whether permission decision `d` asks for this call: how the decision of the dialog a tool's run
+// answered is found again (onToolRan), as is the one the person refused in the worker's terminal
+// (refusedDialogs). Whatever the descriptions: the dialog a yes goes to is told by its command
+// alone (isFor), so two calls of one command are one here too.
+export const asksOf = (
+  d: Pick<Decision, 'question'>,
+  tool: string,
+  input: Record<string, unknown>,
+): boolean => undescribed(d.question) === undescribed(permissionQuestion(tool, input))
 
 // `by` for what no person said: a nod worker's nod d<n>, nod drop or nod tell (NOD_TASK), or a tell
 // of nod's own (a watch that passed, triggers.ts).
