@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { PermissionEvent } from './allow'
 import {
   announce,
+  asksOf,
   closeDecisions,
   decide,
   ended,
@@ -366,7 +367,7 @@ export async function onPermissionAsk(
 // subagent's: its dialog's decision is worded from the screen (onNotification), and could match a
 // main thread's by chance. Nor one whose turn has the same dialog nod answered: this run may be
 // that one's, and the next such dialog still show, which a message's Enter would answer.
-// ponytail: matched by the question as onPermissionAsk words it; an input Claude Code changed
+// ponytail: matched by the question onPermissionAsk words (asksOf); an input Claude Code changed
 // between the two hooks (a hook's updatedInput), or the same command asked twice in a turn with
 // one answered through nod, leaves the decision to close at its turn's end, as before.
 export async function onToolRan(
@@ -379,10 +380,14 @@ export async function onToolRan(
   if (taskId === null) return
   const open = ledger.openAttempt(taskId)
   if (open === null) return
-  const asked = permissionQuestion(event.tool_name, event.tool_input)
   const same = ledger
     .decisions(taskId)
-    .filter((d) => d.reason === 'permission' && d.attemptId === open.id && d.question === asked)
+    .filter(
+      (d) =>
+        d.reason === 'permission' &&
+        d.attemptId === open.id &&
+        asksOf(d, event.tool_name, event.tool_input),
+    )
   const ran = same.find((d) => d.answer === null)
   if (ran === undefined || same.some((d) => d.answeredAt !== null)) return
   const closed = closeDecisions(ledger, taskId, (d) => d.id === ran.id, ALLOWED_HERE)

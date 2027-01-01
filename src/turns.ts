@@ -2,11 +2,11 @@ import {
   ASKED,
   announce,
   asking,
+  asksOf,
   closeDecisions,
   decide,
   goesOn,
   noticeAnswered,
-  permissionQuestion,
   WENT_ON,
 } from './decisions'
 import type { Attempt, Decision, Ledger, Message } from './ledger'
@@ -229,7 +229,7 @@ export function stoppedDialogs(ledger: Ledger, home: string, taskId: number): De
 
 // Closes the permission decisions of turn `attemptId`, which ended (its Stop), whose call the person
 // refused in the worker's terminal, as its transcript's end shows: the last call of the worker's
-// that the decision asks about (permissionQuestion) is one they refused (toolCalls). So the
+// that the decision asks about (asksOf) is one they refused (toolCalls). So the
 // project's session hears they answered (noticeAnswered). The others are left to close as the turn
 // ended: a dialog they let run that onToolRan did not match, or one nod cannot find a call of (a
 // subagent's, worded from the screen), which nothing tells apart from one they refused. Reads the
@@ -246,7 +246,7 @@ export function refusedDialogs(
   if (!ledger.decisions(taskId).some((d) => d.answer === null && ofTurn(d))) return []
   const calls = toolCalls(transcriptTail(ledger, home, ledger.attempt(attemptId)))
   const refused = (d: Decision) =>
-    calls.findLast((c) => permissionQuestion(c.name, c.input) === d.question)?.refused === true
+    calls.findLast((c) => asksOf(d, c.name, c.input))?.refused === true
   const closed = closeDecisions(ledger, taskId, (d) => ofTurn(d) && refused(d), DENIED_HERE)
   noticeAnswered(ledger, closed)
   return closed

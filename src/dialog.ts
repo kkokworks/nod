@@ -1,4 +1,4 @@
-import { announce, closeDecisions, decide } from './decisions'
+import { announce, closeDecisions, decide, undescribed } from './decisions'
 import type { Decision, Ledger } from './ledger'
 import { sessionName } from './place'
 import { message } from './proc'
@@ -102,7 +102,8 @@ const UNSEEN = '어느 명령인지 확인하지 못함'
 const READ = '(nod can read its dialog now)'
 
 const FIRST = /^.*/
-const bodyOf = (d: Decision): string => d.question.replace(FIRST, '').slice(1)
+// Without the worker's description, which is no part of the command.
+const bodyOf = (d: Decision): string => undescribed(d.question).replace(FIRST, '').slice(1)
 export const isUnseen = (d: Decision): boolean => bodyOf(d).startsWith(UNSEEN)
 // The dialog it was worded from, if one: one the hook words (permissionQuestion) is worded from none.
 const drawnIn = (d: Decision): Dialog | null =>

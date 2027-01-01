@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { QUESTION_LIMIT } from './decisions'
+import { QUESTION_LIMIT, undescribed } from './decisions'
 import { type Dialog, dialogOn, isFor, isUnseen } from './dialog'
 import { type Decision, type Ledger, ROOT_ANSWERS, type Task, YES_OR_NO } from './ledger'
 import { sessionName } from './place'
@@ -163,8 +163,7 @@ export function mcpServer(o: {
       }
     }
     const text = dialogText(todos, d, task)
-    const body = d.question.slice(d.question.indexOf('\n') + 1)
-    if (rows(text) > ROWS || body.length >= QUESTION_LIMIT) {
+    if (isLong(text, d.question)) {
       const whole = d.reason === 'permission' ? ` (the dialog itself: nod attach n${task.id})` : ''
       return {
         line: `d${d.id} is too long for a dialog: the person reads${whole} and answers it on ${page}`,
@@ -379,6 +378,13 @@ function did(taskId: number, reason: string, said: string, took: boolean, sent: 
   return reason === 'land'
     ? `; nod lands n${taskId} again at its next pass (nod land n${taskId} does now)`
     : `; ${sent}`
+}
+
+// Whether dialog `text` shows too much of `question` to read there, or maybe not all of it: a command
+// as long as nod keeps one may have been cut, the worker's description before it not counted.
+export function isLong(text: string, question: string): boolean {
+  const asked = undescribed(question)
+  return rows(text) > ROWS || asked.slice(asked.indexOf('\n') + 1).length >= QUESTION_LIMIT
 }
 
 const rows = (text: string): number =>
