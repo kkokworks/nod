@@ -139,7 +139,7 @@ export function permissionQuestion(tool: string, input: Record<string, unknown>)
   )
   const says =
     tool === 'Bash' && typeof command === 'string' && typeof description === 'string'
-      ? cutLine(description.replace(/\s+/g, ' '), DESCRIPTION_LIMIT)
+      ? cutLine(clean(description).replace(/\s+/g, ' '), DESCRIPTION_LIMIT)
       : ''
   return says === '' ? `${asksFor(tool)}\n${asked}` : `${DESCRIBED}Worker: ${says}\n${asked}`
 }

@@ -21,9 +21,9 @@ test("a permission decision puts the worker's description of a Bash call, as its
   expect(
     permissionQuestion('Bash', {
       command,
-      description: ' run\r\n the\u2028tests\n\n\u001b[2J again ',
+      description: ' run\r\n the\u2028tests\n\n\u001b[2J\u200b\u200b\u200b again ',
     }),
-  ).toBe(`${SAYS}\nWorker: run the tests  [2J again\n${command}`)
+  ).toBe(`${SAYS}\nWorker: run the tests [2J again\n${command}`)
 })
 
 test('with no description, and for another tool, a permission decision asks as before', () => {
