@@ -331,9 +331,9 @@ export type Notice = {
 
 // What nod told of again by itself (nudge.ts), and when: a todo due by today that nobody touched,
 // at the start of the day (`morning`) or its end (`evening`); a succeeded task whose result went
-// nowhere (`unsent`); a message the outbox held unsent (`outbox`). `ref`: the todo's, task's or
-// message's id.
-export type NudgeKind = 'morning' | 'evening' | 'unsent' | 'outbox'
+// nowhere (`unsent`); a message the outbox held unsent (`outbox`); a session stopped at a tool call
+// (`stalled`). `ref`: the todo's, task's, message's or session's id.
+export type NudgeKind = 'morning' | 'evening' | 'unsent' | 'outbox' | 'stalled'
 export type Nudged = { kind: NudgeKind; ref: number; noticeId: number; at: string }
 
 export type Stats = {
@@ -2519,13 +2519,14 @@ export class Ledger {
     )
   }
 
-  // What nod told of again by itself in a notice that waits for its session still, by kind and id.
-  nudgesUnsent(): Pick<Nudged, 'kind' | 'ref'>[] {
+  // What nod told of again by itself in a notice that waits for its session still, by kind and id,
+  // when, and the orchestrator or helper it waits for, if it is for one by name.
+  nudgesUnsent(): (Nudged & Pick<Notice, 'helper'>)[] {
     return this.run(
       q
         .selectFrom('nudges as n')
         .innerJoin('notices as o', 'o.id', 'n.noticeId')
-        .select(['n.kind', 'n.ref'])
+        .select(['n.kind', 'n.ref', 'n.noticeId', 'n.at', 'o.helper'])
         .where('o.sentAt', 'is', null),
     )
   }

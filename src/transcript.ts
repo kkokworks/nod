@@ -337,24 +337,57 @@ export function lastHeldBack(lines: string[]): { at: number; shown: string } | n
   return null
 }
 
-// Whether a tool call of the last turn in `lines` still has no result: it runs, or its dialog shows.
-// A turn's first message or the last one's end (`turn_duration`) is as far back as it looks.
+// A tool call with no result: the tool's name and when it was made (an ISO time; '' for a row that
+// does not say). Never its input, which may hold a secret.
+export type OpenCall = { tool: string; at: string }
+
+// The oldest tool call of the last turn in `lines` that still has no result, not counting the tools
+// `except`; null for none. It runs, or its dialog shows.
+export const oldestOpenCall = (lines: string[], except: string[] = []): OpenCall | null =>
+  lastTurnCalls(lines, except).oldest
+
+// Whether a tool call of the last turn in `lines` still has no result (oldestOpenCall).
+export const toolRuns = (lines: string[]): boolean => oldestOpenCall(lines) !== null
+
+// oldestOpenCall, and whether `lines` reach back to where the last turn began. A turn's first message
+// or the last one's end (`turn_duration`) is as far back as it looks.
 // ponytail: a call whose result went with the Claude Code that ran it reads as running until the next
-// turn; one before what nod reads (results that long of calls run at once) reads as none.
-export function toolRuns(lines: string[]): boolean {
+// turn; one before `lines` (results that long of calls run at once) reads as none, unless they are
+// lastTurnLines.
+function lastTurnCalls(
+  lines: string[],
+  except: string[] = [],
+): { oldest: OpenCall | null; begun: boolean } {
   const done = new Set<unknown>()
+  let oldest: OpenCall | null = null
   for (const row of turnRows(lines)) {
     if (row.type === 'system') {
-      if (row.subtype === 'turn_duration') return false
+      if (row.subtype === 'turn_duration') return { oldest, begun: true }
       continue
     }
     if (row.type === 'user') {
       const results = resultsOf(row)
-      if (results.length === 0) return false
+      if (results.length === 0) return { oldest, begun: true }
       for (const id of results) done.add(id)
-    } else if (blocksOf(row).some((b) => b?.type === 'tool_use' && !done.has(b.id))) return true
+      continue
+    }
+    for (const b of blocksOf(row).toReversed()) {
+      if (b?.type !== 'tool_use' || done.has(b.id) || except.includes(b.name)) continue
+      oldest = { tool: typeof b.name === 'string' ? b.name : '', at: row.timestamp ?? '' }
+    }
   }
-  return false
+  return { oldest, begun: false }
+}
+
+// The end of the transcript `file` back to where its last turn began, read by four times as much
+// each time as lastTurnOver does.
+// ponytail: parses a turn going on whole each time.
+export function lastTurnLines(file: string): string[] {
+  const size = statSync(file).size
+  for (let bytes = TRANSCRIPT_TAIL; ; bytes *= 4) {
+    const lines = fileTail(file, bytes)
+    if (bytes >= size || lastTurnCalls(lines).begun) return lines
+  }
 }
 
 // What became of a message pasted into a worker's Claude Code while a turn ran (heardOf).

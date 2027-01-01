@@ -32,6 +32,9 @@ export type NotifyEvent =
   | { event: 'landing'; task: TaskRef; note: string }
   | { event: 'watch_passed'; todo: { id: number; title: string }; watch: string }
   | { event: 'watch_failed'; todo: { id: number; title: string }; watch: string; error: string }
+  // A session stopped at a tool call (nudge.ts), once each time: its name, the tool's, and since when
+  // (an ISO time). Never the tool's input.
+  | { event: 'session_stalled'; session: string; tool: string; since: string }
 
 export const taskRef = (t: Task): TaskRef => ({ id: t.id, brief: t.brief, issue: t.issue })
 

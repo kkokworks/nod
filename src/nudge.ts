@@ -1,18 +1,23 @@
+import { transcriptPath } from './account'
 import { dayOf, localDay, localTime } from './days'
 import { lands } from './done'
 import { landed, ownCommits } from './gc'
 import type { Ledger, Nudged, NudgeKind, Task } from './ledger'
+import type { NotifyEvent } from './notify'
 import { forWhom, Outbox, type OutboxItem } from './outbox'
 import { branchOf } from './place'
 import { message, readAtOnce } from './proc'
-import { type Change, SELF, type Todo, Todos } from './todos'
+import { running } from './screens'
+import { type Change, type Helps, SELF, type Session, type Todo, Todos } from './todos'
+import { lastTurnLines, type OpenCall, oldestOpenCall } from './transcript'
 import { clean, oneLine } from './view'
 
 // What nod tells of again by itself, from the tick, so what the person set for today or left
 // waiting does not go by unseen: the todos due by today that nobody touched, at the start of the day
 // to the session that can take each on and at its end to the orchestrator for the person; a
 // succeeded task whose result went nowhere (unsentKind), to the session that hears of the task; a
-// message the outbox has held unsent, to the orchestrator. (A decision only a person answers that a
+// message the outbox has held unsent, to the orchestrator; a session stopped at a tool call, most
+// likely at its dialog, to another that can tell the person (stalledTarget). (A decision only a person answers that a
 // session answered goes to the orchestrator as it happens: noticeAgentAnswer in decisions.ts.) nod
 // only tells: the session it tells delegates, asks, links or drops. What decides is pure here; nudge
 // does the reading and the telling, through the notices (sendNotices in inbox.ts).
@@ -23,11 +28,17 @@ export const DAY_START = '09:00'
 export const DAY_END = '17:00'
 // When nod tells of what waits on a session: a succeeded task whose result went nowhere, first
 // UNSENT_FIRST_MS after it succeeded; a message in the outbox, first OUTBOX_FIRST_MS after it was
-// added; then each again every AGAIN_MS, at most AGAIN_PER_DAY times a day.
+// added; a session stopped at a tool call, first STALLED_FIRST_MS after the call; then each again
+// every AGAIN_MS, at most AGAIN_PER_DAY times a day (of a session, each time it stops).
 export const UNSENT_FIRST_MS = 10 * 60_000
 export const OUTBOX_FIRST_MS = 30 * 60_000
+// Past the 10 minutes a Bash call of Claude Code's may run in the foreground: at 10, a long command
+// would be told of as a stop.
+export const STALLED_FIRST_MS = 11 * 60_000
 export const AGAIN_MS = 30 * 60_000
 export const AGAIN_PER_DAY = 3
+// The tools a session rests in by its own choice, which are no stop.
+const RESTS = ['Yield']
 // What a change to a todo has to touch for it to count as taken on today.
 const TOUCHES = ['status', 'notes', 'due']
 // A task of the todo in one of these is going on it.
@@ -214,6 +225,85 @@ export function outboxText(items: OutboxItem[], now: Date): string {
   ].join('\n')
 }
 
+// The tool call a session is stopped at by `now`, by the lines of its last turn (lastTurnLines): the
+// oldest with no result, made STALLED_FIRST_MS ago or more; null for none.
+// ponytail: Claude Code writes the same for a dialog and for a tool that runs on, so a call that
+// takes longer (an MCP tool, a subagent in the foreground) reads as a stop too.
+export function stalledCall(lines: string[], now: Date): OpenCall | null {
+  const call = oldestOpenCall(lines, RESTS)
+  return call !== null && waitedLong(call.at, now, STALLED_FIRST_MS) ? call : null
+}
+
+// Whether to tell of a session stopped at `call`, told of at `told` (ISO times): as tellAgain, of
+// today's tellings since the call only, so one that stops again the same day is told of anew.
+export const tellsStalled = (call: OpenCall, told: string[], now: Date): boolean =>
+  tellAgain(
+    call.at,
+    told.filter((t) => t >= call.at && t >= dayStart(now)),
+    now,
+    STALLED_FIRST_MS,
+  )
+
+// When a stop was told of (`told`), as it counts for telling `helper` of it: not a telling still
+// unsent to another (`unsent`), which went off before it heard. Null while one waits for `helper`.
+export function stalledTold(
+  told: Pick<Nudged, 'noticeId' | 'at'>[],
+  unsent: (Pick<Nudged, 'noticeId'> & { helper: string | null })[],
+  helper: string,
+): string[] | null {
+  const waitsFor = new Map(unsent.map((n) => [n.noticeId, n.helper]))
+  if (told.some((n) => waitsFor.get(n.noticeId) === helper)) return null
+  return told.filter((n) => !waitsFor.has(n.noticeId)).map((n) => n.at)
+}
+
+// The orchestrator a stopped session goes by, by name: itself, the one it helps, or for any other
+// `inCharge`, the one in charge of its project or else opened last (Todos.orchestratorFor).
+export const stalledCharge = (
+  s: Pick<Session, 'role' | 'name'>,
+  helps: Helps,
+  inCharge: string | null,
+): string | null =>
+  s.role === 'orchestrator' ? s.name : typeof helps === 'string' ? helps : inCharge
+
+// Who hears that a session is stopped: that orchestrator, or its helpers in their order while it is
+// off or stopped itself (`hears`, by a session's id), or is the one stopped; never the stopped
+// session, and null when nobody is left.
+export function stalledTarget(
+  stopped: Pick<Session, 'id' | 'role'>,
+  orchestrator: Pick<Session, 'id' | 'name'> | null,
+  helpers: Pick<Session, 'id' | 'name'>[],
+  hears: (id: number) => boolean,
+): string | null {
+  const asked =
+    stopped.role === 'orchestrator' || orchestrator === null ? helpers : [orchestrator, ...helpers]
+  const to = asked.find((s) => s.id !== stopped.id && hears(s.id))
+  return to?.name ?? null
+}
+
+// A session as the person knows it: a project's own by its number and name (sessionTitle may have
+// put the number there already).
+export function stalledName(s: Pick<Session, 'role' | 'name'>, helps: Helps): string {
+  const name = clean(oneLine(s.name, 80))
+  if (s.role !== 'project' || typeof helps !== 'number') return name
+  return name.startsWith(`p${helps} `) ? name : `p${helps} ${name}`
+}
+
+const toolName = (call: OpenCall): string => clean(oneLine(call.tool, 80))
+
+// What a session hears of another stopped at a tool call, and what <home>/notify gets: never the
+// tool's input or what the screen shows, which may hold a secret or someone else's words.
+export const stalledText = (name: string, call: OpenCall, now: Date): string =>
+  [
+    `session ${name}: stopped at a tool call since ${localTime(new Date(call.at))} (${age(call.at, now)} as of ${localTime(now)}): ${toolName(call)}`,
+    'next: tell the person now; if a dialog shows there, the person answers it in that terminal: do not answer it for them',
+  ].join('\n')
+export const stalledEvent = (name: string, call: OpenCall): NotifyEvent => ({
+  event: 'session_stalled',
+  session: name,
+  tool: toolName(call),
+  since: call.at,
+})
+
 // A notice to a target, as addNudge takes it.
 const toFields = (to: Target) =>
   'project' in to
@@ -224,13 +314,73 @@ const toFields = (to: Target) =>
 // what it tells of, which sendNotices sends after. Nothing before DAY_START: what waits overnight
 // is told of in the day, when someone may act on it, rather than spending the day's tellings at
 // night. Git is read first, and only of the tasks due a telling; the rest is read and recorded in
-// one transaction, so a tick and a nod tick at once do not both tell of the same.
-export async function nudge(ledger: Ledger, now: Date): Promise<void> {
+// one transaction, so a tick and a nod tick at once do not both tell of the same. Returns what
+// <home>/notify is to hear: each session first told of as stopped.
+export async function nudge(ledger: Ledger, now: Date): Promise<NotifyEvent[]> {
   const slot = slotOf(now)
-  if (slot === null) return
+  if (slot === null) return []
   const told = ledger.nudgedSince(dayStart(now))
   const unsent = await unsentTasks(ledger, (t) => tellsUnsent(t, toldAt(told, 'unsent', t.id), now))
-  ledger.db.transaction(() => nudgeIn(ledger, now, slot, unsent)).immediate()
+  const on = onSessions(ledger, now)
+  return ledger.db
+    .transaction(() => {
+      nudgeIn(ledger, now, slot, unsent)
+      return stalledIn(ledger, now, on)
+    })
+    .immediate()
+}
+
+// A session a Claude Code runs, and the tool call it is stopped at, if it is.
+type OnSession = { session: Session; call: OpenCall | null }
+
+// The sessions nod knows that a Claude Code runs, those of a name that are not its latest too. One
+// whose transcript cannot be read is told on stderr and counts as not stopped. Their transcripts
+// are looked for in the account the tick runs as, as nod project does (sessionStand).
+const onSessions = (ledger: Ledger, now: Date): OnSession[] =>
+  new Todos(ledger)
+    .openSessions()
+    .filter((session) => running(session))
+    .map((session) => {
+      const { sessionKey, cwd } = session
+      try {
+        const path = transcriptPath(process.env.CLAUDE_CONFIG_DIR || null, sessionKey, cwd)
+        return { session, call: path === null ? null : stalledCall(lastTurnLines(path), now) }
+      } catch (error) {
+        console.error(
+          `nod: could not read the transcript of session ${sessionKey}: ${message(error)}`,
+        )
+        return { session, call: null }
+      }
+    })
+
+// Records a notice for each stopped session due a telling, and returns those told of first.
+function stalledIn(ledger: Ledger, now: Date, on: OnSession[]): NotifyEvent[] {
+  const todos = new Todos(ledger)
+  const unsent = ledger.nudgesUnsent()
+  const hears = (id: number): boolean => on.some((o) => o.session.id === id && o.call === null)
+  const first: NotifyEvent[] = []
+  for (const { session, call } of on) {
+    if (call === null) continue
+    const helps = todos.helps(session.id)
+    const inCharge = todos.orchestratorFor(typeof helps === 'number' ? helps : null)
+    const charge = stalledCharge(session, helps, inCharge)
+    if (charge === null) continue
+    const latest = todos.latestNamed(charge)
+    const orchestrator = latest?.role === 'orchestrator' ? latest : null
+    const to = stalledTarget(session, orchestrator, todos.helperSessions(charge), hears)
+    if (to === null) continue
+    const all = ledger
+      .nudgedSince(call.at)
+      .filter((n) => n.kind === 'stalled' && n.ref === session.id)
+    const told = stalledTold(all, unsent, to)
+    if (told === null || !tellsStalled(call, told, now)) continue
+    const name = stalledName(session, helps)
+    const refs = [{ kind: 'stalled' as const, ref: session.id }]
+    const note = stalledText(name, call, now)
+    ledger.addNudge({ ...toFields({ orchestrator: to }), note }, refs, now.toISOString())
+    if (all.length === 0) first.push(stalledEvent(name, call))
+  }
+  return first
 }
 
 const toldAt = (told: Nudged[], kind: NudgeKind, ref: number): string[] =>

@@ -6,7 +6,7 @@ import { savedEnv } from './env'
 import { sendNotices } from './inbox'
 import { land, type Moved } from './land'
 import { Ledger } from './ledger'
-import { notify } from './notify'
+import { type NotifyEvent, notify } from './notify'
 import { nudge } from './nudge'
 import { tellPrEvents } from './pr-events'
 import { message, runGroup } from './proc'
@@ -109,15 +109,19 @@ export async function tick(
     console.error(`nod: could not report the messages nod kept: ${message(error)}`),
   )
   // What nod tells of again by itself: the todos due by today nobody touched, the succeeded tasks
-  // whose result went nowhere, the messages the outbox held unsent (nudge.ts). Sent just below.
-  await nudge(ledger, now).catch((error) =>
-    console.error(`nod: could not tell of what waits: ${message(error)}`),
-  )
+  // whose result went nowhere, the messages the outbox held unsent, the sessions stopped at a tool
+  // call (nudge.ts). Sent just below.
+  const stalled = await nudge(ledger, now).catch((error): NotifyEvent[] => {
+    console.error(`nod: could not tell of what waits: ${message(error)}`)
+    return []
+  })
   // What no notify sent yet: a session that was not running, a send that failed, an end no event
   // follows (a landing turn's).
   await sendNotices(ledger).catch((error) =>
     console.error(`nod: could not tell the sessions: ${message(error)}`),
   )
+  // The person too, as each session stops.
+  for (const event of stalled) await notify(home, event)
   return { passed, collected, lost, rested, waited, cut, restarted, resumed, closed, landed }
 }
 
