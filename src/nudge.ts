@@ -244,6 +244,18 @@ export const tellsStalled = (call: OpenCall, told: string[], now: Date): boolean
     STALLED_FIRST_MS,
   )
 
+// When a stop was told of (`told`), as it counts for telling `helper` of it: not a telling still
+// unsent to another (`unsent`), which went off before it heard. Null while one waits for `helper`.
+export function stalledTold(
+  told: Pick<Nudged, 'noticeId' | 'at'>[],
+  unsent: (Pick<Nudged, 'noticeId'> & { helper: string | null })[],
+  helper: string,
+): string[] | null {
+  const waitsFor = new Map(unsent.map((n) => [n.noticeId, n.helper]))
+  if (told.some((n) => waitsFor.get(n.noticeId) === helper)) return null
+  return told.filter((n) => !waitsFor.has(n.noticeId)).map((n) => n.at)
+}
+
 // The orchestrator a stopped session goes by, by name: itself, the one it helps, or for any other
 // `inCharge`, the one in charge of its project or else opened last (Todos.orchestratorFor).
 export const stalledCharge = (
@@ -261,11 +273,11 @@ export function stalledTarget(
   orchestrator: Pick<Session, 'id' | 'name'> | null,
   helpers: Pick<Session, 'id' | 'name'>[],
   hears: (id: number) => boolean,
-): Target | null {
+): string | null {
   const asked =
     stopped.role === 'orchestrator' || orchestrator === null ? helpers : [orchestrator, ...helpers]
   const to = asked.find((s) => s.id !== stopped.id && hears(s.id))
-  return to === undefined ? null : { orchestrator: to.name }
+  return to?.name ?? null
 }
 
 // A session as the person knows it: a project's own by its number and name (sessionTitle may have
@@ -282,7 +294,7 @@ const toolName = (call: OpenCall): string => clean(oneLine(call.tool, 80))
 // tool's input or what the screen shows, which may hold a secret or someone else's words.
 export const stalledText = (name: string, call: OpenCall, now: Date): string =>
   [
-    `session ${name}: stopped at a tool call since ${localTime(new Date(call.at))} (${age(call.at, now)}): ${toolName(call)}`,
+    `session ${name}: stopped at a tool call since ${localTime(new Date(call.at))} (${age(call.at, now)} as of ${localTime(now)}): ${toolName(call)}`,
     'next: tell the person now; if a dialog shows there, the person answers it in that terminal: do not answer it for them',
   ].join('\n')
 export const stalledEvent = (name: string, call: OpenCall): NotifyEvent => ({
@@ -344,13 +356,11 @@ const onSessions = (ledger: Ledger, now: Date): OnSession[] =>
 // Records a notice for each stopped session due a telling, and returns those told of first.
 function stalledIn(ledger: Ledger, now: Date, on: OnSession[]): NotifyEvent[] {
   const todos = new Todos(ledger)
-  const unsent = ledger.nudgesUnsent().filter((n) => n.kind === 'stalled')
+  const unsent = ledger.nudgesUnsent()
   const hears = (id: number): boolean => on.some((o) => o.session.id === id && o.call === null)
   const first: NotifyEvent[] = []
   for (const { session, call } of on) {
     if (call === null) continue
-    const told = toldAt(ledger.nudgedSince(call.at), 'stalled', session.id)
-    if (!tellsStalled(call, told, now)) continue
     const helps = todos.helps(session.id)
     const inCharge = todos.orchestratorFor(typeof helps === 'number' ? helps : null)
     const charge = stalledCharge(session, helps, inCharge)
@@ -359,17 +369,16 @@ function stalledIn(ledger: Ledger, now: Date, on: OnSession[]): NotifyEvent[] {
     const orchestrator = latest?.role === 'orchestrator' ? latest : null
     const to = stalledTarget(session, orchestrator, todos.helperSessions(charge), hears)
     if (to === null) continue
-    const fields = toFields(to)
-    // One of this stop that the same session has yet to hear is not added again. One of an earlier
-    // stop, or for a session that is off by now, keeps nothing back.
-    const waits = unsent.some(
-      (n) => n.ref === session.id && n.helper === fields.helper && n.at >= call.at,
-    )
-    if (waits) continue
+    const all = ledger
+      .nudgedSince(call.at)
+      .filter((n) => n.kind === 'stalled' && n.ref === session.id)
+    const told = stalledTold(all, unsent, to)
+    if (told === null || !tellsStalled(call, told, now)) continue
     const name = stalledName(session, helps)
     const refs = [{ kind: 'stalled' as const, ref: session.id }]
-    ledger.addNudge({ ...fields, note: stalledText(name, call, now) }, refs, now.toISOString())
-    if (told.length === 0) first.push(stalledEvent(name, call))
+    const note = stalledText(name, call, now)
+    ledger.addNudge({ ...toFields({ orchestrator: to }), note }, refs, now.toISOString())
+    if (all.length === 0) first.push(stalledEvent(name, call))
   }
   return first
 }

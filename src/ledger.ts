@@ -2521,12 +2521,12 @@ export class Ledger {
 
   // What nod told of again by itself in a notice that waits for its session still, by kind and id,
   // when, and the orchestrator or helper it waits for, if it is for one by name.
-  nudgesUnsent(): (Pick<Nudged, 'kind' | 'ref' | 'at'> & Pick<Notice, 'helper'>)[] {
+  nudgesUnsent(): (Nudged & Pick<Notice, 'helper'>)[] {
     return this.run(
       q
         .selectFrom('nudges as n')
         .innerJoin('notices as o', 'o.id', 'n.noticeId')
-        .select(['n.kind', 'n.ref', 'n.at', 'o.helper'])
+        .select(['n.kind', 'n.ref', 'n.noticeId', 'n.at', 'o.helper'])
         .where('o.sentAt', 'is', null),
     )
   }

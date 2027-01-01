@@ -28,6 +28,7 @@ import {
   stalledName,
   stalledTarget,
   stalledText,
+  stalledTold,
   tellAgain,
   tellsStalled,
   touched,
@@ -759,23 +760,21 @@ test('a stop is told to the orchestrator, or to a helper of it while it is off o
   const to = (id: number, role: 'project' | 'orchestrator' | 'relay' | 'helper', on: number[]) =>
     stalledTarget({ id, role }, north, helpers, (i) => on.includes(i))
   for (const role of ['project', 'helper', 'relay'] as const) {
-    expect(to(9, role, [1, 2, 3])).toEqual({ orchestrator: 'north' })
-    expect(to(9, role, [2, 3])).toEqual({ orchestrator: 'review' })
-    expect(to(9, role, [3])).toEqual({ orchestrator: 'triage' })
+    expect(to(9, role, [1, 2, 3])).toEqual('north')
+    expect(to(9, role, [2, 3])).toEqual('review')
+    expect(to(9, role, [3])).toEqual('triage')
     expect(to(9, role, [])).toBeNull()
   }
   // The orchestrator itself stopped: its helper. An older session of its name too.
-  expect(to(1, 'orchestrator', [2, 3])).toEqual({ orchestrator: 'review' })
-  expect(to(8, 'orchestrator', [1, 3])).toEqual({ orchestrator: 'triage' })
+  expect(to(1, 'orchestrator', [2, 3])).toEqual('review')
+  expect(to(8, 'orchestrator', [1, 3])).toEqual('triage')
   expect(to(1, 'orchestrator', [])).toBeNull()
   // Its helper stopped: the orchestrator, else another helper, not itself.
-  expect(to(2, 'helper', [1, 3])).toEqual({ orchestrator: 'north' })
-  expect(to(2, 'helper', [2, 3])).toEqual({ orchestrator: 'triage' })
+  expect(to(2, 'helper', [1, 3])).toEqual('north')
+  expect(to(2, 'helper', [2, 3])).toEqual('triage')
   expect(to(2, 'helper', [2])).toBeNull()
   // No session of the orchestrator's name is one now.
-  expect(stalledTarget({ id: 9, role: 'project' }, null, helpers, () => true)).toEqual({
-    orchestrator: 'review',
-  })
+  expect(stalledTarget({ id: 9, role: 'project' }, null, helpers, () => true)).toEqual('review')
 })
 
 test('a stop is told by the session, since when and the tool alone, never the input', () => {
@@ -784,7 +783,7 @@ test('a stop is told by the session, since when and the tool alone, never the in
   if (call === null) throw new Error('not stopped')
   const name = stalledName({ role: 'project', name: 'Release' }, 3)
   expect(stalledText(name, call, now).split('\n')).toEqual([
-    'session p3 Release: stopped at a tool call since 2026-12-18 09:00 (22 hours): Bash',
+    'session p3 Release: stopped at a tool call since 2026-12-18 09:00 (22 hours as of 2026-12-19 07:00): Bash',
     'next: tell the person now; if a dialog shows there, the person answers it in that terminal: do not answer it for them',
   ])
   expect(stalledEvent(name, call)).toEqual({
@@ -807,4 +806,17 @@ test('a stop is told by the session, since when and the tool alone, never the in
     now,
   )
   expect(odd.split('\n')).toHaveLength(2)
+})
+
+test('a telling unsent to a session that went off keeps none back from the next, and one waiting for the same session is not doubled', () => {
+  const told = [
+    { noticeId: 1, at: iso(18, 9, 11) },
+    { noticeId: 2, at: iso(18, 9, 41) },
+  ]
+  const all = told.map((t) => t.at)
+  expect(stalledTold(told, [], 'north')).toEqual(all)
+  // Of another stop or kind: no telling of this one.
+  expect(stalledTold(told, [{ noticeId: 9, helper: 'north' }], 'north')).toEqual(all)
+  expect(stalledTold(told, [{ noticeId: 2, helper: 'north' }], 'review')).toEqual(all.slice(0, 1))
+  expect(stalledTold(told, [{ noticeId: 2, helper: 'north' }], 'north')).toBeNull()
 })
